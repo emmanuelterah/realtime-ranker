@@ -1,0 +1,36 @@
+"""Configuration, loaded from environment with sane local defaults."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="RANKER_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    service_name: str = "ranker"
+    model_version: str = "popularity-0.1.0"
+    log_level: str = "INFO"
+
+    # Artifact produced by `make popularity`.
+    popularity_path: Path = Path("artifacts/popularity.json")
+    # In production, refuse to start without an artifact. Locally we prefer a
+    # running-but-unready service so `/readyz` can explain what is missing.
+    allow_missing_artifact: bool = True
+
+    # Optional Redis-backed result cache. Empty string disables it.
+    redis_url: str = ""
+    cache_ttl_s: int = 300
+    cache_max_entries: int = 10_000
+
+    # Request deadline guardrail (used by the load test and future stages).
+    request_timeout_ms: int = 50
+
+    kafka_bootstrap: str = "localhost:19092"
