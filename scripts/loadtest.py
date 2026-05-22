@@ -1,0 +1,125 @@
+"""Async load generator (no external tooling required).
+
+Open-loop arrival: requests are scheduled at a fixed rate, so a slow server
+shows up as latency rather than as artificially reduced throughput.
+
+    uv run python scripts/loadtest.py --rps 200 --duration 15
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import random
+import sys
+import time
+
+import httpx
+
+SURFACES = ("home_feed", "search", "item_page")
+LOCALES = ("en-US", "en-GB", "de-DE")
+
+
+def percentile(values: list[float], p: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, int(round((p / 100.0) * (len(ordered) - 1))))
+    return ordered[idx]
+
+
+async def run(args: argparse.Namespace) -> int:
+    users = [f"u_{i:06d}" for i in range(args.user_pool)]
+    interval = 1.0 / args.rps
+    total = int(args.rps * args.duration)
+    latencies: list[float] = []
+    statuses: dict[int, int] = {}
+    errors = 0
+
+    limits = httpx.Limits(
+        max_connections=args.concurrency,
+        max_keepalive_connections=args.concurrency,
+    )
+    sem = asyncio.Semaphore(args.concurrency)
+
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(args.timeout), limits=limits
+    ) as client:
+        # Warm up connections and JIT paths; not counted in the results.
+        for _ in range(min(50, total)):
+            await client.post(
+                args.url,
+                json={"user_id": users[0], "k": 10},
+            )
+
+        async def one(index: int) -> None:
+            nonlocal errors
+            await asyncio.sleep(index * interval)
+            payload = {
+                "user_id": random.choice(users),
+                "k": 10,
+                "context": {
+                    "surface": random.choice(SURFACES),
+                    "locale": random.choice(LOCALES),
+                    "device": "mobile",
+                },
+            }
+            async with sem:
+                started = time.perf_counter()
+                try:
+                    response = await client.post(args.url, json=payload)
+                    latencies.append((time.perf_counter() - started) * 1000.0)
+                    statuses[response.status_code] = statuses.get(response.status_code, 0) + 1
+                    if response.status_code != 200:
+                        errors += 1
+                except Exception:
+                    errors += 1
+
+        wall_start = time.perf_counter()
+        await asyncio.gather(*(one(i) for i in range(total)))
+        wall = time.perf_counter() - wall_start
+
+    completed = len(latencies)
+    error_rate = errors / total if total else 1.0
+    p50 = percentile(latencies, 50)
+    p95 = percentile(latencies, 95)
+    p99 = percentile(latencies, 99)
+
+    print(f"requests      {total}")
+    print(f"completed     {completed}")
+    print(f"errors        {errors} ({error_rate:.2%})")
+    print(f"statuses      {dict(sorted(statuses.items()))}")
+    print(f"throughput    {total / wall:.1f} rps")
+    print(f"latency ms    p50={p50:.2f}  p95={p95:.2f}  p99={p99:.2f}")
+    if latencies:
+        print(f"              min={min(latencies):.2f}  max={max(latencies):.2f}")
+
+    failures = []
+    if p99 > args.p99:
+        failures.append(f"p99 {p99:.2f}ms > {args.p99}ms")
+    if error_rate > args.max_error_rate:
+        failures.append(f"error rate {error_rate:.2%} > {args.max_error_rate:.2%}")
+
+    if failures:
+        print("verdict       FAIL: " + "; ".join(failures))
+        return 1
+    print(f"verdict       PASS (p99 <= {args.p99}ms, error rate <= {args.max_error_rate:.2%})")
+    return 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Load test the ranking API")
+    parser.add_argument("--url", default="http://localhost:8000/v1/recommend")
+    parser.add_argument("--rps", type=float, default=200)
+    parser.add_argument("--duration", type=float, default=15)
+    parser.add_argument("--concurrency", type=int, default=50)
+    parser.add_argument("--user-pool", type=int, default=200)
+    parser.add_argument("--timeout", type=float, default=2.0)
+    parser.add_argument("--p99", type=float, default=50.0)
+    parser.add_argument("--max-error-rate", type=float, default=0.01)
+    args = parser.parse_args()
+    sys.exit(asyncio.run(run(args)))
+
+
+if __name__ == "__main__":
+    main()
