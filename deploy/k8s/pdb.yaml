@@ -1,0 +1,10 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ranker-api
+  namespace: ranker
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: ranker-api

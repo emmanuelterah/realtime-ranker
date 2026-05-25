@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ranker-config
+  namespace: ranker
+data:
+  RANKER_MODEL_VERSION: popularity-0.1.0
+  RANKER_LOG_LEVEL: INFO
+  RANKER_ALLOW_MISSING_ARTIFACT: "false"
+  RANKER_CACHE_TTL_S: "300"
+  RANKER_REQUEST_TIMEOUT_MS: "50"
+  RANKER_POPULARITY_PATH: /app/artifacts/popularity.json
