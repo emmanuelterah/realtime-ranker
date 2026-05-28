@@ -38,7 +38,7 @@ type:
 	uv run mypy
 
 loadtest:
-	uv run python scripts/loadtest.py --url http://localhost:8000 --rps 200 --duration 15
+	uv run python scripts/loadtest.py --url http://localhost:8000/v1/recommend --rps 200 --duration 15
 
 docker-up:
 	docker compose up -d --build
