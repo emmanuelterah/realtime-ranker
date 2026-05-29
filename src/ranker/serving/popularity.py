@@ -22,6 +22,9 @@ Table = list[tuple[str, float]]
 class ScoredItem:
     item_id: str
     score: float
+    # Position of the source bucket in the lookup order (0 = most specific).
+    # Scores are normalised per bucket, so they are only comparable within a tier.
+    tier: int = 0
 
 
 def _parse_table(rows: Any) -> Table:
@@ -101,7 +104,7 @@ class PopularityStore:
         out: list[ScoredItem] = []
         used = "empty"
 
-        for reason, table in self._bucket_order(surface, locale):
+        for tier, (reason, table) in enumerate(self._bucket_order(surface, locale)):
             if not table:
                 continue
             for item_id, score in table:
@@ -109,7 +112,7 @@ class PopularityStore:
                     continue
                 if not out:
                     used = reason
-                out.append(ScoredItem(item_id=item_id, score=score))
+                out.append(ScoredItem(item_id=item_id, score=score, tier=tier))
                 seen.add(item_id)
                 if len(out) >= k:
                     return out, used

@@ -18,6 +18,7 @@ class Candidate:
     item_id: str
     score: float
     source: str
+    tier: int = 0
 
 
 class RankingPipeline:
@@ -42,10 +43,12 @@ class RankingPipeline:
         self, context: RequestContext, k: int, exclude: list[str]
     ) -> tuple[list[Candidate], str]:
         items, bucket = self._store.recommend(context.surface, context.locale, k, exclude)
-        return [Candidate(i.item_id, i.score, "popularity") for i in items], bucket
+        return [Candidate(i.item_id, i.score, "popularity", i.tier) for i in items], bucket
 
     def _rank(self, candidates: list[Candidate], k: int) -> list[RankedItem]:
-        ordered = sorted(candidates, key=lambda c: (-c.score, c.item_id))[:k]
+        # Respect the fallback ladder: a more specific bucket always outranks a
+        # broader one, because scores are normalised per bucket.
+        ordered = sorted(candidates, key=lambda c: (c.tier, -c.score, c.item_id))[:k]
         return [
             RankedItem(
                 item_id=c.item_id,
