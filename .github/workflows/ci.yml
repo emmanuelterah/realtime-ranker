@@ -53,5 +53,36 @@ jobs:
     needs: test
     steps:
       - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.0"
+          enable-cache: true
+
+      # artifacts/ is gitignored, and the image refuses to start without one.
+      - name: Build popularity artifact
+        run: |
+          uv sync --frozen
+          uv run python -m ranker.data.synthetic \
+            --users 50 --items 40 --events-per-user 5 --out data/events.jsonl
+          uv run python -m ranker.data.build_popularity \
+            --events data/events.jsonl --out artifacts/popularity.json
+
       - name: Build image
         run: docker build -t realtime-ranker:ci .
+
+      - name: Container smoke test
+        run: |
+          docker run -d --name ranker -p 8000:8000 realtime-ranker:ci
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8000/readyz && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8000/readyz
+          curl -fsS -X POST http://127.0.0.1:8000/v1/recommend \
+            -H 'content-type: application/json' \
+            -d '{"user_id":"u_000001","k":5}'
+
+      - name: Container logs
+        if: failure()
+        run: docker logs ranker || true
