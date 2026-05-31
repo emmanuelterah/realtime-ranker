@@ -92,6 +92,25 @@ class PopularityStore:
             ("global", self._global),
         ]
 
+    def global_only(
+        self, k: int, exclude: list[str] | None = None
+    ) -> tuple[list[ScoredItem], str]:
+        excluded = set(exclude or ())
+        out = [
+            ScoredItem(item_id=item_id, score=score, tier=3)
+            for item_id, score in self._global
+            if item_id not in excluded
+        ][:k]
+        return out, ("global" if out else "empty")
+
+    def scores(self, surface: str, locale: str) -> dict[str, tuple[int, float]]:
+        """Every known item's (tier, score) for a context. Used by offline eval."""
+        out: dict[str, tuple[int, float]] = {}
+        for tier, (_, table) in enumerate(self._bucket_order(surface, locale)):
+            for item_id, score in table:
+                out.setdefault(item_id, (tier, score))
+        return out
+
     def recommend(
         self,
         surface: str,

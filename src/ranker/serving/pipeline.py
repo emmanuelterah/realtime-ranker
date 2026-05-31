@@ -3,6 +3,10 @@
 P0 uses popularity as both retriever and ranker. P2 replaces ``_retrieve`` with
 a two-tower ANN lookup; P3 replaces ``_rank`` with a LightGBM scorer. The API
 and response contract do not change.
+
+Every result says whether it was degraded and why (DESIGN.md §8.3). In P0 the
+"full pipeline" is the most specific popularity bucket (surface + locale);
+anything broader is a fallback and is counted as one.
 """
 
 from __future__ import annotations
@@ -12,6 +16,17 @@ from dataclasses import dataclass
 from ranker.common.schemas import RankedItem, RequestContext
 from ranker.serving.popularity import PopularityStore
 
+# Fallback reasons. Stable strings: they are metric labels and alert keys.
+REASON_TOPPED_UP = "topped_up"  # primary bucket too short, padded from broader ones
+REASON_SURFACE_ONLY = "surface_only"
+REASON_LOCALE_ONLY = "locale_only"
+REASON_GLOBAL = "global"
+REASON_SHORT_LIST = "short_list"  # fewer than k items available at all
+REASON_EMPTY = "empty"
+REASON_PIPELINE_ERROR = "pipeline_error"
+
+_TIER_REASON = {1: REASON_SURFACE_ONLY, 2: REASON_LOCALE_ONLY, 3: REASON_GLOBAL}
+
 
 @dataclass(frozen=True, slots=True)
 class Candidate:
@@ -19,6 +34,30 @@ class Candidate:
     score: float
     source: str
     tier: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class RecommendResult:
+    items: list[RankedItem]
+    bucket: str
+    fallback_reason: str | None
+
+    @property
+    def fallback_used(self) -> bool:
+        return self.fallback_reason is not None
+
+
+def fallback_reason(candidates: list[Candidate], k: int) -> str | None:
+    if not candidates:
+        return REASON_EMPTY
+    first_tier = candidates[0].tier
+    if first_tier > 0:
+        return _TIER_REASON.get(first_tier, REASON_GLOBAL)
+    if any(c.tier > 0 for c in candidates):
+        return REASON_TOPPED_UP
+    if len(candidates) < k:
+        return REASON_SHORT_LIST
+    return None
 
 
 class RankingPipeline:
@@ -30,14 +69,30 @@ class RankingPipeline:
     def ready(self) -> bool:
         return self._store.loaded
 
+    @property
+    def artifact_version(self) -> str:
+        return self._store.version
+
+    @property
+    def artifact_meta(self) -> dict[str, object]:
+        return dict(self._store.meta)
+
     def recommend(
         self,
         context: RequestContext,
         k: int,
         exclude: list[str] | None = None,
-    ) -> tuple[list[RankedItem], str]:
+    ) -> RecommendResult:
         candidates, bucket = self._retrieve(context, k, exclude or [])
-        return self._rank(candidates, k), bucket
+        ranked = self._rank(candidates, k)
+        return RecommendResult(ranked, bucket, fallback_reason(candidates, k))
+
+    def global_fallback(self, k: int, exclude: list[str] | None = None) -> RecommendResult:
+        """Last rung of the ladder: static global popularity, no context."""
+        items, bucket = self._store.global_only(k, exclude or [])
+        candidates = [Candidate(i.item_id, i.score, "popularity", 3) for i in items]
+        reason = REASON_PIPELINE_ERROR if candidates else REASON_EMPTY
+        return RecommendResult(self._rank(candidates, k), bucket, reason)
 
     def _retrieve(
         self, context: RequestContext, k: int, exclude: list[str]

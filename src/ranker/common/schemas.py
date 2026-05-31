@@ -98,4 +98,7 @@ class RecommendResponse(BaseModel):
     model_version: str
     items: list[RankedItem]
     fallback_used: bool
+    # Why the response was degraded, when it was. Added in 0.2; optional, so
+    # older clients are unaffected.
+    fallback_reason: str | None = None
     latency_ms: float = Field(ge=0.0)
