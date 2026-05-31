@@ -29,8 +29,16 @@ class Settings(BaseSettings):
     redis_url: str = ""
     cache_ttl_s: int = 300
     cache_max_entries: int = 10_000
+    # Redis sits on the hot path, so its timeout is a slice of the 50 ms budget.
+    redis_timeout_ms: int = 10
+    breaker_failure_threshold: int = 5
+    breaker_reset_s: float = 10.0
 
     # Request deadline guardrail (used by the load test and future stages).
     request_timeout_ms: int = 50
 
+    # Ingestion (P1).
     kafka_bootstrap: str = "localhost:19092"
+    kafka_topic: str = "ranker.events.v2"
+    kafka_group: str = "ranker-ingest"
+    offline_root: Path = Path("data/offline")

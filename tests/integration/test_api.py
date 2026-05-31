@@ -102,6 +102,54 @@ def test_request_id_is_echoed(client: TestClient) -> None:
     assert response.json()["request_id"] == "req_custom"
 
 
+def test_malformed_request_id_is_replaced(client: TestClient) -> None:
+    response = client.post(
+        "/v1/recommend",
+        json={"user_id": "api-u4"},
+        headers={"X-Request-ID": "bad id\twith spaces" + "x" * 200},
+    )
+    assert response.json()["request_id"].startswith("req_")
+    assert len(response.json()["request_id"]) <= 128
+
+
+def test_context_fallback_is_reported(client: TestClient) -> None:
+    response = client.post(
+        "/v1/recommend",
+        json={"user_id": "api-u5", "k": 3, "context": {"surface": "nope", "locale": "zz-ZZ"}},
+    )
+    body = response.json()
+    assert body["fallback_used"] is True
+    assert body["fallback_reason"] == "global"
+    assert response.headers["x-fallback"] == "global"
+    metrics = client.get("/metrics").text
+    assert 'ranker_fallback_total{reason="global"}' in metrics
+
+
+def test_primary_bucket_is_not_a_fallback(client: TestClient) -> None:
+    response = client.post(
+        "/v1/recommend",
+        json={"user_id": "api-u6", "k": 3, "context": {"surface": "home_feed", "locale": "en-US"}},
+    )
+    body = response.json()
+    assert body["fallback_used"] is False
+    assert body["fallback_reason"] is None
+    assert "x-fallback" not in response.headers
+
+
+def test_pipeline_error_serves_global_popularity(client: TestClient) -> None:
+    pipeline = client.app.state.pipeline  # type: ignore[attr-defined]
+
+    def boom(*_: object, **__: object) -> None:
+        raise RuntimeError("ranker exploded")
+
+    pipeline.recommend = boom
+    response = client.post("/v1/recommend", json={"user_id": "api-err", "k": 3})
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["items"]) == 3
+    assert body["fallback_reason"] == "pipeline_error"
+
+
 def test_metrics_endpoint(client: TestClient) -> None:
     response = client.get("/metrics")
     assert response.status_code == 200

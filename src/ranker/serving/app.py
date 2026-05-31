@@ -7,12 +7,14 @@ Endpoints:
     GET  /v1/model     model + artifact metadata
     POST /v1/recommend ranking
 
-Every response carries ``X-Request-ID``, ``X-Latency-Ms`` and ``X-Cache``.
+Every response carries ``X-Request-ID`` and ``X-Latency-Ms``; recommendations
+also carry ``X-Cache``, ``X-Bucket`` and, when degraded, ``X-Fallback``.
 """
 
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -26,6 +28,7 @@ from ranker.common.config import Settings
 from ranker.common.logging import configure_logging, get_logger
 from ranker.common.metrics import (
     CACHE_EVENTS,
+    FALLBACK_COUNT,
     ITEMS_RETURNED,
     RECOMMEND_LATENCY,
     REQUEST_COUNT,
@@ -33,8 +36,18 @@ from ranker.common.metrics import (
 )
 from ranker.common.schemas import RankedItem, RecommendRequest, RecommendResponse
 from ranker.serving.cache import ResultCache, build_cache
-from ranker.serving.pipeline import RankingPipeline
+from ranker.serving.pipeline import RankingPipeline, RecommendResult
 from ranker.serving.popularity import PopularityStore
+
+# Client-supplied request ids are echoed into responses and logs, so only a
+# conservative shape is trusted; anything else is replaced.
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+
+
+def _request_id(header: str | None) -> str:
+    if header and _REQUEST_ID_RE.fullmatch(header):
+        return header
+    return f"req_{uuid.uuid4().hex}"
 
 
 def _route_label(request: Request) -> str:
@@ -85,13 +98,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "artifact missing; service will be unready",
                 extra={"fields": {"path": str(cfg.popularity_path)}},
             )
-        yield
+        try:
+            yield
+        finally:
+            await cache.close()
 
     app = FastAPI(title="realtime-ranker", version=__version__, lifespan=lifespan)
 
     @app.middleware("http")
     async def observe(request: Request, call_next):
-        request_id = request.headers.get("X-Request-ID") or f"req_{uuid.uuid4().hex}"
+        request_id = _request_id(request.headers.get("X-Request-ID"))
         request.state.request_id = request_id
         started = time.perf_counter()
         try:
@@ -139,12 +155,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/v1/model")
     async def model_info(request: Request) -> dict[str, Any]:
         pipeline: RankingPipeline = request.app.state.pipeline
-        store = pipeline._store
         return {
             "model_version": pipeline.model_version,
-            "artifact_version": store.version,
-            "loaded": store.loaded,
-            "meta": store.meta,
+            "artifact_version": pipeline.artifact_version,
+            "loaded": pipeline.ready,
+            "meta": pipeline.artifact_meta,
+            "cache_backend": request.app.state.cache.backend,
         }
 
     @app.post("/v1/recommend", response_model=RecommendResponse)
@@ -159,31 +175,75 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         started = time.perf_counter()
         key = _cache_key(req, pipeline.model_version)
-        cached = cache.get(key)
+        cached = await cache.get(key)
 
+        result: RecommendResult
         if cached is not None:
             CACHE_EVENTS.labels("hit").inc()
-            items = [RankedItem(**row) for row in cached["items"]]
-            bucket = cached["bucket"]
+            result = RecommendResult(
+                items=[RankedItem(**row) for row in cached["items"]],
+                bucket=cached["bucket"],
+                fallback_reason=cached.get("fallback_reason"),
+            )
             cache_state = "hit"
         else:
             CACHE_EVENTS.labels("miss").inc()
-            items, bucket = pipeline.recommend(req.context, req.k, req.exclude_items)
-            cache.set(key, {"items": [i.model_dump() for i in items], "bucket": bucket})
             cache_state = "miss"
+            try:
+                result = pipeline.recommend(req.context, req.k, req.exclude_items)
+            except Exception:
+                # Bottom rung of the ladder: never fail a request we can answer.
+                log.exception(
+                    "pipeline failed; serving global popularity",
+                    extra={"fields": {"request_id": request.state.request_id}},
+                )
+                result = pipeline.global_fallback(req.k, req.exclude_items)
+            else:
+                await cache.set(
+                    key,
+                    {
+                        "items": [i.model_dump() for i in result.items],
+                        "bucket": result.bucket,
+                        "fallback_reason": result.fallback_reason,
+                    },
+                )
 
         elapsed_ms = (time.perf_counter() - started) * 1000
         RECOMMEND_LATENCY.observe(elapsed_ms / 1000)
-        ITEMS_RETURNED.observe(len(items))
+        ITEMS_RETURNED.observe(len(result.items))
+        if result.fallback_reason:
+            FALLBACK_COUNT.labels(result.fallback_reason).inc()
+            response.headers["X-Fallback"] = result.fallback_reason
 
         response.headers["X-Cache"] = cache_state
-        response.headers["X-Bucket"] = bucket
+        response.headers["X-Bucket"] = result.bucket
+
+        # The feedback log (DESIGN.md F7): every response, joinable to
+        # impressions by request_id.
+        log.info(
+            "recommend",
+            extra={
+                "fields": {
+                    "request_id": request.state.request_id,
+                    "user_id": req.user_id,
+                    "surface": req.context.surface,
+                    "locale": req.context.locale,
+                    "model_version": pipeline.model_version,
+                    "bucket": result.bucket,
+                    "fallback_reason": result.fallback_reason,
+                    "cache": cache_state,
+                    "items": [i.item_id for i in result.items],
+                    "latency_ms": round(elapsed_ms, 3),
+                }
+            },
+        )
 
         return RecommendResponse(
             request_id=request.state.request_id,
             model_version=pipeline.model_version,
-            items=items,
-            fallback_used=bucket == "empty",
+            items=result.items,
+            fallback_used=result.fallback_used,
+            fallback_reason=result.fallback_reason,
             latency_ms=round(elapsed_ms, 3),
         )
 

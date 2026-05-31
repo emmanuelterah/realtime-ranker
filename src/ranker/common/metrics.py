@@ -6,7 +6,7 @@ dashboards, and alerts.
 
 from __future__ import annotations
 
-from prometheus_client import Counter, Histogram
+from prometheus_client import Counter, Gauge, Histogram
 
 REQUEST_COUNT = Counter(
     "ranker_requests_total",
@@ -43,4 +43,16 @@ ITEMS_RETURNED = Histogram(
     "ranker_items_returned",
     "Number of items in a successful response",
     buckets=(1, 2, 5, 10, 20, 50),
+)
+
+CACHE_ERRORS = Counter(
+    "ranker_cache_errors_total",
+    "Result cache calls that failed or were skipped by the breaker",
+    ["op", "reason"],
+)
+
+CACHE_BREAKER_STATE = Gauge(
+    "ranker_cache_breaker_state",
+    "Circuit breaker state: 0 closed, 1 half-open, 2 open",
+    ["breaker"],
 )
