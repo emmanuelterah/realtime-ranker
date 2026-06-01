@@ -41,6 +41,7 @@ spec:
                 name: ranker-config
             - secretRef:
                 name: ranker-secrets
+                optional: true
           resources:
             requests:
               cpu: 250m

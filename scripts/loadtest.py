@@ -1,7 +1,10 @@
 """Async load generator (no external tooling required).
 
-Open-loop arrival: requests are scheduled at a fixed rate, so a slow server
-shows up as latency rather than as artificially reduced throughput.
+Open-loop arrival: requests are scheduled at a fixed rate, and latency is
+measured from each request's *scheduled* send time. Time spent queued behind
+the client's concurrency limit therefore counts, which avoids coordinated
+omission: a stalled server shows up as latency, not as a quietly lower rate.
+Pure server time is reported separately as ``service``.
 
     uv run python scripts/loadtest.py --rps 200 --duration 15
 """
@@ -33,6 +36,7 @@ async def run(args: argparse.Namespace) -> int:
     interval = 1.0 / args.rps
     total = int(args.rps * args.duration)
     latencies: list[float] = []
+    service: list[float] = []
     statuses: dict[int, int] = {}
     errors = 0
 
@@ -52,9 +56,12 @@ async def run(args: argparse.Namespace) -> int:
                 json={"user_id": users[0], "k": 10},
             )
 
+        t0 = time.perf_counter()
+
         async def one(index: int) -> None:
             nonlocal errors
-            await asyncio.sleep(index * interval)
+            scheduled = t0 + index * interval
+            await asyncio.sleep(max(0.0, scheduled - time.perf_counter()))
             payload = {
                 "user_id": random.choice(users),
                 "k": 10,
@@ -68,16 +75,17 @@ async def run(args: argparse.Namespace) -> int:
                 started = time.perf_counter()
                 try:
                     response = await client.post(args.url, json=payload)
-                    latencies.append((time.perf_counter() - started) * 1000.0)
+                    done = time.perf_counter()
+                    latencies.append((done - scheduled) * 1000.0)
+                    service.append((done - started) * 1000.0)
                     statuses[response.status_code] = statuses.get(response.status_code, 0) + 1
                     if response.status_code != 200:
                         errors += 1
                 except Exception:
                     errors += 1
 
-        wall_start = time.perf_counter()
         await asyncio.gather(*(one(i) for i in range(total)))
-        wall = time.perf_counter() - wall_start
+        wall = time.perf_counter() - t0
 
     completed = len(latencies)
     error_rate = errors / total if total else 1.0
@@ -93,6 +101,10 @@ async def run(args: argparse.Namespace) -> int:
     print(f"latency ms    p50={p50:.2f}  p95={p95:.2f}  p99={p99:.2f}")
     if latencies:
         print(f"              min={min(latencies):.2f}  max={max(latencies):.2f}")
+        print(
+            f"service ms    p50={percentile(service, 50):.2f}  "
+            f"p95={percentile(service, 95):.2f}  p99={percentile(service, 99):.2f}"
+        )
 
     failures = []
     if p99 > args.p99:

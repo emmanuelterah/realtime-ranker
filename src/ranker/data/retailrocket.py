@@ -101,7 +101,9 @@ def convert(
                     distractors.add(cand)
 
             slot = 0
-            for cand in distractors:
+            # Sorted: set order of strings depends on PYTHONHASHSEED, which
+            # would make the output differ between runs with the same --seed.
+            for cand in sorted(distractors):
                 slot += 1
                 if slot == position:
                     slot += 1

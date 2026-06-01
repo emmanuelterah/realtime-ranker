@@ -6,6 +6,10 @@ properties that matter later: Zipf popularity, per-user category affinity,
 position bias, and delayed conversion events.
 
 Not a substitute for real data. Every metric produced from this is a smoke test.
+
+The time window ends at a fixed instant (``--end``) rather than "now", so the
+same arguments produce byte-identical output on any day. Reproducible P1
+baselines depend on that.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ SURFACES = ("home_feed", "search", "item_page")
 LOCALES = ("en-US", "en-GB", "de-DE")
 DEVICES = ("mobile", "desktop", "tablet")
 CATEGORIES = 20
+DEFAULT_END = datetime(2026, 5, 31, tzinfo=UTC)
 
 
 def _zipf_weights(n: int, exponent: float = 1.15) -> list[float]:
@@ -40,9 +45,11 @@ def generate(
     days: int = 30,
     events_per_user: int = 12,
     seed: int = 42,
+    end: datetime = DEFAULT_END,
 ) -> Iterator[dict[str, Any]]:
     rng = random.Random(seed)
-    end = datetime.now(UTC).replace(microsecond=0)
+    end = (end if end.tzinfo else end.replace(tzinfo=UTC)).astimezone(UTC)
+    end = end.replace(microsecond=0)
     start = end - timedelta(days=days)
 
     item_ids = [f"i_{idx:06d}" for idx in range(items)]
@@ -199,6 +206,12 @@ def main() -> None:
     parser.add_argument("--days", type=int, default=30)
     parser.add_argument("--events-per-user", type=int, default=12)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--end",
+        type=datetime.fromisoformat,
+        default=DEFAULT_END,
+        help="end of the event window (ISO 8601); fixed by default for reproducibility",
+    )
     parser.add_argument("--out", type=Path, default=Path("data/events.jsonl"))
     parser.add_argument("--catalog-out", type=Path, default=Path("data/catalog.json"))
     args = parser.parse_args()
@@ -210,6 +223,7 @@ def main() -> None:
             days=args.days,
             events_per_user=args.events_per_user,
             seed=args.seed,
+            end=args.end,
         ),
         args.out,
     )
