@@ -22,6 +22,16 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
 ]
+# Offline data stack (P1+): ingestion, Parquet store, evaluation. Not installed
+# in the serving image, which stays small.
+offline = [
+    "pyarrow>=18.0",
+    "duckdb>=1.1",
+    "confluent-kafka>=2.6",
+]
+
+[tool.uv]
+default-groups = ["dev", "offline"]
 
 [build-system]
 requires = ["hatchling"]
@@ -35,6 +45,9 @@ testpaths = ["tests"]
 addopts = "-q"
 pythonpath = ["src"]
 asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "slow: end-to-end pipeline tests (deselect with -m 'not slow')",
+]
 
 [tool.ruff]
 line-length = 100

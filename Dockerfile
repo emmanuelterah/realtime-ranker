@@ -10,12 +10,12 @@ WORKDIR /app
 
 # Dependency layer first: changes to source do not invalidate it.
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-default-groups --no-install-project
 
 COPY README.md ./
 COPY src ./src
 COPY artifacts ./artifacts
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-default-groups
 
 
 FROM python:3.12-slim AS runtime
