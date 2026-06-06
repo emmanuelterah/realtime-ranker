@@ -56,3 +56,18 @@ CACHE_BREAKER_STATE = Gauge(
     "Circuit breaker state: 0 closed, 1 half-open, 2 open",
     ["breaker"],
 )
+
+# Ingestion (P1).
+INGEST_EVENTS = Counter(
+    "ranker_ingest_events_total",
+    "Events seen by ingestion, by outcome (accepted, duplicate, or a rejection reason)",
+    ["result"],
+)
+
+INGEST_BATCHES = Counter("ranker_ingest_batches_total", "Batches written and committed")
+
+INGEST_LAG = Histogram(
+    "ranker_ingest_lag_seconds",
+    "Ingestion time minus event time (contract: p99 < 60 s for live traffic)",
+    buckets=(0.5, 1, 5, 15, 30, 60, 300, 3600, 86_400, float("inf")),
+)
