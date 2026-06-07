@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pyarrow.parquet as pq
+import pytest
+
+from ranker.ingestion.dead_letter import FileDeadLetter
+from ranker.ingestion.runner import IngestionRunner
+from ranker.ingestion.sources import FileSource, Message
+from ranker.ingestion.validate import Validator
+from ranker.offline.snapshot import create_snapshot, resolve_snapshot, verify_snapshot
+from ranker.offline.store import OfflineStore
+
+
+def _event(i: int, day: int = 1, **overrides: object) -> dict[str, object]:
+    base: dict[str, object] = {
+        "schema_version": 2,
+        "event_id": f"e{i}",
+        "event_type": "view",
+        "user_id": f"u{i % 3}",
+        "item_id": f"i{i % 5}",
+        "ts": f"2026-05-{day:02d}T12:00:{i % 60:02d}Z",
+        "surface": "home_feed",
+        "context": {"locale": "en-US", "device": "mobile"},
+    }
+    base.update(overrides)
+    return base
+
+
+def _write_jsonl(path: Path, lines: list[str]) -> Path:
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _ingest(src: Path, root: Path, batch_size: int = 4) -> IngestionRunner:
+    runner = IngestionRunner(
+        FileSource(src),
+        OfflineStore(root),
+        Validator(),
+        FileDeadLetter(root / "dead_letter.jsonl"),
+        batch_size=batch_size,
+    )
+    runner.run()
+    return runner
+
+
+@pytest.fixture
+def mixed(tmp_path: Path) -> Path:
+    lines = [json.dumps(_event(i, day=1 + i % 2)) for i in range(10)]
+    lines += [
+        "{broken",
+        json.dumps(_event(99, event_type="impression")),  # no request_id/position
+        json.dumps(_event(3)),  # duplicate of e3
+    ]
+    return _write_jsonl(tmp_path / "events.jsonl", lines)
+
+
+def test_file_ingestion_routes_everything(mixed: Path, tmp_path: Path) -> None:
+    root = tmp_path / "store"
+    stats = _ingest(mixed, root).stats
+
+    assert stats.received == 13
+    assert stats.accepted == 10
+    assert stats.duplicates == 1
+    assert stats.rejected == {"malformed_json": 1, "impression_contract": 1}
+
+    days = sorted(p.name for p in (root / "events").iterdir())
+    assert days == ["dt=2026-05-01", "dt=2026-05-02"]
+
+    dead = [json.loads(line) for line in (root / "dead_letter.jsonl").read_text().splitlines()]
+    assert {d["reason"] for d in dead} == {"malformed_json", "impression_contract"}
+    assert all(d["source"].startswith("file:events.jsonl:") for d in dead)
+    assert any(d["payload"] == "{broken" for d in dead)
+
+
+def test_store_rows_carry_lineage(mixed: Path, tmp_path: Path) -> None:
+    root = tmp_path / "store"
+    _ingest(mixed, root)
+    table = pq.read_table(next((root / "events" / "dt=2026-05-01").glob("*.parquet")))
+    row = table.to_pylist()[0]
+    assert row["_source"].startswith("file:events.jsonl:")
+    assert row["locale"] == "en-US"
+    assert row["device"] == "mobile"
+    assert json.loads(row["context"]) == {"device": "mobile", "locale": "en-US"}
+
+
+def test_replay_is_idempotent(mixed: Path, tmp_path: Path) -> None:
+    root = tmp_path / "store"
+    _ingest(mixed, root)
+    files_before = sorted((root / "events").rglob("*.parquet"))
+    _, first = create_snapshot(root)
+
+    _ingest(mixed, root)  # e.g. a crash before commit, then a full replay
+    assert sorted((root / "events").rglob("*.parquet")) == files_before
+    _, second = create_snapshot(root)
+    assert second.sha256 == first.sha256
+    assert second.rows == 10
+
+
+def test_snapshot_dedupes_overlapping_batches(mixed: Path, tmp_path: Path) -> None:
+    root = tmp_path / "store"
+    _ingest(mixed, root, batch_size=4)
+    _ingest(mixed, root, batch_size=5)  # different batch boundaries -> different files
+    _, manifest = create_snapshot(root)
+    assert manifest.rows == 10
+    assert manifest.duplicates_dropped == 10
+
+
+def test_snapshot_is_content_addressed_and_verified(mixed: Path, tmp_path: Path) -> None:
+    root = tmp_path / "store"
+    _ingest(mixed, root)
+    directory, manifest = create_snapshot(root)
+    assert directory.name == manifest.snapshot_id == manifest.sha256[:16]
+    assert resolve_snapshot(root) == directory
+    assert manifest.event_counts == {"view": 10}
+    verify_snapshot(directory)
+
+    data = directory / "events.parquet"
+    data.write_bytes(data.read_bytes() + b"tamper")
+    with pytest.raises(SystemExit, match="corrupt"):
+        verify_snapshot(directory)
+
+
+def test_same_content_same_hash_regardless_of_batching(mixed: Path, tmp_path: Path) -> None:
+    a, b = tmp_path / "a", tmp_path / "b"
+    _ingest(mixed, a, batch_size=2)
+    _ingest(mixed, b, batch_size=100)
+    assert create_snapshot(a)[1].sha256 == create_snapshot(b)[1].sha256
+
+
+class FlakySource:
+    """Fails the process after the store write but before the commit."""
+
+    def __init__(self, messages: list[Message]) -> None:
+        self._messages = messages
+        self.exhausted = False
+        self.committed: list[Message] = []
+
+    def poll(self, max_messages: int, timeout_s: float) -> list[Message]:
+        out, self._messages = self._messages[:max_messages], self._messages[max_messages:]
+        self.exhausted = not self._messages
+        return out
+
+    def commit(self, messages: list[Message]) -> None:
+        raise RuntimeError("crashed before commit")
+
+    def close(self) -> None:
+        return None
+
+
+def test_commit_happens_after_durable_write(tmp_path: Path) -> None:
+    messages = [Message(json.dumps(_event(i)).encode(), f"kafka:t:0:{i}", 0, i) for i in range(3)]
+    root = tmp_path / "store"
+    runner = IngestionRunner(
+        FlakySource(messages), OfflineStore(root), Validator(), FileDeadLetter(root / "dlq")
+    )
+    with pytest.raises(RuntimeError, match="before commit"):
+        runner.run()
+    # Data is already durable; the uncommitted offsets will be redelivered and
+    # the replay lands on the same file name.
+    assert len(list((root / "events").rglob("*.parquet"))) == 1
