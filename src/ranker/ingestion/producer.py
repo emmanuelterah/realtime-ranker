@@ -49,3 +49,20 @@ def replay(
     if remaining:
         raise RuntimeError(f"{remaining} messages not delivered")
     return sent
+
+
+def ensure_topics(bootstrap: str, topics: list[str], partitions: int = 3) -> None:
+    """Create topics if missing. Brokers may have auto-creation disabled."""
+    from confluent_kafka import KafkaError, KafkaException
+    from confluent_kafka.admin import AdminClient, NewTopic
+
+    admin = AdminClient({"bootstrap.servers": bootstrap})
+    futures = admin.create_topics(
+        [NewTopic(t, num_partitions=partitions, replication_factor=1) for t in topics]
+    )
+    for topic, future in futures.items():
+        try:
+            future.result(timeout=15)
+        except KafkaException as exc:
+            if exc.args[0].code() != KafkaError.TOPIC_ALREADY_EXISTS:
+                raise RuntimeError(f"could not create topic {topic}: {exc}") from exc

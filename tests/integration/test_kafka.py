@@ -36,16 +36,17 @@ def _run(root: Path, topic: str, group: str, start: str | None = None) -> int:
         KafkaDeadLetter(Producer({"bootstrap.servers": BOOTSTRAP}), f"{topic}.dlq"),
         batch_size=50,
     )
-    return runner.run(idle_timeout_s=8).accepted
+    return runner.run(idle_timeout_s=15).accepted
 
 
 def test_at_least_once_roundtrip(tmp_path: Path) -> None:
     from confluent_kafka import Producer
 
-    from ranker.ingestion.producer import replay
+    from ranker.ingestion.producer import ensure_topics, replay
     from ranker.offline.snapshot import create_snapshot
 
     topic = f"it-{uuid.uuid4().hex[:8]}"
+    ensure_topics(BOOTSTRAP, [topic, f"{topic}.dlq"])
     src = tmp_path / "events.jsonl"
     src.write_text(
         "\n".join(

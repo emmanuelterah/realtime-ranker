@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 from pathlib import Path
 
 from ranker.common.config import Settings
@@ -58,6 +59,11 @@ def main() -> None:
     f.add_argument("--input", type=Path, default=Path("data/events.jsonl"))
     f.add_argument("--start-line", type=int, default=1)
     f.add_argument("--dead-letter", type=Path, default=None)
+    f.add_argument(
+        "--reset",
+        action="store_true",
+        help="delete existing store events and dead letters first (for regenerated inputs)",
+    )
 
     k = sub.add_parser("kafka", parents=[common], help="consume from Kafka/Redpanda")
     k.add_argument("--bootstrap", default=cfg.kafka_bootstrap)
@@ -82,8 +88,9 @@ def main() -> None:
     if args.mode == "produce":
         from confluent_kafka import Producer
 
-        from ranker.ingestion.producer import replay
+        from ranker.ingestion.producer import ensure_topics, replay
 
+        ensure_topics(args.bootstrap, [args.topic, f"{args.topic}.dlq"])
         producer = Producer({"bootstrap.servers": args.bootstrap, "linger.ms": 20})
         sent = replay(producer, args.input, args.topic, rate=args.rate, limit=args.limit)
         print(f"produced {sent} events to {args.topic}")
@@ -94,13 +101,20 @@ def main() -> None:
     source: Source
     dead_letter: DeadLetterSink
     if args.mode == "file":
+        dead_letter_path = args.dead_letter or args.root / "dead_letter.jsonl"
+        if args.reset:
+            shutil.rmtree(store.events_dir, ignore_errors=True)
+            dead_letter_path.unlink(missing_ok=True)
         source = FileSource(args.input, start_line=args.start_line)
-        dead_letter = FileDeadLetter(args.dead_letter or args.root / "dead_letter.jsonl")
+        dead_letter = FileDeadLetter(dead_letter_path)
         runner = IngestionRunner(source, store, validator, dead_letter, batch_size=args.batch_size)
         stats = runner.run(max_messages=args.max_messages)
     else:
         from confluent_kafka import Producer
 
+        from ranker.ingestion.producer import ensure_topics
+
+        ensure_topics(args.bootstrap, [args.topic, f"{args.topic}.dlq"])
         source = KafkaSource.connect(args.bootstrap, args.topic, args.group, _start(args))
         dead_letter = KafkaDeadLetter(
             Producer({"bootstrap.servers": args.bootstrap}), f"{args.topic}.dlq"
