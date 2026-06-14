@@ -1,0 +1,45 @@
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from ranker.training import metrics as m
+
+
+def test_ndcg_perfect_and_worst() -> None:
+    gains = {"a": 3, "b": 1}
+    assert m.ndcg_at_k(["a", "b", "c"], gains, 10) == pytest.approx(1.0)
+    assert m.ndcg_at_k(["c", "d"], gains, 10) == 0.0
+    assert m.ndcg_at_k(["a"], {}, 10) == 0.0
+
+
+def test_ndcg_matches_formula() -> None:
+    # DCG = (2^1-1)/log2(3); IDCG = (2^1-1)/log2(2)
+    assert m.ndcg_at_k(["x", "a"], {"a": 1}, 10) == pytest.approx(1 / math.log2(3))
+
+
+def test_ndcg_respects_k() -> None:
+    assert m.ndcg_at_k(["x", "y", "a"], {"a": 1}, 2) == 0.0
+
+
+def test_recall_hit_mrr() -> None:
+    gains = {"a": 1, "b": 2}
+    assert m.recall_at_k(["a", "x", "b"], gains, 2) == 0.5
+    assert m.recall_at_k(["a", "x", "b"], gains, 3) == 1.0
+    assert m.hit_rate_at_k(["x", "a"], gains, 1) == 0.0
+    assert m.hit_rate_at_k(["x", "a"], gains, 2) == 1.0
+    assert m.mrr(["x", "y", "b"], gains) == pytest.approx(1 / 3)
+
+
+def test_category_entropy() -> None:
+    cats = {"a": "1", "b": "1", "c": "2", "d": "3"}
+    assert m.category_entropy(["a", "b"], cats) == 0.0
+    assert m.category_entropy(["a", "c"], cats) == pytest.approx(1.0)
+
+
+def test_bootstrap_is_deterministic_and_brackets_the_mean() -> None:
+    values = [0.0, 1.0] * 50
+    a = m.bootstrap_ci(values, samples=200, seed=1)
+    assert a == m.bootstrap_ci(values, samples=200, seed=1)
+    assert a[0] < 0.5 < a[1]
