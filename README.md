@@ -2,8 +2,8 @@
 
 A production-shaped real-time ranking and personalization service.
 
-- **P0 (current):** popularity baseline, serving API, caching, metrics, load test.
-- **P1:** ingestion + offline store + time-based evaluation.
+- **P0 (done):** popularity baseline, serving API, caching, metrics, load test.
+- **P1 (done):** ingestion + offline store + time-based evaluation.
 - **P2:** two-tower retrieval + ANN index.
 - **P3:** LightGBM ranker + calibration.
 - **P4:** online features + parity tests.
@@ -73,6 +73,64 @@ block around every view. That is a documented assumption — see
 ```
 
 Every response carries `X-Request-ID`, `X-Latency-Ms`, `X-Cache`, and `X-Bucket`.
+Degraded responses also carry `X-Fallback` and a `fallback_reason` in the body
+(`topped_up`, `surface_only`, `locale_only`, `global`, `short_list`, `empty`,
+`pipeline_error`), counted in `ranker_fallback_total{reason}`.
+
+## P0 results
+
+| Check | Result |
+|---|---|
+| p99 latency, 200 RPS open-loop, in-memory cache | 10.3 ms (target < 20 ms) |
+| Redis down or slow | Breaker opens after 5 failures; requests skip Redis, probe every 10 s |
+| Pipeline exception | Served from global popularity, `fallback_reason=pipeline_error` |
+
+## P1: data pipeline and baselines
+
+```bash
+make p1    # data -> ingest -> snapshot -> contracts -> evaluate
+```
+
+```
+events.jsonl ─┐                                         ┌─► contracts (CI gate)
+              ├─► validate ─► dedupe ─► offline store ─► snapshot ─┤
+Redpanda ─────┘       │       (Parquet, dt=…)   (sha256)  └─► labels + time splits ─► baselines ─► report
+                      └─► dead letters
+```
+
+| Stage | Module | What it guarantees |
+|---|---|---|
+| Ingestion | `ranker.ingestion` | Schema `n`/`n-1`, impression contract, stable rejection reasons, dead letters; Kafka offsets committed only after the write (at-least-once) |
+| Offline store | `ranker.offline.store` | Date-partitioned Parquet; batch files named by source position, so replays overwrite instead of duplicating |
+| Snapshot | `ranker.offline.snapshot` | Deduplicated, sorted, content-addressed; training refuses a snapshot whose bytes changed |
+| Contracts | `ranker.ingestion.contracts` | DESIGN.md §5.6 checks, non-zero exit on failure |
+| Labels | `ranker.training.dataset` | Outcomes credited to the latest prior impression via an ASOF join, within a 24 h window; immature impressions dropped |
+| Splits | `ranker.training.dataset` | Time-based train < val < test, plus a hashed cold-start user holdout |
+| Evaluation | `ranker.training.evaluate` | Full-catalog retrieval and slate re-ranking metrics with bootstrap CIs; `--check` proves two runs are identical |
+
+Kafka path, with the local stack running:
+
+```bash
+docker compose up -d redpanda
+make kafka-produce && make kafka-ingest   # replay the file through Redpanda
+make test-kafka                           # at-least-once + replay integration test
+```
+
+Baseline on synthetic data ([full report](reports/p1_baseline.md), test split,
+807 requests):
+
+| Model | NDCG@10 | Recall@10 | Recall@100 | Rerank NDCG@10 |
+|---|---:|---:|---:|---:|
+| random | 0.008 | 0.020 | 0.254 | 0.426 |
+| global popularity | 0.203 | 0.368 | 0.786 | 0.425 |
+| context popularity (the P0 service) | 0.204 | 0.374 | 0.758 | 0.443 |
+
+These are the numbers P2 (Recall@100) and P3 (NDCG@10) have to beat. They come
+from synthetic data, so they show that the harness works, not how well the
+models would do on real traffic. Run the same pipeline on RetailRocket for that.
+
+`context_popularity` is evaluated through the serving `RankingPipeline`, so the
+offline number describes the code that serves.
 
 ## Local stack
 
@@ -99,8 +157,13 @@ storage instead — noted in `deploy/k8s/README.md`.
 src/ranker/
   common/     schemas, config, logging, metrics
   data/       synthetic generator, RetailRocket converter, popularity builder
-  serving/    API, popularity store, cache, pipeline seam
-tests/        unit + integration
+  ingestion/  validation, sources (file, Kafka), runner, dead letters, contracts
+  offline/    Parquet store, content-addressed snapshots
+  serving/    API, popularity store, cache + circuit breaker, pipeline seam
+  training/   labels, splits, baselines, metrics, evaluation harness
+configs/      evaluation configs (hashed into every report)
+reports/      baseline reports
+tests/        unit, integration, leakage
 scripts/      load generator
 deploy/       k8s, prometheus
 ```
@@ -112,3 +175,6 @@ deploy/       k8s, prometheus
 3. The service is fail-open: cache problems degrade, they do not error.
 4. `/readyz` is `503` when no artifact is loaded; `/healthz` stays `200`.
 5. Serving and training share one event schema, versioned.
+6. Models only see history through `Dataset.fit_events(cutoff)`; a fit that
+   receives an event at or after its cutoff raises `LeakageError`.
+7. Training reads snapshots by hash, never "the latest data".

@@ -27,3 +27,7 @@ Thumbs.db
 # Local server runs
 server.*.log
 server.pid
+
+# Reports: the markdown is a pure function of (snapshot, config) and is
+# committed; the JSON carries machine provenance and is a CI artifact.
+reports/*.json
