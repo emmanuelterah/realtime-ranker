@@ -48,6 +48,68 @@ jobs:
             -d '{"user_id":"u_000001","k":5}' > /tmp/response.json
           python -c "import json;d=json.load(open('/tmp/response.json'));assert len(d['items'])==5;print('ok',d['model_version'])"
 
+  p1-data:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.0"
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --frozen
+
+      # Exit criterion for P1: reproducible baseline metrics. --check runs the
+      # evaluation twice and fails if the two reports differ.
+      - name: Ingest, snapshot, contracts, evaluate
+        run: |
+          uv run python -m ranker.data.synthetic --users 200 --items 120 --days 21 \
+            --out data/events.jsonl
+          uv run python -m ranker.ingestion file --input data/events.jsonl --reset
+          uv run python -m ranker.offline.snapshot --root data/offline
+          uv run python -m ranker.ingestion.contracts --root data/offline
+          uv run python -m ranker.training.evaluate --root data/offline \
+            --out reports/ci_baseline --check
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p1-baseline-report
+          path: reports/ci_baseline.*
+
+  kafka:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.0"
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --frozen
+
+      - name: Start Redpanda
+        run: |
+          docker run -d --name redpanda -p 19092:19092 redpandadata/redpanda:v24.3.6 \
+            redpanda start --overprovisioned --smp 1 --memory 1G --reserve-memory 0M \
+            --node-id 0 --check=false \
+            --kafka-addr PLAINTEXT://0.0.0.0:19092 \
+            --advertise-kafka-addr PLAINTEXT://localhost:19092
+          for i in $(seq 1 30); do
+            docker exec redpanda rpk cluster health 2>/dev/null | grep -q 'Healthy:.*true' && break
+            sleep 2
+          done
+
+      - name: Kafka integration test
+        env:
+          RANKER_KAFKA_IT: "1"
+        run: uv run pytest tests/integration/test_kafka.py
+
   image:
     runs-on: ubuntu-latest
     needs: test

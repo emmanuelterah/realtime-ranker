@@ -1,4 +1,5 @@
-.PHONY: help setup data popularity serve test lint type loadtest docker-up docker-down deploy
+.PHONY: help setup data popularity serve test test-fast lint type loadtest docker-up docker-down deploy \
+	ingest snapshot contracts evaluate p1 kafka-produce kafka-ingest test-kafka
 
 help:
 	@echo "setup       - create venv and install deps (uv sync)"
@@ -12,6 +13,15 @@ help:
 	@echo "docker-up   - start the local stack (redis, redpanda, minio, mlflow, api)"
 	@echo "docker-down - stop the local stack"
 	@echo "deploy      - apply k8s manifests (requires a configured cluster)"
+	@echo ""
+	@echo "P1 data pipeline"
+	@echo "ingest      - validate events.jsonl into the offline store (data/offline)"
+	@echo "snapshot    - content-addressed snapshot of the offline store"
+	@echo "contracts   - data contracts on the latest snapshot"
+	@echo "evaluate    - baseline metrics on the latest snapshot (run twice, must match)"
+	@echo "p1          - all of the above, from freshly generated data"
+	@echo "kafka-produce / kafka-ingest - the same ingestion through Redpanda"
+	@echo "test-kafka  - Kafka integration test (needs: docker compose up -d redpanda)"
 
 setup:
 	uv sync
@@ -31,6 +41,9 @@ serve:
 test:
 	uv run pytest
 
+test-fast:
+	uv run pytest -m "not slow"
+
 lint:
 	uv run ruff check src tests
 
@@ -48,3 +61,27 @@ docker-down:
 
 deploy:
 	kubectl apply -k deploy/k8s
+
+ingest:
+	uv run python -m ranker.ingestion file --input data/events.jsonl --reset
+
+snapshot:
+	uv run python -m ranker.offline.snapshot --root data/offline
+
+contracts:
+	uv run python -m ranker.ingestion.contracts --root data/offline
+
+evaluate:
+	uv run python -m ranker.training.evaluate --root data/offline \
+		--config configs/p1_baseline.yaml --out reports/p1_baseline --check
+
+p1: data ingest snapshot contracts evaluate
+
+kafka-produce:
+	uv run python -m ranker.ingestion produce --input data/events.jsonl
+
+kafka-ingest:
+	uv run python -m ranker.ingestion kafka --from-beginning --idle-timeout 15
+
+test-kafka:
+	RANKER_KAFKA_IT=1 uv run pytest tests/integration/test_kafka.py
