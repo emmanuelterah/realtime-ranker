@@ -24,6 +24,7 @@ LOCALES = ("en-US", "en-GB", "de-DE")
 
 
 def percentile(values: list[float], p: float) -> float:
+    """Nearest-rank percentile ``p`` (0-100) of ``values``; 0.0 if empty."""
     if not values:
         return 0.0
     ordered = sorted(values)
@@ -32,6 +33,7 @@ def percentile(values: list[float], p: float) -> float:
 
 
 async def run(args: argparse.Namespace) -> int:
+    """Run the load test and print results; return 0 on pass, 1 on fail."""
     users = [f"u_{i:06d}" for i in range(args.user_pool)]
     interval = 1.0 / args.rps
     total = int(args.rps * args.duration)
@@ -46,9 +48,7 @@ async def run(args: argparse.Namespace) -> int:
     )
     sem = asyncio.Semaphore(args.concurrency)
 
-    async with httpx.AsyncClient(
-        timeout=httpx.Timeout(args.timeout), limits=limits
-    ) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(args.timeout), limits=limits) as client:
         # Warm up connections and JIT paths; not counted in the results.
         for _ in range(min(50, total)):
             await client.post(
@@ -59,6 +59,7 @@ async def run(args: argparse.Namespace) -> int:
         t0 = time.perf_counter()
 
         async def one(index: int) -> None:
+            """Send request number ``index`` at its scheduled time and record its latency."""
             nonlocal errors
             scheduled = t0 + index * interval
             await asyncio.sleep(max(0.0, scheduled - time.perf_counter()))
@@ -120,6 +121,7 @@ async def run(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
+    """CLI entry point: parse arguments and exit with the load test's verdict."""
     parser = argparse.ArgumentParser(description="Load test the ranking API")
     parser.add_argument("--url", default="http://localhost:8000/v1/recommend")
     parser.add_argument("--rps", type=float, default=200)

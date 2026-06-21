@@ -9,10 +9,12 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 
 
 def dcg(gains: Sequence[float]) -> float:
+    """Discounted cumulative gain with exponential gains: sum of (2^g - 1) / log2(i + 2)."""
     return sum((2.0**g - 1.0) / math.log2(i + 2) for i, g in enumerate(gains))
 
 
 def ndcg_at_k(ranked: Sequence[str], gains: Mapping[str, int], k: int) -> float:
+    """DCG of the top ``k`` divided by the ideal DCG; 0.0 when nothing is relevant."""
     ideal = dcg(sorted(gains.values(), reverse=True)[:k])
     if ideal == 0:
         return 0.0
@@ -20,6 +22,7 @@ def ndcg_at_k(ranked: Sequence[str], gains: Mapping[str, int], k: int) -> float:
 
 
 def recall_at_k(ranked: Sequence[str], gains: Mapping[str, int], k: int) -> float:
+    """Fraction of relevant items that appear in the top ``k``."""
     relevant = {item for item, g in gains.items() if g > 0}
     if not relevant:
         return 0.0
@@ -27,10 +30,12 @@ def recall_at_k(ranked: Sequence[str], gains: Mapping[str, int], k: int) -> floa
 
 
 def hit_rate_at_k(ranked: Sequence[str], gains: Mapping[str, int], k: int) -> float:
+    """1.0 if any relevant item is in the top ``k``, else 0.0."""
     return 1.0 if any(gains.get(item, 0) > 0 for item in ranked[:k]) else 0.0
 
 
 def mrr(ranked: Sequence[str], gains: Mapping[str, int]) -> float:
+    """Reciprocal rank of the first relevant item; 0.0 if there is none."""
     for i, item in enumerate(ranked):
         if gains.get(item, 0) > 0:
             return 1.0 / (i + 1)
@@ -38,6 +43,7 @@ def mrr(ranked: Sequence[str], gains: Mapping[str, int]) -> float:
 
 
 def category_entropy(items: Iterable[str], category: Mapping[str, str]) -> float:
+    """Shannon entropy (bits) of the category mix in ``items``; higher is more diverse."""
     counts = Counter(category[i] for i in items if i in category)
     total = sum(counts.values())
     if total == 0:

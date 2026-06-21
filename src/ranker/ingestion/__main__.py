@@ -17,9 +17,12 @@ import json
 import shutil
 from pathlib import Path
 
+from confluent_kafka import Producer
+
 from ranker.common.config import Settings
 from ranker.common.logging import configure_logging
 from ranker.ingestion.dead_letter import DeadLetterSink, FileDeadLetter, KafkaDeadLetter
+from ranker.ingestion.producer import ensure_topics, replay
 from ranker.ingestion.runner import IngestionRunner
 from ranker.ingestion.sources import FileSource, KafkaSource, Source
 from ranker.ingestion.validate import Validator
@@ -27,18 +30,21 @@ from ranker.offline.store import OfflineStore
 
 
 def _catalog(path: Path | None) -> set[str] | None:
+    """Load the set of known item ids from a catalog JSON file, or ``None`` if absent."""
     if path is None or not path.exists():
         return None
     return set(json.loads(path.read_text(encoding="utf-8")))
 
 
 def _start(args: argparse.Namespace) -> str | int | None:
+    """Translate ``--from-beginning`` / ``--from-offset`` into a ``KafkaSource`` start position."""
     if args.from_beginning:
         return "beginning"
     return args.from_offset
 
 
 def main() -> None:
+    """Parse arguments and run file ingestion, Kafka ingestion, or a Kafka replay."""
     cfg = Settings()
     parser = argparse.ArgumentParser(prog="python -m ranker.ingestion")
     sub = parser.add_subparsers(dest="mode", required=True)
@@ -86,10 +92,6 @@ def main() -> None:
     configure_logging(cfg.log_level)
 
     if args.mode == "produce":
-        from confluent_kafka import Producer
-
-        from ranker.ingestion.producer import ensure_topics, replay
-
         ensure_topics(args.bootstrap, [args.topic, f"{args.topic}.dlq"])
         producer = Producer({"bootstrap.servers": args.bootstrap, "linger.ms": 20})
         sent = replay(producer, args.input, args.topic, rate=args.rate, limit=args.limit)
@@ -110,10 +112,6 @@ def main() -> None:
         runner = IngestionRunner(source, store, validator, dead_letter, batch_size=args.batch_size)
         stats = runner.run(max_messages=args.max_messages)
     else:
-        from confluent_kafka import Producer
-
-        from ranker.ingestion.producer import ensure_topics
-
         ensure_topics(args.bootstrap, [args.topic, f"{args.topic}.dlq"])
         source = KafkaSource.connect(args.bootstrap, args.topic, args.group, _start(args))
         dead_letter = KafkaDeadLetter(

@@ -15,6 +15,7 @@ from ranker.offline.store import OfflineStore
 
 
 def _event(i: int, day: int = 1, **overrides: object) -> dict[str, object]:
+    """A valid view event; ``i`` varies the id, user, item and second."""
     base: dict[str, object] = {
         "schema_version": 2,
         "event_id": f"e{i}",
@@ -30,11 +31,13 @@ def _event(i: int, day: int = 1, **overrides: object) -> dict[str, object]:
 
 
 def _write_jsonl(path: Path, lines: list[str]) -> Path:
+    """Write lines to ``path`` and return it."""
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 
 
 def _ingest(src: Path, root: Path, batch_size: int = 4) -> IngestionRunner:
+    """Ingest ``src`` into a store at ``root`` and return the finished runner."""
     runner = IngestionRunner(
         FileSource(src),
         OfflineStore(root),
@@ -48,6 +51,7 @@ def _ingest(src: Path, root: Path, batch_size: int = 4) -> IngestionRunner:
 
 @pytest.fixture
 def mixed(tmp_path: Path) -> Path:
+    """An input with valid events, a malformed line, a contract violation and a duplicate."""
     lines = [json.dumps(_event(i, day=1 + i % 2)) for i in range(10)]
     lines += [
         "{broken",
@@ -58,6 +62,7 @@ def mixed(tmp_path: Path) -> Path:
 
 
 def test_file_ingestion_routes_everything(mixed: Path, tmp_path: Path) -> None:
+    """Each kind of input ends up accepted, dead-lettered or dropped as a duplicate."""
     root = tmp_path / "store"
     stats = _ingest(mixed, root).stats
 
@@ -76,6 +81,7 @@ def test_file_ingestion_routes_everything(mixed: Path, tmp_path: Path) -> None:
 
 
 def test_store_rows_carry_lineage(mixed: Path, tmp_path: Path) -> None:
+    """Stored rows keep their source position and flattened context."""
     root = tmp_path / "store"
     _ingest(mixed, root)
     table = pq.read_table(next((root / "events" / "dt=2026-05-01").glob("*.parquet")))
@@ -87,6 +93,7 @@ def test_store_rows_carry_lineage(mixed: Path, tmp_path: Path) -> None:
 
 
 def test_replay_is_idempotent(mixed: Path, tmp_path: Path) -> None:
+    """Re-ingesting the same input rewrites the same files and snapshot."""
     root = tmp_path / "store"
     _ingest(mixed, root)
     files_before = sorted((root / "events").rglob("*.parquet"))
@@ -100,6 +107,7 @@ def test_replay_is_idempotent(mixed: Path, tmp_path: Path) -> None:
 
 
 def test_snapshot_dedupes_overlapping_batches(mixed: Path, tmp_path: Path) -> None:
+    """Different batch boundaries create duplicates that the snapshot removes."""
     root = tmp_path / "store"
     _ingest(mixed, root, batch_size=4)
     _ingest(mixed, root, batch_size=5)  # different batch boundaries -> different files
@@ -109,6 +117,7 @@ def test_snapshot_dedupes_overlapping_batches(mixed: Path, tmp_path: Path) -> No
 
 
 def test_snapshot_is_content_addressed_and_verified(mixed: Path, tmp_path: Path) -> None:
+    """The snapshot id is its hash, and tampering is detected."""
     root = tmp_path / "store"
     _ingest(mixed, root)
     directory, manifest = create_snapshot(root)
@@ -124,6 +133,7 @@ def test_snapshot_is_content_addressed_and_verified(mixed: Path, tmp_path: Path)
 
 
 def test_same_content_same_hash_regardless_of_batching(mixed: Path, tmp_path: Path) -> None:
+    """The snapshot hash depends on content, not on batch size."""
     a, b = tmp_path / "a", tmp_path / "b"
     _ingest(mixed, a, batch_size=2)
     _ingest(mixed, b, batch_size=100)
@@ -134,23 +144,28 @@ class FlakySource:
     """Fails the process after the store write but before the commit."""
 
     def __init__(self, messages: list[Message]) -> None:
+        """Serve ``messages`` in order."""
         self._messages = messages
         self.exhausted = False
         self.committed: list[Message] = []
 
     def poll(self, max_messages: int, timeout_s: float) -> list[Message]:
+        """Return the next ``max_messages`` messages."""
         out, self._messages = self._messages[:max_messages], self._messages[max_messages:]
         self.exhausted = not self._messages
         return out
 
     def commit(self, messages: list[Message]) -> None:
+        """Fail, as if the process died before committing."""
         raise RuntimeError("crashed before commit")
 
     def close(self) -> None:
+        """Nothing to release."""
         return None
 
 
 def test_commit_happens_after_durable_write(tmp_path: Path) -> None:
+    """When commit fails, the batch is already on disk."""
     messages = [Message(json.dumps(_event(i)).encode(), f"kafka:t:0:{i}", 0, i) for i in range(3)]
     root = tmp_path / "store"
     runner = IngestionRunner(

@@ -6,6 +6,7 @@ from ranker.data.retailrocket import convert, load_catalog
 
 
 def _write_csv(path: Path) -> Path:
+    """Write a four-row RetailRocket events.csv to ``path``."""
     path.write_text(
         "timestamp,visitorid,event,itemid,transactionid\n"
         "1000,1,view,10,\n"
@@ -18,6 +19,7 @@ def _write_csv(path: Path) -> Path:
 
 
 def test_convert_maps_events_and_synthesizes_impressions(tmp_path: Path) -> None:
+    """Event types map correctly and each view gets an impression block."""
     events = list(convert(_write_csv(tmp_path / "events.csv"), block_size=2, seed=1))
     types = [event["event_type"] for event in events]
 
@@ -33,21 +35,22 @@ def test_convert_maps_events_and_synthesizes_impressions(tmp_path: Path) -> None
 
 
 def test_impressions_can_be_disabled(tmp_path: Path) -> None:
+    """--no-impressions emits no impressions."""
     events = list(convert(_write_csv(tmp_path / "events.csv"), with_impressions=False))
     assert all(event["event_type"] != "impression" for event in events)
 
 
 def test_limit_is_applied(tmp_path: Path) -> None:
+    """--limit caps the number of raw rows converted."""
     events = list(convert(_write_csv(tmp_path / "events.csv"), limit=2))
     assert sum(event["event_type"] != "impression" for event in events) == 2
 
 
 def test_load_catalog(tmp_path: Path) -> None:
+    """Category ids are read from item_properties.csv."""
     path = tmp_path / "item_properties.csv"
     path.write_text(
-        "timestamp,itemid,property,value\n"
-        "1,10,categoryid,5\n"
-        "2,20,categoryid,7\n",
+        "timestamp,itemid,property,value\n1,10,categoryid,5\n2,20,categoryid,7\n",
         encoding="utf-8",
     )
     catalog = load_catalog(path)

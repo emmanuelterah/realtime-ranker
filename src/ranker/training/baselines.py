@@ -31,14 +31,22 @@ _EPOCH = datetime(2000, 1, 1)
 
 
 class Model(Protocol):
+    """The interface every offline model implements."""
+
     name: str
 
-    def fit(self, events: list[dict[str, Any]], as_of: datetime) -> None: ...
-    def rank(self, request: EvalRequest, k: int) -> list[str]: ...
-    def score(self, request: EvalRequest, items: list[str]) -> list[float]: ...
+    def fit(self, events: list[dict[str, Any]], as_of: datetime) -> None:
+        """Learn from ``events``, which are all strictly before ``as_of``."""
+
+    def rank(self, request: EvalRequest, k: int) -> list[str]:
+        """Return the top ``k`` items from the whole catalog for ``request``."""
+
+    def score(self, request: EvalRequest, items: list[str]) -> list[float]:
+        """Score each of ``items`` for ``request``; higher ranks first."""
 
 
 def _request_rng(seed: int, request_id: str) -> random.Random:
+    """A random generator seeded from ``seed`` and the request id."""
     digest = hashlib.sha256(f"{seed}:{request_id}".encode()).digest()
     return random.Random(int.from_bytes(digest[:8], "big"))
 
@@ -49,17 +57,21 @@ class RandomModel:
     name = "random"
 
     def __init__(self, catalog: list[str], seed: int) -> None:
+        """Sample from ``catalog`` with a fixed ``seed``."""
         self._catalog = sorted(catalog)
         self._seed = seed
 
     def fit(self, events: list[dict[str, Any]], as_of: datetime) -> None:
+        """Nothing to learn."""
         return None
 
     def rank(self, request: EvalRequest, k: int) -> list[str]:
+        """A random sample of ``k`` catalog items, the same every time for a request."""
         rng = _request_rng(self._seed, request.request_id)
         return rng.sample(self._catalog, min(k, len(self._catalog)))
 
     def score(self, request: EvalRequest, items: list[str]) -> list[float]:
+        """Random scores, the same every time for a request."""
         rng = _request_rng(self._seed + 1, request.request_id)
         return [rng.random() for _ in items]
 
@@ -68,6 +80,7 @@ class PopularityModel:
     """Decayed popularity, global or by context, served via the real pipeline."""
 
     def __init__(self, cfg: EvalConfig, *, use_context: bool) -> None:
+        """Global popularity, or the full context ladder if ``use_context``."""
         self.name = "context_popularity" if use_context else "global_popularity"
         self._cfg = cfg
         self._use_context = use_context
@@ -78,6 +91,7 @@ class PopularityModel:
         self.artifact: dict[str, Any] = {}
 
     def fit(self, events: list[dict[str, Any]], as_of: datetime) -> None:
+        """Build a point-in-time artifact at ``as_of`` and load it into a serving pipeline."""
         self.artifact = build_from_events(
             events,
             as_of=as_of,
@@ -99,6 +113,7 @@ class PopularityModel:
         self._score_cache.clear()
 
     def rank(self, request: EvalRequest, k: int) -> list[str]:
+        """Rank through ``RankingPipeline``; cached per (surface, locale, k)."""
         assert self._pipeline is not None, "fit() first"
         key = (request.surface, request.locale, k)
         if key not in self._rank_cache:
@@ -107,6 +122,7 @@ class PopularityModel:
         return self._rank_cache[key]
 
     def score(self, request: EvalRequest, items: list[str]) -> list[float]:
+        """Score by tier first, then by normalised popularity; unknown items score -1."""
         assert self._store is not None, "fit() first"
         key = (request.surface, request.locale)
         if key not in self._score_cache:
@@ -117,10 +133,12 @@ class PopularityModel:
 
 
 def _tables(raw: dict[str, list[dict[str, Any]]]) -> dict[str, list[tuple[str, float]]]:
+    """Convert artifact tables to the ``(item_id, score)`` form ``PopularityStore`` takes."""
     return {k: [(r["item_id"], r["score"]) for r in rows] for k, rows in raw.items()}
 
 
 def build_models(cfg: EvalConfig, catalog: list[str]) -> list[Model]:
+    """Instantiate the models named in the config, in order."""
     factories: dict[str, Callable[[], Model]] = {
         "random": lambda: RandomModel(catalog, cfg.evaluation.seed),
         "global_popularity": lambda: PopularityModel(cfg, use_context=False),

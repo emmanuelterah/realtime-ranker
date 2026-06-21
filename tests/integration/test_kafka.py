@@ -12,6 +12,15 @@ import uuid
 from pathlib import Path
 
 import pytest
+from confluent_kafka import Producer
+
+from ranker.ingestion.dead_letter import KafkaDeadLetter
+from ranker.ingestion.producer import ensure_topics, replay
+from ranker.ingestion.runner import IngestionRunner
+from ranker.ingestion.sources import KafkaSource
+from ranker.ingestion.validate import Validator
+from ranker.offline.snapshot import create_snapshot
+from ranker.offline.store import OfflineStore
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("RANKER_KAFKA_IT"), reason="set RANKER_KAFKA_IT=1 with Redpanda running"
@@ -21,14 +30,7 @@ BOOTSTRAP = os.environ.get("RANKER_KAFKA_BOOTSTRAP", "localhost:19092")
 
 
 def _run(root: Path, topic: str, group: str, start: str | None = None) -> int:
-    from confluent_kafka import Producer
-
-    from ranker.ingestion.dead_letter import KafkaDeadLetter
-    from ranker.ingestion.runner import IngestionRunner
-    from ranker.ingestion.sources import KafkaSource
-    from ranker.ingestion.validate import Validator
-    from ranker.offline.store import OfflineStore
-
+    """Consume ``topic`` into ``root`` until idle and return how many events were accepted."""
     runner = IngestionRunner(
         KafkaSource.connect(BOOTSTRAP, topic, group, start),
         OfflineStore(root),
@@ -40,11 +42,7 @@ def _run(root: Path, topic: str, group: str, start: str | None = None) -> int:
 
 
 def test_at_least_once_roundtrip(tmp_path: Path) -> None:
-    from confluent_kafka import Producer
-
-    from ranker.ingestion.producer import ensure_topics, replay
-    from ranker.offline.snapshot import create_snapshot
-
+    """Produce, consume, resume and replay: no loss, no duplicates in the snapshot."""
     topic = f"it-{uuid.uuid4().hex[:8]}"
     ensure_topics(BOOTSTRAP, [topic, f"{topic}.dlq"])
     src = tmp_path / "events.jsonl"

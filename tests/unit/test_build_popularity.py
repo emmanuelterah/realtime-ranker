@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -7,8 +8,7 @@ from ranker.data.build_popularity import build
 
 
 def _write(path: Path, events: list[dict[str, object]]) -> Path:
-    import json
-
+    """Write events to ``path`` as JSONL and return the path."""
     with path.open("w", encoding="utf-8") as fh:
         for event in events:
             fh.write(json.dumps(event) + "\n")
@@ -16,6 +16,7 @@ def _write(path: Path, events: list[dict[str, object]]) -> Path:
 
 
 def test_decay_and_impression_exclusion(tmp_path: Path) -> None:
+    """A week-old view scores half a fresh one; impressions are ignored."""
     newest = datetime(2026, 1, 15, tzinfo=UTC)
     older = newest - timedelta(days=7)
 
@@ -39,6 +40,7 @@ def test_decay_and_impression_exclusion(tmp_path: Path) -> None:
 
 
 def test_surface_and_locale_buckets(tmp_path: Path) -> None:
+    """Context buckets are built for each surface, locale and pair."""
     ts = datetime(2026, 1, 15, tzinfo=UTC).isoformat()
     events = [
         {
@@ -67,6 +69,7 @@ def test_surface_and_locale_buckets(tmp_path: Path) -> None:
 
 
 def test_empty_file_is_rejected(tmp_path: Path) -> None:
+    """An empty events file is an error, not an empty artifact."""
     path = tmp_path / "empty.jsonl"
     path.write_text("", encoding="utf-8")
     try:

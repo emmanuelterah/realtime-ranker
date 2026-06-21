@@ -20,6 +20,8 @@ Table = list[tuple[str, float]]
 
 @dataclass(frozen=True, slots=True)
 class ScoredItem:
+    """An item id, its normalised score, and the tier of the bucket it came from."""
+
     item_id: str
     score: float
     # Position of the source bucket in the lookup order (0 = most specific).
@@ -28,18 +30,22 @@ class ScoredItem:
 
 
 def _parse_table(rows: Any) -> Table:
+    """Parse ``[{item_id, score}, ...]`` into ``[(item_id, score), ...]``."""
     if not isinstance(rows, list):
         return []
     return [(str(row["item_id"]), float(row["score"])) for row in rows]
 
 
 def _parse_nested(raw: Any) -> dict[str, Table]:
+    """Parse ``{key: table}`` into ``{key: [(item_id, score), ...]}``."""
     if not isinstance(raw, dict):
         return {}
     return {str(key): _parse_table(rows) for key, rows in raw.items()}
 
 
 class PopularityStore:
+    """In-memory popularity tables with a most-specific-first lookup."""
+
     def __init__(
         self,
         global_table: Table | None = None,
@@ -50,6 +56,7 @@ class PopularityStore:
         meta: dict[str, Any] | None = None,
         loaded: bool = True,
     ) -> None:
+        """Hold already-parsed tables. Use ``load`` to read an artifact file."""
         self._global = global_table or []
         self._by_surface = by_surface or {}
         self._by_locale = by_locale or {}
@@ -60,10 +67,16 @@ class PopularityStore:
 
     @property
     def item_count(self) -> int:
+        """Number of items in the global table."""
         return len(self._global)
 
     @classmethod
     def load(cls, path: Path, *, allow_missing: bool = True) -> PopularityStore:
+        """Load an artifact written by ``build_popularity``.
+
+        A missing file yields an unloaded store if ``allow_missing``, otherwise
+        ``FileNotFoundError``.
+        """
         if not path.exists():
             if not allow_missing:
                 raise FileNotFoundError(
@@ -84,6 +97,7 @@ class PopularityStore:
         )
 
     def _bucket_order(self, surface: str, locale: str) -> list[tuple[str, Table]]:
+        """The fallback ladder for a context: surface+locale, surface, locale, global."""
         combined = f"{surface}|{locale}"
         return [
             (f"surface_locale:{combined}", self._by_surface_locale.get(combined, [])),
@@ -92,9 +106,8 @@ class PopularityStore:
             ("global", self._global),
         ]
 
-    def global_only(
-        self, k: int, exclude: list[str] | None = None
-    ) -> tuple[list[ScoredItem], str]:
+    def global_only(self, k: int, exclude: list[str] | None = None) -> tuple[list[ScoredItem], str]:
+        """Top ``k`` global items, ignoring context. The last rung of the ladder."""
         excluded = set(exclude or ())
         out = [
             ScoredItem(item_id=item_id, score=score, tier=3)
@@ -118,6 +131,10 @@ class PopularityStore:
         k: int,
         exclude: list[str] | None = None,
     ) -> tuple[list[ScoredItem], str]:
+        """Fill up to ``k`` items, walking the ladder from most to least specific.
+
+        Returns the items and the bucket the first item came from (``empty`` if none).
+        """
         excluded = set(exclude or ())
         seen: set[str] = set()
         out: list[ScoredItem] = []

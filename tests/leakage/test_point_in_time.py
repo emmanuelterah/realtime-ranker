@@ -25,11 +25,13 @@ CFG = EvalConfig()
 
 @pytest.fixture(scope="module")
 def synthetic_snapshot(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A snapshot of synthetic data shared by the leakage tests."""
     events = list(generate(users=60, items=50, days=12, events_per_user=8, seed=5))
     return snapshot_from_events(tmp_path_factory.mktemp("leak"), events)
 
 
 def test_fit_refuses_future_events() -> None:
+    """A fit given an event at its as-of instant raises LeakageError."""
     as_of = datetime(2026, 5, 10, tzinfo=UTC)
     future = {"event_id": "f", "event_type": "view", "item_id": "i", "ts": as_of}
     with pytest.raises(LeakageError):
@@ -37,6 +39,7 @@ def test_fit_refuses_future_events() -> None:
 
 
 def test_fit_events_are_strictly_before_cutoff(synthetic_snapshot: Path) -> None:
+    """fit_events never returns an event at or after the cutoff."""
     ds = build_dataset(synthetic_snapshot, CFG)
     for cutoff in (ds.boundaries.val_start, ds.boundaries.test_start):
         events = ds.fit_events(cutoff)
@@ -45,6 +48,7 @@ def test_fit_events_are_strictly_before_cutoff(synthetic_snapshot: Path) -> None
 
 
 def test_future_events_do_not_change_a_fit(tmp_path: Path) -> None:
+    """Adding events after the cutoff leaves the fitted artifact unchanged."""
     base = [
         outcome(f"v{i}", "view", f"u{i % 4}", f"i{i % 3}", f"2026-05-0{1 + i % 5}T00:00:00Z")
         for i in range(30)
@@ -80,6 +84,7 @@ def test_shifting_the_cutoff_back_changes_the_fit(synthetic_snapshot: Path) -> N
 
 
 def test_decay_reference_is_the_cutoff_not_the_wall_clock() -> None:
+    """Decay is measured from as_of, so a fit is stable over time."""
     as_of = datetime(2026, 5, 10, tzinfo=UTC)
     events = [
         {"event_id": "a", "event_type": "view", "item_id": "new", "ts": as_of - timedelta(days=1)},
@@ -92,6 +97,7 @@ def test_decay_reference_is_the_cutoff_not_the_wall_clock() -> None:
 
 
 def test_splits_are_strictly_ordered_in_time(synthetic_snapshot: Path) -> None:
+    """Every train impression precedes every val one, and val precedes test."""
     ds = build_dataset(synthetic_snapshot, CFG)
     rows = dict(
         (r[0], (r[1], r[2]))
@@ -104,6 +110,7 @@ def test_splits_are_strictly_ordered_in_time(synthetic_snapshot: Path) -> None:
 
 
 def test_cold_users_never_reach_training(synthetic_snapshot: Path) -> None:
+    """Held-out users appear in no train or val rows and no fit events."""
     ds = build_dataset(synthetic_snapshot, CFG)
     assert ds.cold_users
     trained_on = {
@@ -124,6 +131,7 @@ def test_cold_users_never_reach_training(synthetic_snapshot: Path) -> None:
 
 
 def test_labels_ignore_outcomes_before_the_impression(tmp_path: Path) -> None:
+    """An outcome before an impression cannot label it."""
     events = [
         outcome("pre", "transaction", "u1", "a", "2026-05-01T09:00:00Z"),
         impression("imp", "u1", "a", "2026-05-01T10:00:00Z", "r1"),

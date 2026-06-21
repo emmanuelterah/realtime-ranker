@@ -29,6 +29,7 @@ TOP_N = 500
 
 
 def iter_events(path: Path) -> Iterator[dict[str, Any]]:
+    """Yield each non-blank line of a JSONL file as a dict."""
     with path.open("r", encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
@@ -37,6 +38,7 @@ def iter_events(path: Path) -> Iterator[dict[str, Any]]:
 
 
 def _ts(value: str | datetime) -> datetime:
+    """Parse an ISO 8601 string (or pass through a datetime) as an aware UTC datetime."""
     parsed = value if isinstance(value, datetime) else datetime.fromisoformat(value)
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
@@ -46,6 +48,7 @@ class LeakageError(ValueError):
 
 
 def _table(counts: Counter[str], top_n: int) -> list[dict[str, Any]]:
+    """Top ``top_n`` items by count, with scores normalised so the leader scores 1.0."""
     if not counts:
         return []
     ranked = counts.most_common(top_n)
@@ -60,6 +63,11 @@ def build(
     top_n: int = TOP_N,
     version: str | None = None,
 ) -> dict[str, Any]:
+    """Build the serving popularity artifact from a JSONL events file.
+
+    Two passes over the file: the first finds the newest event, which becomes the
+    decay reference; the second delegates to ``build_from_events``.
+    """
     if not events_path.exists():
         raise SystemExit(f"{events_path} not found. Run `make data` first.")
 
@@ -167,6 +175,7 @@ def build_from_events(
 
 
 def main() -> None:
+    """CLI entry point: build ``artifacts/popularity.json`` from an events file."""
     parser = argparse.ArgumentParser(description="Build popularity artifact")
     parser.add_argument("--events", type=Path, default=Path("data/events.jsonl"))
     parser.add_argument("--out", type=Path, default=Path("artifacts/popularity.json"))

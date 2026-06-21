@@ -15,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 
 class EventType(StrEnum):
+    """The kinds of event the system records. Values are the wire strings."""
+
     IMPRESSION = "impression"
     VIEW = "view"
     ADD_TO_CART = "add_to_cart"
@@ -55,12 +57,14 @@ class Event(BaseModel):
     @field_validator("ts")
     @classmethod
     def _ensure_utc(cls, value: datetime) -> datetime:
+        """Normalise ``ts`` to UTC; naive timestamps are taken to be UTC already."""
         if value.tzinfo is None:
             return value.replace(tzinfo=UTC)
         return value.astimezone(UTC)
 
     @model_validator(mode="after")
     def _impression_contract(self) -> Event:
+        """Reject impressions without ``request_id`` and ``position`` (DESIGN.md §5.1)."""
         if self.event_type is EventType.IMPRESSION:
             if not self.request_id:
                 raise ValueError("impression events require request_id")
@@ -70,6 +74,8 @@ class Event(BaseModel):
 
 
 class RequestContext(BaseModel):
+    """Where and how a recommendation is requested: surface, device and locale."""
+
     model_config = ConfigDict(extra="forbid")
 
     surface: str = Field(default="home_feed", min_length=1, max_length=64)
@@ -78,6 +84,8 @@ class RequestContext(BaseModel):
 
 
 class RecommendRequest(BaseModel):
+    """Body of ``POST /v1/recommend``. Unknown fields are rejected."""
+
     model_config = ConfigDict(extra="forbid")
 
     user_id: str = Field(min_length=1, max_length=128)
@@ -87,6 +95,8 @@ class RecommendRequest(BaseModel):
 
 
 class RankedItem(BaseModel):
+    """One recommended item with its score in [0, 1], 1-based rank and source."""
+
     item_id: str
     score: float = Field(ge=0.0, le=1.0)
     rank: int = Field(ge=1)
@@ -94,6 +104,8 @@ class RankedItem(BaseModel):
 
 
 class RecommendResponse(BaseModel):
+    """Body returned by ``POST /v1/recommend`` (DESIGN.md §8.1)."""
+
     request_id: str
     model_version: str
     items: list[RankedItem]

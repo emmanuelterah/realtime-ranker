@@ -45,18 +45,25 @@ _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
 def _request_id(header: str | None) -> str:
+    """Return the client's ``X-Request-ID`` if it has a safe shape, else a fresh id."""
     if header and _REQUEST_ID_RE.fullmatch(header):
         return header
     return f"req_{uuid.uuid4().hex}"
 
 
 def _route_label(request: Request) -> str:
+    """The matched route template (e.g. ``/v1/recommend``), for low-cardinality metric labels."""
     route = request.scope.get("route")
     path = getattr(route, "path", None)
     return str(path) if path else "unmatched"
 
 
 def _cache_key(req: RecommendRequest, model_version: str) -> str:
+    """Result-cache key for a request under a given model version.
+
+    Includes everything that changes the response, so a model promotion (new
+    ``model_version``) invalidates old entries naturally.
+    """
     excluded = ",".join(sorted(req.exclude_items))
     payload = (
         f"{req.user_id}|{req.context.surface}|{req.context.locale}|"
@@ -66,15 +73,19 @@ def _cache_key(req: RecommendRequest, model_version: str) -> str:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    """Build the FastAPI application.
+
+    ``settings`` defaults to environment configuration; tests pass their own.
+    The artifact and cache are created in the lifespan handler, not at import.
+    """
     cfg = settings or Settings()
     configure_logging(cfg.log_level)
     log = get_logger()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        store = PopularityStore.load(
-            cfg.popularity_path, allow_missing=cfg.allow_missing_artifact
-        )
+        """Load the popularity artifact and cache on startup; close the cache on shutdown."""
+        store = PopularityStore.load(cfg.popularity_path, allow_missing=cfg.allow_missing_artifact)
         cache = build_cache(cfg)
 
         app.state.settings = cfg
@@ -107,6 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def observe(request: Request, call_next):
+        """Middleware: assign a request id, time the request, and record HTTP metrics."""
         request_id = _request_id(request.headers.get("X-Request-ID"))
         request.state.request_id = request_id
         started = time.perf_counter()
@@ -134,10 +146,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
+        """Liveness: 200 whenever the process can serve HTTP."""
         return {"status": "ok"}
 
     @app.get("/readyz")
     async def readyz(request: Request, response: Response) -> dict[str, Any]:
+        """Readiness: 200 once an artifact is loaded, 503 with a reason before that."""
         pipeline: RankingPipeline = request.app.state.pipeline
         if not pipeline.ready:
             response.status_code = 503
@@ -150,10 +164,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/metrics")
     async def metrics() -> Response:
+        """Prometheus exposition of every registered metric."""
         return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     @app.get("/v1/model")
     async def model_info(request: Request) -> dict[str, Any]:
+        """Which model and artifact are serving, plus the cache backend in use."""
         pipeline: RankingPipeline = request.app.state.pipeline
         return {
             "model_version": pipeline.model_version,
@@ -167,6 +183,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def recommend(
         req: RecommendRequest, request: Request, response: Response
     ) -> RecommendResponse:
+        """Return ranked recommendations for a user in a context.
+
+        Order of operations: cache lookup, then the ranking pipeline, then the global
+        popularity rung if the pipeline raises. Every response is logged for the
+        feedback loop, and degraded ones carry ``fallback_reason``.
+        """
         pipeline: RankingPipeline = request.app.state.pipeline
         cache: ResultCache = request.app.state.cache
 

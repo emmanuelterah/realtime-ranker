@@ -30,6 +30,7 @@ OUTCOME_TYPES = ("view", "add_to_cart", "transaction")
 
 
 def is_cold_user(user_id: str, salt: str, fraction: float) -> bool:
+    """Deterministically put ``user_id`` in the cold-start holdout with chance ``fraction``."""
     if fraction <= 0:
         return False
     digest = hashlib.sha1(f"{salt}:{user_id}".encode()).digest()
@@ -38,17 +39,22 @@ def is_cold_user(user_id: str, salt: str, fraction: float) -> bool:
 
 @dataclass(frozen=True)
 class SplitBoundaries:
+    """The instants that separate train, val and test."""
+
     start: datetime
     val_start: datetime
     test_start: datetime
     end: datetime
 
     def to_dict(self) -> dict[str, str]:
+        """ISO 8601 strings, for reports."""
         return {k: v.isoformat() for k, v in self.__dict__.items()}
 
 
 @dataclass
 class EvalRequest:
+    """One served request: its context, the slate shown, and a label per slate item."""
+
     request_id: str
     user_id: str
     surface: str
@@ -60,6 +66,7 @@ class EvalRequest:
 
     @property
     def gains(self) -> dict[str, int]:
+        """Positive items in the slate and their best grade."""
         out: dict[str, int] = {}
         for item, label in zip(self.slate, self.labels, strict=True):
             if label > 0:
@@ -69,6 +76,8 @@ class EvalRequest:
 
 @dataclass
 class Dataset:
+    """A labeled, split view over one snapshot, backed by an in-memory DuckDB."""
+
     con: duckdb.DuckDBPyConnection
     snapshot_id: str
     boundaries: SplitBoundaries
@@ -105,6 +114,7 @@ class Dataset:
         ]
 
     def requests(self, split: str) -> list[EvalRequest]:
+        """All requests in ``split`` (``train``, ``val`` or ``test``), oldest first."""
         rows = self.con.sql(
             """
             SELECT request_id, user_id, surface, locale, min(ts) AS ts,
@@ -121,10 +131,12 @@ class Dataset:
         return [EvalRequest(*row) for row in rows]
 
     def catalog(self) -> list[str]:
+        """Every item id in the snapshot, sorted."""
         return [r[0] for r in self.con.sql("SELECT DISTINCT item_id FROM ev ORDER BY 1").fetchall()]
 
 
 def build_dataset(snapshot_dir: Path, cfg: EvalConfig) -> Dataset:
+    """Label impressions, drop immature ones, and assign splits for one snapshot."""
     con = duckdb.connect()
     con.execute("SET TimeZone = 'UTC'")
     con.execute(

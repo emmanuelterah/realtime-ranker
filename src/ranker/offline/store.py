@@ -56,11 +56,14 @@ PARQUET_OPTIONS = {"compression": "zstd", "use_dictionary": True, "write_statist
 
 @dataclass(frozen=True, slots=True)
 class StoredEvent:
+    """A validated event plus the source position it came from."""
+
     event: Event
     source: str  # e.g. "file:events.jsonl:42" or "kafka:topic:0:1234"
 
 
 def event_row(event: Event) -> dict[str, object]:
+    """Flatten an ``Event`` into a row matching ``EVENT_SCHEMA``."""
     context = dict(event.context)
     return {
         "schema_version": event.schema_version,
@@ -80,24 +83,31 @@ def event_row(event: Event) -> dict[str, object]:
 
 
 def _opt_str(value: object) -> str | None:
+    """``str(value)``, keeping ``None`` as ``None``."""
     return None if value is None else str(value)
 
 
 def batch_id(sources: Sequence[str]) -> str:
+    """Deterministic id for a batch: the same source positions always give the same id."""
     digest = hashlib.sha1("\n".join(sorted(sources)).encode("utf-8")).hexdigest()
     return digest[:16]
 
 
 class OfflineStore:
+    """The date-partitioned Parquet event store rooted at ``root``."""
+
     def __init__(self, root: Path) -> None:
+        """Use ``root`` as the store root; events live under ``root/events``."""
         self.root = root
         self.events_dir = root / "events"
 
     @property
     def glob(self) -> str:
+        """Glob pattern matching every event file, for DuckDB or pyarrow."""
         return str(self.events_dir / "dt=*" / "*.parquet")
 
     def has_data(self) -> bool:
+        """True if at least one event file exists."""
         return any(self.events_dir.glob("dt=*/*.parquet"))
 
     def write(

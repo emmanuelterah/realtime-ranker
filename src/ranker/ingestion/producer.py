@@ -11,6 +11,9 @@ import time
 from pathlib import Path
 from typing import Any
 
+from confluent_kafka import KafkaError, KafkaException
+from confluent_kafka.admin import AdminClient, NewTopic
+
 
 def replay(
     producer: Any,
@@ -20,6 +23,12 @@ def replay(
     rate: float | None = None,
     limit: int | None = None,
 ) -> int:
+    """Produce every line of a JSONL file to ``topic`` and return the count sent.
+
+    Messages are keyed by ``user_id`` (empty for unparseable lines, which are still
+    sent so the consumer dead-letters them). ``rate`` throttles to events per
+    second; ``limit`` stops early. Raises if anything is undelivered after flush.
+    """
     sent = 0
     started = time.monotonic()
     with path.open("rb") as fh:
@@ -53,9 +62,6 @@ def replay(
 
 def ensure_topics(bootstrap: str, topics: list[str], partitions: int = 3) -> None:
     """Create topics if missing. Brokers may have auto-creation disabled."""
-    from confluent_kafka import KafkaError, KafkaException
-    from confluent_kafka.admin import AdminClient, NewTopic
-
     admin = AdminClient({"bootstrap.servers": bootstrap})
     futures = admin.create_topics(
         [NewTopic(t, num_partitions=partitions, replication_factor=1) for t in topics]

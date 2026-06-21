@@ -28,6 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ranker.offline.snapshot import resolve_snapshot, verify_snapshot
 from ranker.training.baselines import Model, build_models
 from ranker.training.config import EvalConfig
 from ranker.training.dataset import Dataset, EvalRequest, build_dataset
@@ -45,14 +46,17 @@ LOGGED = "logged_order"
 
 
 def _r(x: float) -> float:
+    """Round to 6 decimals so reports are stable across platforms."""
     return round(float(x), 6)
 
 
 def _mean(xs: Sequence[float]) -> float:
+    """Arithmetic mean; 0.0 for an empty sequence."""
     return sum(xs) / len(xs) if xs else 0.0
 
 
 def _rerank(model: Model | None, request: EvalRequest) -> list[str]:
+    """Re-order the request's slate by model score, or keep logged order if ``model`` is None."""
     if model is None:  # the policy that produced the logs
         return list(request.slate)
     scores = model.score(request, request.slate)
@@ -67,6 +71,11 @@ def score_requests(
     catalog_size: int,
     categories: dict[str, str] | None,
 ) -> dict[str, Any]:
+    """Compute every metric for one model over a set of requests.
+
+    ``model=None`` scores the logged slate order and only produces the rerank
+    metric.
+    """
     ev = cfg.evaluation
     ks = sorted(ev.retrieval_k)
     max_k = max(ks)
@@ -113,6 +122,7 @@ def evaluate_split(
     catalog_size: int,
     categories: dict[str, str] | None,
 ) -> dict[str, Any]:
+    """Fit every model before ``cutoff`` and score them on ``split``, per segment."""
     events = dataset.fit_events(cutoff)
     for model in models:
         model.fit(events, cutoff)
@@ -139,7 +149,10 @@ def evaluate_split(
 
 
 def _git() -> dict[str, Any]:
+    """Current commit sha and dirty flag, or ``unknown`` outside a git checkout."""
+
     def run(*args: str) -> str:
+        """Run one git command and return its stripped stdout."""
         return subprocess.run(
             ["git", *args], capture_output=True, text=True, check=True, timeout=5
         ).stdout.strip()
@@ -151,8 +164,7 @@ def _git() -> dict[str, Any]:
 
 
 def run(snapshot_dir: Path, cfg: EvalConfig, catalog_path: Path | None = None) -> dict[str, Any]:
-    from ranker.offline.snapshot import verify_snapshot
-
+    """Verify the snapshot, build the dataset, and evaluate val and test into one report."""
     manifest = verify_snapshot(snapshot_dir)
     dataset = build_dataset(snapshot_dir, cfg)
 
@@ -199,10 +211,12 @@ def run(snapshot_dir: Path, cfg: EvalConfig, catalog_path: Path | None = None) -
 
 
 def reproducible_part(report: dict[str, Any]) -> dict[str, Any]:
+    """The report minus ``provenance``: the part two runs must agree on."""
     return {k: v for k, v in report.items() if k != "provenance"}
 
 
 def to_markdown(report: dict[str, Any]) -> str:
+    """Render the report as markdown tables, one per split and segment."""
     cfg = report["config"]["evaluation"]
     rk = f"rerank_ndcg@{cfg['rerank_k']}"
     ks = sorted(cfg["retrieval_k"])
@@ -232,6 +246,7 @@ def to_markdown(report: dict[str, Any]) -> str:
             for name, m in block["models"].items():
 
                 def f(key: str, m: dict[str, Any] = m) -> str:
+                    """Format one metric to 4 decimals, or an en dash if the model lacks it."""
                     return f"{m[key]:.4f}" if key in m else "–"
 
                 ndcg = (
@@ -255,8 +270,7 @@ def to_markdown(report: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
-    from ranker.offline.snapshot import resolve_snapshot
-
+    """CLI entry point: evaluate, optionally check reproducibility, and write JSON and markdown."""
     parser = argparse.ArgumentParser(description="Evaluate P1 baselines on a snapshot")
     parser.add_argument("--root", type=Path, default=Path("data/offline"))
     parser.add_argument("--snapshot", default=None, help="snapshot id (default: LATEST)")

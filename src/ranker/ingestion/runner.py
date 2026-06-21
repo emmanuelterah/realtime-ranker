@@ -28,6 +28,8 @@ from ranker.offline.store import OfflineStore, StoredEvent
 
 @dataclass
 class IngestStats:
+    """Counters for one ingestion run."""
+
     received: int = 0
     accepted: int = 0
     duplicates: int = 0
@@ -36,6 +38,7 @@ class IngestStats:
     files_written: int = 0
 
     def summary(self) -> dict[str, object]:
+        """The counters as a plain, JSON-friendly dict."""
         return {
             "received": self.received,
             "accepted": self.accepted,
@@ -47,6 +50,11 @@ class IngestStats:
 
 
 class IngestionRunner:
+    """Drives a source through validation into the offline store.
+
+    See the module docstring for the ordering that makes it at-least-once.
+    """
+
     def __init__(
         self,
         source: Source,
@@ -59,6 +67,11 @@ class IngestionRunner:
         poll_timeout_s: float = 1.0,
         deduplicator: Deduplicator | None = None,
     ) -> None:
+        """Wire the runner together.
+
+        A batch is flushed when it reaches ``batch_size`` messages or is older than
+        ``max_batch_age_s``, whichever comes first.
+        """
         self._source = source
         self._store = store
         self._validator = validator
@@ -71,10 +84,14 @@ class IngestionRunner:
         self.stats = IngestStats()
 
     def request_stop(self, *_: object) -> None:
+        """Ask the loop to stop; the current batch is flushed before it exits."""
         self._stop = True
 
     def install_signal_handlers(self) -> None:
+        """Turn SIGINT and SIGTERM into a graceful stop."""
+
         def handler(signum: int, frame: FrameType | None) -> None:
+            """Signal handler: request a graceful stop."""
             self.request_stop()
 
         signal.signal(signal.SIGINT, handler)
@@ -83,6 +100,11 @@ class IngestionRunner:
     def run(
         self, *, idle_timeout_s: float | None = None, max_messages: int | None = None
     ) -> IngestStats:
+        """Consume until the source is exhausted, idle, or ``max_messages`` is reached.
+
+        ``idle_timeout_s`` ends a streaming run after that many seconds without a
+        message; ``None`` runs until stopped. Returns the run's statistics.
+        """
         log = get_logger()
         pending_messages: list[Message] = []
         pending_events: list[StoredEvent] = []
@@ -129,6 +151,7 @@ class IngestionRunner:
         return self.stats
 
     def _handle(self, message: Message, accepted: list[StoredEvent]) -> None:
+        """Validate and deduplicate one message, routing it to the batch or the dead letters."""
         self.stats.received += 1
         result = self._validator.parse(message.value)
         if isinstance(result, Rejection):
@@ -146,6 +169,7 @@ class IngestionRunner:
         accepted.append(StoredEvent(result, message.source))
 
     def _flush(self, messages: list[Message], events: list[StoredEvent]) -> None:
+        """Write the batch, flush dead letters, then commit the source, in that order."""
         written = self._store.write(events)
         self._dead_letter.flush()
         self._source.commit(messages)  # strictly after the durable writes

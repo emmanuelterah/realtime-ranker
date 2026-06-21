@@ -16,6 +16,7 @@ from ranker.ingestion.validate import Rejection
 
 
 def _record(message: Message, rejection: Rejection) -> dict[str, Any]:
+    """Build the dead-letter record for one rejected message."""
     return {
         "reason": rejection.reason,
         "detail": rejection.detail,
@@ -26,20 +27,32 @@ def _record(message: Message, rejection: Rejection) -> dict[str, Any]:
 
 
 class DeadLetterSink(Protocol):
-    def add(self, message: Message, rejection: Rejection) -> None: ...
-    def flush(self) -> None: ...
-    def close(self) -> None: ...
+    """Where rejected messages go. ``flush`` must be durable before offsets are committed."""
+
+    def add(self, message: Message, rejection: Rejection) -> None:
+        """Queue one rejected message."""
+
+    def flush(self) -> None:
+        """Make every queued record durable."""
+
+    def close(self) -> None:
+        """Flush and release resources."""
 
 
 class FileDeadLetter:
+    """Appends dead-letter records to a local JSONL file."""
+
     def __init__(self, path: Path) -> None:
+        """Write to ``path``; parent directories are created on first flush."""
         self._path = path
         self._pending: list[str] = []
 
     def add(self, message: Message, rejection: Rejection) -> None:
+        """Buffer one record in memory until the next flush."""
         self._pending.append(json.dumps(_record(message, rejection), separators=(",", ":")))
 
     def flush(self) -> None:
+        """Append buffered records to the file and clear the buffer."""
         if not self._pending:
             return
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -48,6 +61,7 @@ class FileDeadLetter:
         self._pending.clear()
 
     def close(self) -> None:
+        """Flush any remaining records."""
         self.flush()
 
 
@@ -55,10 +69,12 @@ class KafkaDeadLetter:
     """Produces rejected payloads to ``<topic>.dlq`` keyed by reason."""
 
     def __init__(self, producer: Any, topic: str) -> None:
+        """Produce to ``topic`` with an existing ``confluent_kafka.Producer``."""
         self._producer = producer
         self._topic = topic
 
     def add(self, message: Message, rejection: Rejection) -> None:
+        """Produce one record, keyed by rejection reason."""
         self._producer.produce(
             self._topic,
             key=rejection.reason.encode(),
@@ -66,10 +82,12 @@ class KafkaDeadLetter:
         )
 
     def flush(self) -> None:
+        """Wait for delivery of every produced record; raise if any are still pending."""
         # Must be durable before the source offsets are committed.
         remaining = self._producer.flush(10)
         if remaining:
             raise RuntimeError(f"{remaining} dead-letter messages not delivered")
 
     def close(self) -> None:
+        """Flush any remaining records."""
         self.flush()

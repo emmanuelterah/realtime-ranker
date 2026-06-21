@@ -32,14 +32,21 @@ EVENT_MAP = {
 
 
 def _parse_ts(millis: str) -> datetime:
+    """Convert a RetailRocket millisecond epoch string to a UTC datetime."""
     return datetime.fromtimestamp(int(millis) / 1000.0, tz=UTC)
 
 
 def _iso(ts: datetime) -> str:
+    """Format a UTC datetime as ISO 8601 with a ``Z`` suffix."""
     return ts.isoformat().replace("+00:00", "Z")
 
 
 def read_raw(path: Path, limit: int | None = None) -> Iterator[dict[str, str]]:
+    """Yield RetailRocket rows with a supported event type.
+
+    Raises ``ValueError`` if required columns are missing. ``limit`` caps the
+    number of raw rows read, counting the ones that are filtered out.
+    """
     with path.open("r", encoding="utf-8", newline="") as fh:
         reader = csv.DictReader(fh)
         required = {"timestamp", "visitorid", "event", "itemid"}
@@ -55,6 +62,7 @@ def read_raw(path: Path, limit: int | None = None) -> Iterator[dict[str, str]]:
 
 
 def load_catalog(path: Path) -> dict[str, dict[str, str]]:
+    """Build ``{item_id: {category_id}}`` from ``item_properties.csv``."""
     catalog: dict[str, dict[str, str]] = {}
     with path.open("r", encoding="utf-8", newline="") as fh:
         for row in csv.DictReader(fh):
@@ -71,6 +79,14 @@ def convert(
     seed: int = 42,
     limit: int | None = None,
 ) -> Iterator[dict[str, Any]]:
+    """Convert RetailRocket events to canonical events.
+
+    Two passes: the first counts item popularity so synthesized impression
+    distractors are popularity-weighted; the second emits events. With
+    ``with_impressions`` each view is preceded by a synthetic impression block of
+    ``block_size`` items with the viewed item at a random position. Output is
+    deterministic for a given ``seed``.
+    """
     rng = random.Random(seed)
 
     # Pass 1: item popularity, used to sample plausible distractors.
@@ -131,6 +147,7 @@ def _impression(
     context: dict[str, str],
     ts: datetime,
 ) -> dict[str, Any]:
+    """Build one synthetic impression event in canonical form."""
     return {
         "schema_version": 2,
         "event_id": f"evt_rr_imp_{request_id}_{position:03d}",
@@ -147,6 +164,7 @@ def _impression(
 
 
 def write(events: Iterator[dict[str, Any]], out: Path) -> Counter:
+    """Write events as JSONL to ``out`` and return counts by event type."""
     out.parent.mkdir(parents=True, exist_ok=True)
     stats: Counter = Counter()
     with out.open("w", encoding="utf-8", newline="\n") as fh:
@@ -157,6 +175,7 @@ def write(events: Iterator[dict[str, Any]], out: Path) -> Counter:
 
 
 def main() -> None:
+    """CLI entry point: convert RetailRocket CSVs to ``data/events.jsonl`` and a catalog."""
     parser = argparse.ArgumentParser(description="Convert RetailRocket CSV to canonical events")
     parser.add_argument("--input", type=Path, required=True, help="path to events.csv")
     parser.add_argument("--out", type=Path, default=Path("data/events.jsonl"))

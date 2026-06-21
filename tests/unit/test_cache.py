@@ -9,21 +9,29 @@ from ranker.serving.cache import BreakerState, CircuitBreaker, MemoryCache, Redi
 
 
 class FakeClock:
+    """A manually advanced clock for breaker tests."""
+
     def __init__(self) -> None:
+        """Start at time zero."""
         self.now = 0.0
 
     def __call__(self) -> float:
+        """Return the current fake time."""
         return self.now
 
 
 class FakeRedis:
+    """An in-memory async Redis stand-in that can be made down or slow."""
+
     def __init__(self) -> None:
+        """Start empty, healthy, with no calls recorded."""
         self.data: dict[str, str] = {}
         self.down = False
         self.slow = False
         self.calls = 0
 
     async def _maybe_fail(self) -> None:
+        """Count the call, then fail or stall if configured to."""
         self.calls += 1
         if self.down:
             raise ConnectionError("redis down")
@@ -31,18 +39,22 @@ class FakeRedis:
             await asyncio.sleep(1.0)
 
     async def get(self, key: str) -> Any:
+        """Async GET."""
         await self._maybe_fail()
         return self.data.get(key)
 
     async def setex(self, key: str, ttl: int, value: str) -> None:
+        """Async SETEX (TTL ignored)."""
         await self._maybe_fail()
         self.data[key] = value
 
     async def aclose(self) -> None:
+        """Async close; nothing to release."""
         return None
 
 
 def test_breaker_opens_after_threshold_and_recovers() -> None:
+    """Closed, open after N failures, one half-open probe, then closed."""
     clock = FakeClock()
     breaker = CircuitBreaker(failure_threshold=3, reset_after_s=10, clock=clock)
     for _ in range(3):
@@ -60,6 +72,7 @@ def test_breaker_opens_after_threshold_and_recovers() -> None:
 
 
 def test_failed_probe_reopens() -> None:
+    """A failed half-open probe re-opens the breaker for another full period."""
     clock = FakeClock()
     breaker = CircuitBreaker(failure_threshold=1, reset_after_s=5, clock=clock)
     breaker.record_failure()
@@ -72,6 +85,7 @@ def test_failed_probe_reopens() -> None:
 
 
 def test_success_resets_failure_count() -> None:
+    """Only consecutive failures count toward opening."""
     breaker = CircuitBreaker(failure_threshold=2, clock=FakeClock())
     breaker.record_failure()
     breaker.record_success()
@@ -81,6 +95,7 @@ def test_success_resets_failure_count() -> None:
 
 @pytest.mark.asyncio
 async def test_redis_cache_roundtrip() -> None:
+    """Values survive a set and get through JSON."""
     cache = RedisCache(FakeRedis(), ttl_s=60)
     await cache.set("k", {"a": 1})
     assert await cache.get("k") == {"a": 1}
@@ -88,6 +103,7 @@ async def test_redis_cache_roundtrip() -> None:
 
 @pytest.mark.asyncio
 async def test_dead_redis_fails_open_then_stops_being_called() -> None:
+    """A dead Redis returns misses and is skipped once the breaker opens."""
     client = FakeRedis()
     client.down = True
     cache = RedisCache(
@@ -101,6 +117,7 @@ async def test_dead_redis_fails_open_then_stops_being_called() -> None:
 
 @pytest.mark.asyncio
 async def test_slow_redis_is_cut_off_by_timeout() -> None:
+    """A stalled Redis call is abandoned at the timeout."""
     client = FakeRedis()
     client.slow = True
     cache = RedisCache(client, ttl_s=60, timeout_s=0.01)
@@ -111,6 +128,7 @@ async def test_slow_redis_is_cut_off_by_timeout() -> None:
 
 @pytest.mark.asyncio
 async def test_redis_recovers_after_breaker_reset() -> None:
+    """After the reset period a successful probe closes the breaker."""
     clock = FakeClock()
     client = FakeRedis()
     cache = RedisCache(
@@ -128,6 +146,7 @@ async def test_redis_recovers_after_breaker_reset() -> None:
 
 @pytest.mark.asyncio
 async def test_memory_cache_evicts_lru() -> None:
+    """The least recently used entry is evicted first."""
     cache = MemoryCache(ttl_s=60, max_entries=2)
     await cache.set("a", 1)
     await cache.set("b", 2)

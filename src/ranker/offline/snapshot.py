@@ -35,6 +35,8 @@ SNAPSHOT_ROW_GROUP = 1_000_000
 
 @dataclass(frozen=True)
 class Manifest:
+    """Everything recorded about a snapshot; serialised as ``manifest.json``."""
+
     snapshot_id: str
     sha256: str
     rows: int
@@ -48,10 +50,12 @@ class Manifest:
     duckdb_version: str
 
     def to_json(self) -> str:
+        """Serialise as stable, sorted, indented JSON."""
         return json.dumps(asdict(self), indent=2, sort_keys=True)
 
 
 def _sha256(path: Path) -> str:
+    """SHA-256 of a file, read in 1 MiB chunks."""
     h = hashlib.sha256()
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
@@ -60,6 +64,12 @@ def _sha256(path: Path) -> str:
 
 
 def create_snapshot(root: Path) -> tuple[Path, Manifest]:
+    """Deduplicate, sort and freeze the store into a content-addressed snapshot.
+
+    Writes ``snapshots/<id>/events.parquet`` and ``manifest.json``, points
+    ``LATEST`` at it, and returns the directory and manifest. Raises
+    ``SystemExit`` if the store is empty.
+    """
     store = OfflineStore(root)
     if not store.has_data():
         raise SystemExit(f"no events under {store.events_dir}. Run ingestion first.")
@@ -132,6 +142,7 @@ def resolve_snapshot(root: Path, snapshot: str | None = None) -> Path:
 
 
 def load_manifest(directory: Path) -> Manifest:
+    """Read a snapshot's ``manifest.json``."""
     return Manifest(**json.loads((directory / "manifest.json").read_text(encoding="utf-8")))
 
 
@@ -147,6 +158,7 @@ def verify_snapshot(directory: Path) -> Manifest:
 
 
 def main() -> None:
+    """CLI entry point: snapshot the offline store and print a summary."""
     parser = argparse.ArgumentParser(description="Snapshot the offline store")
     parser.add_argument("--root", type=Path, default=Path("data/offline"))
     args = parser.parse_args()

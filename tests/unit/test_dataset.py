@@ -10,10 +10,12 @@ NO_COLD = EvalConfig(splits=SplitConfig(cold_user_fraction=0.0))
 
 
 def _labels(con) -> dict[str, int]:  # type: ignore[no-untyped-def]
+    """Map impression id to label from a dataset's labels table."""
     return dict(con.sql("SELECT impression_id, label FROM labels ORDER BY 1").fetchall())
 
 
 def test_outcome_credited_to_most_recent_prior_impression(tmp_path: Path) -> None:
+    """Outcomes go to the latest earlier impression, at the best grade."""
     events = [
         impression("imp1", "u1", "a", "2026-05-01T10:00:00Z", "r1"),
         impression("imp2", "u1", "a", "2026-05-01T11:00:00Z", "r2"),
@@ -26,6 +28,7 @@ def test_outcome_credited_to_most_recent_prior_impression(tmp_path: Path) -> Non
 
 
 def test_outcome_before_impression_never_labels_it(tmp_path: Path) -> None:
+    """An outcome before the impression does not count."""
     events = [
         outcome("v1", "view", "u1", "a", "2026-05-01T09:59:59Z"),
         impression("imp1", "u1", "a", "2026-05-01T10:00:00Z", "r1"),
@@ -36,6 +39,7 @@ def test_outcome_before_impression_never_labels_it(tmp_path: Path) -> None:
 
 
 def test_outcome_outside_window_is_not_credited(tmp_path: Path) -> None:
+    """An outcome after the window does not count."""
     events = [
         impression("imp1", "u1", "a", "2026-05-01T10:00:00Z", "r1"),
         outcome("v1", "view", "u1", "a", "2026-05-02T10:00:01Z"),
@@ -47,6 +51,7 @@ def test_outcome_outside_window_is_not_credited(tmp_path: Path) -> None:
 
 
 def test_immature_impressions_are_dropped(tmp_path: Path) -> None:
+    """Impressions younger than the window at snapshot time are excluded."""
     events = [
         impression("old", "u1", "a", "2026-05-01T00:00:00Z", "r1"),
         impression("young", "u1", "b", "2026-05-03T12:00:00Z", "r2"),
@@ -58,6 +63,7 @@ def test_immature_impressions_are_dropped(tmp_path: Path) -> None:
 
 
 def test_cold_user_hash_is_stable_and_roughly_sized() -> None:
+    """The holdout is deterministic and close to the requested fraction."""
     users = [f"u{i}" for i in range(20_000)]
     cold = [u for u in users if is_cold_user(u, "salt", 0.05)]
     assert 800 < len(cold) < 1200

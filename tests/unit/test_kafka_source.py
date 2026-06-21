@@ -8,33 +8,46 @@ from ranker.ingestion.sources import KafkaSource
 
 @dataclass
 class TP:
+    """Stand-in for confluent-kafka's TopicPartition."""
+
     topic: str
     partition: int
     offset: int = -1001
 
 
 class FakeMsg:
+    """Stand-in for a confluent-kafka Message."""
+
     def __init__(self, partition: int, offset: int, value: bytes, error: Any = None) -> None:
+        """A message at ``partition``/``offset``, optionally carrying an error."""
         self._p, self._o, self._v, self._e = partition, offset, value, error
 
     def error(self) -> Any:
+        """The error, if any."""
         return self._e
 
     def value(self) -> bytes:
+        """The payload."""
         return self._v
 
     def topic(self) -> str:
+        """Always ``events``."""
         return "events"
 
     def partition(self) -> int:
+        """The partition."""
         return self._p
 
     def offset(self) -> int:
+        """The offset."""
         return self._o
 
 
 class FakeConsumer:
+    """Records subscriptions, assignments and commits; replays canned batches."""
+
     def __init__(self, batches: list[list[FakeMsg]]) -> None:
+        """Serve ``batches`` in order from ``consume``."""
         self.batches = batches
         self.commits: list[list[TP]] = []
         self.assigned: list[TP] = []
@@ -42,23 +55,29 @@ class FakeConsumer:
         self.closed = False
 
     def subscribe(self, topics: list[str], on_assign: Any = None) -> None:
+        """Remember the assignment callback."""
         self.on_assign = on_assign
 
     def assign(self, partitions: list[TP]) -> None:
+        """Record an explicit assignment."""
         self.assigned = partitions
 
     def consume(self, num_messages: int, timeout: float) -> list[FakeMsg]:
+        """Return the next canned batch, or nothing."""
         return self.batches.pop(0) if self.batches else []
 
     def commit(self, offsets: list[TP], asynchronous: bool) -> None:
+        """Record a commit; it must be synchronous."""
         assert asynchronous is False
         self.commits.append(offsets)
 
     def close(self) -> None:
+        """Mark closed."""
         self.closed = True
 
 
 def test_commits_next_offset_per_partition() -> None:
+    """Commit is the next offset to read, per partition."""
     consumer = FakeConsumer([[FakeMsg(0, 10, b"a"), FakeMsg(1, 5, b"b"), FakeMsg(0, 11, b"c")]])
     source = KafkaSource(consumer, "events", partition_factory=TP)
     messages = source.poll(10, 1.0)
@@ -72,12 +91,14 @@ def test_commits_next_offset_per_partition() -> None:
 
 
 def test_errors_are_skipped() -> None:
+    """Broker errors are skipped, not delivered as messages."""
     consumer = FakeConsumer([[FakeMsg(0, 1, b"x", error="boom"), FakeMsg(0, 2, b"y")]])
     source = KafkaSource(consumer, "events", partition_factory=TP)
     assert [m.offset for m in source.poll(10, 1.0)] == [2]
 
 
 def test_replay_from_beginning_rewinds_assigned_partitions() -> None:
+    """--from-beginning rewinds every assigned partition."""
     consumer = FakeConsumer([])
     KafkaSource(consumer, "events", start="beginning", partition_factory=TP, offset_beginning=-2)
     partitions = [TP("events", 0), TP("events", 1)]
@@ -86,6 +107,7 @@ def test_replay_from_beginning_rewinds_assigned_partitions() -> None:
 
 
 def test_replay_from_offset() -> None:
+    """--from-offset sets that offset on assignment."""
     consumer = FakeConsumer([])
     KafkaSource(consumer, "events", start=42, partition_factory=TP)
     consumer.on_assign(consumer, [TP("events", 0)])
@@ -93,6 +115,7 @@ def test_replay_from_offset() -> None:
 
 
 def test_resume_keeps_committed_offsets() -> None:
+    """Without a start position, committed offsets are left alone."""
     consumer = FakeConsumer([])
     KafkaSource(consumer, "events", partition_factory=TP)
     consumer.on_assign(consumer, [TP("events", 0)])

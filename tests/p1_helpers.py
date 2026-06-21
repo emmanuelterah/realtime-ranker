@@ -15,6 +15,7 @@ from ranker.offline.store import OfflineStore
 
 
 def snapshot_from_events(tmp_path: Path, events: list[dict[str, Any]], name: str = "s") -> Path:
+    """Write ``events`` to JSONL, ingest them, snapshot, and return the snapshot directory."""
     base = tmp_path / name
     base.mkdir(parents=True, exist_ok=True)
     src = base / "events.jsonl"
@@ -27,6 +28,7 @@ def snapshot_from_events(tmp_path: Path, events: list[dict[str, Any]], name: str
 
 
 def impression(eid: str, user: str, item: str, ts: str, request: str, pos: int = 1) -> dict:
+    """A canonical impression event dict."""
     return {
         "schema_version": 2,
         "event_id": eid,
@@ -42,6 +44,7 @@ def impression(eid: str, user: str, item: str, ts: str, request: str, pos: int =
 
 
 def outcome(eid: str, kind: str, user: str, item: str, ts: str) -> dict:
+    """A canonical view, add-to-cart or transaction event dict."""
     return {
         "schema_version": 2,
         "event_id": eid,

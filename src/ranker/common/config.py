@@ -8,6 +8,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    """Service settings, read from ``RANKER_*`` environment variables and ``.env``.
+
+    Defaults suit local development; production overrides come from the k8s
+    ConfigMap (``deploy/k8s/configmap.yaml``).
+    """
+
     model_config = SettingsConfigDict(
         env_prefix="RANKER_",
         env_file=".env",

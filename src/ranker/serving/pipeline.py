@@ -30,6 +30,8 @@ _TIER_REASON = {1: REASON_SURFACE_ONLY, 2: REASON_LOCALE_ONLY, 3: REASON_GLOBAL}
 
 @dataclass(frozen=True, slots=True)
 class Candidate:
+    """An item proposed by retrieval, with its score, source and fallback tier."""
+
     item_id: str
     score: float
     source: str
@@ -38,16 +40,20 @@ class Candidate:
 
 @dataclass(frozen=True, slots=True)
 class RecommendResult:
+    """What the pipeline returns: ranked items, the bucket used, and why it degraded."""
+
     items: list[RankedItem]
     bucket: str
     fallback_reason: str | None
 
     @property
     def fallback_used(self) -> bool:
+        """True if the result came from anything but the primary path."""
         return self.fallback_reason is not None
 
 
 def fallback_reason(candidates: list[Candidate], k: int) -> str | None:
+    """Classify a candidate list into a fallback reason, or ``None`` if it is not degraded."""
     if not candidates:
         return REASON_EMPTY
     first_tier = candidates[0].tier
@@ -61,20 +67,26 @@ def fallback_reason(candidates: list[Candidate], k: int) -> str | None:
 
 
 class RankingPipeline:
+    """Retrieve then rank. The seam that P2 and P3 replace, behind a fixed contract."""
+
     def __init__(self, store: PopularityStore, model_version: str) -> None:
+        """Serve from ``store`` and label responses with ``model_version``."""
         self._store = store
         self.model_version = model_version
 
     @property
     def ready(self) -> bool:
+        """True once an artifact is loaded."""
         return self._store.loaded
 
     @property
     def artifact_version(self) -> str:
+        """Version string of the loaded artifact."""
         return self._store.version
 
     @property
     def artifact_meta(self) -> dict[str, object]:
+        """A copy of the loaded artifact's metadata."""
         return dict(self._store.meta)
 
     def recommend(
@@ -83,6 +95,7 @@ class RankingPipeline:
         k: int,
         exclude: list[str] | None = None,
     ) -> RecommendResult:
+        """Rank up to ``k`` items for ``context``, skipping ``exclude``."""
         candidates, bucket = self._retrieve(context, k, exclude or [])
         ranked = self._rank(candidates, k)
         return RecommendResult(ranked, bucket, fallback_reason(candidates, k))
@@ -97,10 +110,12 @@ class RankingPipeline:
     def _retrieve(
         self, context: RequestContext, k: int, exclude: list[str]
     ) -> tuple[list[Candidate], str]:
+        """Candidates from the popularity store, in fallback-ladder order."""
         items, bucket = self._store.recommend(context.surface, context.locale, k, exclude)
         return [Candidate(i.item_id, i.score, "popularity", i.tier) for i in items], bucket
 
     def _rank(self, candidates: list[Candidate], k: int) -> list[RankedItem]:
+        """Order by tier then score, keep ``k``, and clamp scores into [0, 1]."""
         # Respect the fallback ladder: a more specific bucket always outranks a
         # broader one, because scores are normalised per bucket.
         ordered = sorted(candidates, key=lambda c: (c.tier, -c.score, c.item_id))[:k]

@@ -31,10 +31,12 @@ DEFAULT_END = datetime(2026, 5, 31, tzinfo=UTC)
 
 
 def _zipf_weights(n: int, exponent: float = 1.15) -> list[float]:
+    """Zipf weights ``1 / rank**exponent`` for ``n`` items, most popular first."""
     return [1.0 / ((i + 1) ** exponent) for i in range(n)]
 
 
 def _iso(ts: datetime) -> str:
+    """Format a datetime in UTC as ISO 8601 with a ``Z`` suffix."""
     return ts.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
@@ -47,6 +49,14 @@ def generate(
     seed: int = 42,
     end: datetime = DEFAULT_END,
 ) -> Iterator[dict[str, Any]]:
+    """Yield a deterministic synthetic event stream.
+
+    Each user gets a home category, surface, locale and device. Every request
+    produces an impression block with one target item (70% from the user's
+    category, Zipf-weighted), a view of the target, and occasional add-to-cart and
+    transaction events with realistic delays. The window ends at ``end``, so the
+    same arguments always produce the same events.
+    """
     rng = random.Random(seed)
     end = (end if end.tzinfo else end.replace(tzinfo=UTC)).astimezone(UTC)
     end = end.replace(microsecond=0)
@@ -96,9 +106,7 @@ def generate(
                 yield _impression(
                     request_id, user_id, item_ids[cand], slot, surface, locale, device, ts
                 )
-            yield _impression(
-                request_id, user_id, target_id, position, surface, locale, device, ts
-            )
+            yield _impression(request_id, user_id, target_id, position, surface, locale, device, ts)
 
             view_ts = ts + timedelta(seconds=rng.uniform(2, 30))
             yield _interaction(
@@ -146,6 +154,7 @@ def _impression(
     device: str,
     ts: datetime,
 ) -> dict[str, Any]:
+    """Build one impression event in canonical form."""
     return {
         "schema_version": 2,
         "event_id": f"evt_imp_{request_id}_{position:03d}",
@@ -171,6 +180,7 @@ def _interaction(
     device: str,
     ts: datetime,
 ) -> dict[str, Any]:
+    """Build one view, add-to-cart or transaction event in canonical form."""
     return {
         "schema_version": 2,
         "event_id": event_id,
@@ -184,6 +194,7 @@ def _interaction(
 
 
 def write_jsonl(events: Iterator[dict[str, Any]], out: Path) -> Counter:
+    """Write events as JSONL to ``out`` and return counts by type plus user and item totals."""
     out.parent.mkdir(parents=True, exist_ok=True)
     stats: Counter = Counter()
     users: set[str] = set()
@@ -200,6 +211,7 @@ def write_jsonl(events: Iterator[dict[str, Any]], out: Path) -> Counter:
 
 
 def main() -> None:
+    """CLI entry point: write synthetic ``data/events.jsonl`` and ``data/catalog.json``."""
     parser = argparse.ArgumentParser(description="Generate synthetic ranking events")
     parser.add_argument("--users", type=int, default=500)
     parser.add_argument("--items", type=int, default=400)
@@ -228,9 +240,7 @@ def main() -> None:
         args.out,
     )
 
-    catalog = {
-        f"i_{idx:06d}": {"category_id": idx % CATEGORIES} for idx in range(args.items)
-    }
+    catalog = {f"i_{idx:06d}": {"category_id": idx % CATEGORIES} for idx in range(args.items)}
     args.catalog_out.parent.mkdir(parents=True, exist_ok=True)
     args.catalog_out.write_text(json.dumps(catalog, indent=2), encoding="utf-8")
 

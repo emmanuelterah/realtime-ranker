@@ -25,6 +25,8 @@ from ranker.offline.snapshot import load_manifest, resolve_snapshot
 
 @dataclass(frozen=True)
 class ContractResult:
+    """Outcome of one contract: measured value, threshold, and whether it blocks."""
+
     name: str
     value: float
     threshold: str
@@ -33,6 +35,11 @@ class ContractResult:
 
 
 def check(snapshot_dir: Path, catalog: set[str] | None = None) -> list[ContractResult]:
+    """Run every data contract against one snapshot.
+
+    ``catalog`` enables the catalog-completeness check. Results come back in a
+    fixed order; blocking failures should fail CI, warnings only report.
+    """
     manifest = load_manifest(snapshot_dir)
     con = duckdb.connect()
     con.execute("SET TimeZone = 'UTC'")
@@ -41,6 +48,7 @@ def check(snapshot_dir: Path, catalog: set[str] | None = None) -> list[ContractR
     )
 
     def scalar(sql: str) -> float:
+        """Run a single-value SQL query and return it as a float (0.0 for NULL)."""
         value = con.sql(sql).fetchall()[0][0]
         return float(value or 0.0)
 
@@ -110,6 +118,7 @@ def check(snapshot_dir: Path, catalog: set[str] | None = None) -> list[ContractR
 
 
 def main() -> None:
+    """CLI entry point: check the latest (or a named) snapshot; exit 1 on a blocking failure."""
     parser = argparse.ArgumentParser(description="Check data contracts on a snapshot")
     parser.add_argument("--root", type=Path, default=Path("data/offline"))
     parser.add_argument("--snapshot", default=None)

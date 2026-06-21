@@ -36,11 +36,14 @@ DUPLICATE = "duplicate"
 
 @dataclass(frozen=True, slots=True)
 class Rejection:
+    """Why a payload was refused: a stable reason code and a human-readable detail."""
+
     reason: str
     detail: str
 
 
 def upgrade_v1(raw: dict[str, Any]) -> dict[str, Any]:
+    """Upgrade a schema v1 payload to v2 by moving ``context.surface`` to the top level."""
     out = dict(raw)
     context = dict(out.get("context") or {})
     if "surface" not in out and "surface" in context:
@@ -51,16 +54,21 @@ def upgrade_v1(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def _is_impression_contract_error(raw: dict[str, Any], exc: ValidationError) -> bool:
+    """True if a validation error is the impression ``request_id``/``position`` rule."""
     if raw.get("event_type") != EventType.IMPRESSION.value:
         return False
     return any("impression events require" in str(err.get("msg", "")) for err in exc.errors())
 
 
 class Validator:
+    """Turns raw payloads into canonical events or rejections."""
+
     def __init__(self, catalog: Iterable[str] | None = None) -> None:
+        """``catalog``, if given, is the set of known item ids; other items are rejected."""
         self._catalog = frozenset(catalog) if catalog is not None else None
 
     def parse(self, payload: bytes | str) -> Event | Rejection:
+        """Decode JSON bytes or text, then validate. Never raises on bad input."""
         try:
             raw = json.loads(payload)
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
@@ -70,6 +78,7 @@ class Validator:
         return self.validate(raw)
 
     def validate(self, raw: dict[str, Any]) -> Event | Rejection:
+        """Validate an already-decoded payload: schema version, upgrade, model, catalog."""
         version = raw.get("schema_version")
         if version is None:
             return Rejection(MISSING_SCHEMA_VERSION, "schema_version is mandatory")
@@ -103,10 +112,12 @@ class Deduplicator:
     """
 
     def __init__(self, max_size: int = 1_000_000) -> None:
+        """Remember at most ``max_size`` event ids, evicting the least recently seen."""
         self._max = max_size
         self._seen: OrderedDict[str, None] = OrderedDict()
 
     def seen(self, event_id: str) -> bool:
+        """Return True if ``event_id`` was seen before, and record it either way."""
         if event_id in self._seen:
             self._seen.move_to_end(event_id)
             return True
