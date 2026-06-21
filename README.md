@@ -168,6 +168,23 @@ scripts/      load generator
 deploy/       k8s, prometheus
 ```
 
+## Code rules
+
+1. **Every class and function has a docstring**: public and private functions,
+   methods, `__init__`, properties, nested functions, Protocol methods, tests,
+   fixtures and test doubles. One line is enough when it states what the code
+   does or guarantees; add a short paragraph for ordering rules, invariants or
+   failure modes.
+2. **Imports at the top of the module only**, never inside a function or class.
+   Module-level `if TYPE_CHECKING:` is fine. If a dependency is too heavy for an
+   entry point, move the code to another module rather than importing lazily:
+   nothing under `ranker.serving` or `ranker.common` may import from
+   `ranker.ingestion`, `ranker.offline` or `ranker.training`, because the
+   serving image does not install the `offline` dependency group.
+
+Both are enforced in CI and `make lint` by `scripts/check_code_rules.py` and
+ruff `PLC0415`.
+
 ## Design invariants
 
 1. Impressions require `request_id` and `position` — enforced by the schema.

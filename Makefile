@@ -7,7 +7,7 @@ help:
 	@echo "popularity  - build artifacts/popularity.json from events"
 	@echo "serve       - run the API locally on :8000"
 	@echo "test        - run unit + integration tests"
-	@echo "lint        - ruff check"
+	@echo "lint        - ruff check + code rules (docstrings, top-level imports)"
 	@echo "type        - mypy"
 	@echo "loadtest    - run the asyncio load generator"
 	@echo "docker-up   - start the local stack (redis, redpanda, minio, mlflow, api)"
@@ -45,7 +45,8 @@ test-fast:
 	uv run pytest -m "not slow"
 
 lint:
-	uv run ruff check src tests
+	uv run ruff check src tests scripts
+	uv run python scripts/check_code_rules.py src tests scripts
 
 type:
 	uv run mypy
