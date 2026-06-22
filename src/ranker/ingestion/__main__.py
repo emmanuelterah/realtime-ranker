@@ -1,12 +1,7 @@
 """Ingestion CLI.
 
-# batch: a JSONL file -> offline store
 python -m ranker.ingestion file --input data/events.jsonl
-
-# stream: Kafka/Redpanda -> offline store (at-least-once)
 python -m ranker.ingestion kafka --from-beginning --idle-timeout 10
-
-# replay a file into Kafka
 python -m ranker.ingestion produce --input data/events.jsonl
 """
 
@@ -37,7 +32,7 @@ def _catalog(path: Path | None) -> set[str] | None:
 
 
 def _start(args: argparse.Namespace) -> str | int | None:
-    """Translate ``--from-beginning`` / ``--from-offset`` into a ``KafkaSource`` start position."""
+    """Kafka start position from ``--from-beginning`` / ``--from-offset``."""
     if args.from_beginning:
         return "beginning"
     return args.from_offset

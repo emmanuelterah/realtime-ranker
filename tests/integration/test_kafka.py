@@ -1,8 +1,4 @@
-"""End-to-end against a real broker. Runs when Redpanda is up:
-
-docker compose up -d redpanda
-RANKER_KAFKA_IT=1 uv run pytest tests/integration/test_kafka.py
-"""
+"""Kafka integration test. Requires Redpanda and ``RANKER_KAFKA_IT=1``."""
 
 from __future__ import annotations
 
@@ -42,7 +38,7 @@ def _run(root: Path, topic: str, group: str, start: str | None = None) -> int:
 
 
 def test_at_least_once_roundtrip(tmp_path: Path) -> None:
-    """Produce, consume, resume and replay: no loss, no duplicates in the snapshot."""
+    """Produce, consume, resume and replay without loss or duplicates."""
     topic = f"it-{uuid.uuid4().hex[:8]}"
     ensure_topics(BOOTSTRAP, [topic, f"{topic}.dlq"])
     src = tmp_path / "events.jsonl"
@@ -68,10 +64,10 @@ def test_at_least_once_roundtrip(tmp_path: Path) -> None:
     root = tmp_path / "store"
     group = f"g-{topic}"
     assert _run(root, topic, group) == 200
-    assert _run(root, topic, group) == 0  # offsets were committed
+    assert _run(root, topic, group) == 0
     first = create_snapshot(root)[1]
 
-    assert _run(root, topic, group, start="beginning") == 200  # replay
+    assert _run(root, topic, group, start="beginning") == 200
     second = create_snapshot(root)[1]
     assert second.rows == 200
     assert second.sha256 == first.sha256

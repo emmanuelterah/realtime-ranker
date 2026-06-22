@@ -1,19 +1,6 @@
-"""P1 evaluation harness: reproducible baseline metrics from a snapshot.
+"""Evaluate baselines on a snapshot.
 
-    python -m ranker.training.evaluate --root data/offline --config configs/p1_baseline.yaml
-
-Protocol
-    val:  models fit on history before ``val_start``, scored on val requests.
-    test: models fit on history before ``test_start`` (train + val), scored on
-          test requests, reported overall and for warm vs cold-start users.
-
-Two views of quality, matching the two stages that come next:
-    retrieval  rank the whole catalog; Recall@k, NDCG@10, HitRate, MRR (P2)
-    rerank     re-order the slate that was actually shown; NDCG@10 (P3)
-
-Reproducibility (DESIGN.md §9.2): the report records the snapshot hash and
-config hash, and everything outside ``provenance`` is a pure function of the
-two. ``--check`` re-runs and fails if anything differs.
+python -m ranker.training.evaluate --root data/offline --config configs/baseline.yaml
 """
 
 from __future__ import annotations
@@ -46,7 +33,7 @@ LOGGED = "logged_order"
 
 
 def _r(x: float) -> float:
-    """Round to 6 decimals so reports are stable across platforms."""
+    """Round to 6 decimals."""
     return round(float(x), 6)
 
 
@@ -56,8 +43,8 @@ def _mean(xs: Sequence[float]) -> float:
 
 
 def _rerank(model: Model | None, request: EvalRequest) -> list[str]:
-    """Re-order the request's slate by model score, or keep logged order if ``model`` is None."""
-    if model is None:  # the policy that produced the logs
+    """Slate ordered by model score, or logged order if ``model`` is None."""
+    if model is None:
         return list(request.slate)
     scores = model.score(request, request.slate)
     order = sorted(range(len(request.slate)), key=lambda i: (-scores[i], i))
@@ -71,11 +58,7 @@ def score_requests(
     catalog_size: int,
     categories: dict[str, str] | None,
 ) -> dict[str, Any]:
-    """Compute every metric for one model over a set of requests.
-
-    ``model=None`` scores the logged slate order and only produces the rerank
-    metric.
-    """
+    """Metrics for one model over ``requests``; ``model=None`` scores logged order."""
     ev = cfg.evaluation
     ks = sorted(ev.retrieval_k)
     max_k = max(ks)
@@ -199,7 +182,6 @@ def run(snapshot_dir: Path, cfg: EvalConfig, catalog_path: Path | None = None) -
                 dataset, models, "test", b.test_start, cfg, len(catalog), categories
             ),
         },
-        # Everything above is a function of (snapshot, config). This is not.
         "provenance": {
             "generated_at": datetime.now(UTC).isoformat(),
             "git": _git(),
@@ -211,7 +193,7 @@ def run(snapshot_dir: Path, cfg: EvalConfig, catalog_path: Path | None = None) -
 
 
 def reproducible_part(report: dict[str, Any]) -> dict[str, Any]:
-    """The report minus ``provenance``: the part two runs must agree on."""
+    """The report without ``provenance``."""
     return {k: v for k, v in report.items() if k != "provenance"}
 
 
@@ -221,7 +203,7 @@ def to_markdown(report: dict[str, Any]) -> str:
     rk = f"rerank_ndcg@{cfg['rerank_k']}"
     ks = sorted(cfg["retrieval_k"])
     lines = [
-        "# P1 baseline report",
+        "# Baseline report",
         "",
         f"- Snapshot `{report['snapshot']['id']}` "
         f"({report['snapshot']['rows']:,} events, "
@@ -262,21 +244,20 @@ def to_markdown(report: dict[str, Any]) -> str:
                 )
             lines.append("")
     lines += [
-        "`logged_order` is the slate as it was shown, so its rerank NDCG is the bar a "
-        "P3 ranker must clear on the same impressions.",
+        "`logged_order` is the slate in the order it was shown.",
         "",
     ]
     return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> None:
-    """CLI entry point: evaluate, optionally check reproducibility, and write JSON and markdown."""
-    parser = argparse.ArgumentParser(description="Evaluate P1 baselines on a snapshot")
+    """CLI: evaluate and write JSON and markdown reports."""
+    parser = argparse.ArgumentParser(description="Evaluate baselines on a snapshot")
     parser.add_argument("--root", type=Path, default=Path("data/offline"))
     parser.add_argument("--snapshot", default=None, help="snapshot id (default: LATEST)")
-    parser.add_argument("--config", type=Path, default=Path("configs/p1_baseline.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/baseline.yaml"))
     parser.add_argument("--catalog", type=Path, default=Path("data/catalog.json"))
-    parser.add_argument("--out", type=Path, default=Path("reports/p1_baseline"))
+    parser.add_argument("--out", type=Path, default=Path("reports/baseline"))
     parser.add_argument(
         "--check",
         action="store_true",

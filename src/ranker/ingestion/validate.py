@@ -1,13 +1,4 @@
-"""Edge validation (DESIGN.md §5.1, §5.6).
-
-Every raw payload becomes either a canonical ``Event`` or a ``Rejection`` with
-a stable reason code. Reasons are metric labels and dead-letter keys, so they
-never change meaning once shipped.
-
-Schema evolution: consumers must handle versions ``n`` and ``n-1``. Version 1
-carried ``surface`` inside ``context``; it is upgraded to version 2 here, so
-nothing downstream ever sees a v1 event.
-"""
+"""Payload validation. Accepts schema versions 1 and 2; v1 is upgraded."""
 
 from __future__ import annotations
 
@@ -24,7 +15,7 @@ from ranker.common.schemas import Event, EventType
 CURRENT_SCHEMA_VERSION = 2
 SUPPORTED_SCHEMA_VERSIONS = frozenset({CURRENT_SCHEMA_VERSION - 1, CURRENT_SCHEMA_VERSION})
 
-# Rejection reasons. Stable strings.
+# Rejection reasons.
 MALFORMED_JSON = "malformed_json"
 MISSING_SCHEMA_VERSION = "missing_schema_version"
 UNSUPPORTED_SCHEMA_VERSION = "unsupported_schema_version"
@@ -36,7 +27,7 @@ DUPLICATE = "duplicate"
 
 @dataclass(frozen=True, slots=True)
 class Rejection:
-    """Why a payload was refused: a stable reason code and a human-readable detail."""
+    """A rejected payload's reason code and detail."""
 
     reason: str
     detail: str
@@ -64,7 +55,7 @@ class Validator:
     """Turns raw payloads into canonical events or rejections."""
 
     def __init__(self, catalog: Iterable[str] | None = None) -> None:
-        """``catalog``, if given, is the set of known item ids; other items are rejected."""
+        """Reject items not in ``catalog`` when one is given."""
         self._catalog = frozenset(catalog) if catalog is not None else None
 
     def parse(self, payload: bytes | str) -> Event | Rejection:
@@ -78,7 +69,7 @@ class Validator:
         return self.validate(raw)
 
     def validate(self, raw: dict[str, Any]) -> Event | Rejection:
-        """Validate an already-decoded payload: schema version, upgrade, model, catalog."""
+        """Validate a decoded payload."""
         version = raw.get("schema_version")
         if version is None:
             return Rejection(MISSING_SCHEMA_VERSION, "schema_version is mandatory")
@@ -104,12 +95,7 @@ class Validator:
 
 
 class Deduplicator:
-    """Bounded memory of recently seen event ids.
-
-    Catches duplicates within a run (producer retries). Duplicates across
-    restarts are expected under at-least-once delivery and are removed when a
-    snapshot is taken.
-    """
+    """Bounded LRU set of recently seen event ids."""
 
     def __init__(self, max_size: int = 1_000_000) -> None:
         """Remember at most ``max_size`` event ids, evicting the least recently seen."""

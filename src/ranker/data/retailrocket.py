@@ -1,15 +1,6 @@
-"""Convert the RetailRocket e-commerce dataset to canonical events.
+"""Convert the RetailRocket dataset to canonical events.
 
-Input: ``events.csv`` with columns
-``timestamp,visitorid,event,itemid,transactionid`` (timestamps in milliseconds).
-
-RetailRocket has no impression log. With ``--with-impressions`` (the default) we
-synthesize a plausible impression block around every view. That is a documented
-assumption: position bias must be re-estimated if real impression logs become
-available, and popularity built from this data should be treated as a proxy.
-
-Optional: ``item_properties.csv`` (``timestamp,itemid,property,value``) is used
-to build a catalog with ``categoryid``.
+RetailRocket has no impression log; ``convert`` can synthesize one around each view.
 """
 
 from __future__ import annotations
@@ -42,11 +33,7 @@ def _iso(ts: datetime) -> str:
 
 
 def read_raw(path: Path, limit: int | None = None) -> Iterator[dict[str, str]]:
-    """Yield RetailRocket rows with a supported event type.
-
-    Raises ``ValueError`` if required columns are missing. ``limit`` caps the
-    number of raw rows read, counting the ones that are filtered out.
-    """
+    """Yield rows with a supported event type. ``limit`` caps raw rows read."""
     with path.open("r", encoding="utf-8", newline="") as fh:
         reader = csv.DictReader(fh)
         required = {"timestamp", "visitorid", "event", "itemid"}
@@ -79,26 +66,16 @@ def convert(
     seed: int = 42,
     limit: int | None = None,
 ) -> Iterator[dict[str, Any]]:
-    """Convert RetailRocket events to canonical events.
-
-    Two passes: the first counts item popularity so synthesized impression
-    distractors are popularity-weighted; the second emits events. With
-    ``with_impressions`` each view is preceded by a synthetic impression block of
-    ``block_size`` items with the viewed item at a random position. Output is
-    deterministic for a given ``seed``.
-    """
+    """Yield canonical events, optionally with a synthetic impression block per view."""
     rng = random.Random(seed)
 
-    # Pass 1: item popularity, used to sample plausible distractors.
     popularity: Counter[str] = Counter()
     for row in read_raw(src, limit=limit):
         popularity[row["itemid"]] += 1
     pool = list(popularity)
     pool_weights = [popularity[i] for i in pool]
-    # A block cannot contain more distinct items than the catalog holds.
     effective_block = max(1, min(block_size, len(pool)))
 
-    # Pass 2: emit canonical events.
     for idx, row in enumerate(read_raw(src, limit=limit)):
         user_id = f"u_{row['visitorid']}"
         item_id = f"i_{row['itemid']}"
@@ -117,8 +94,7 @@ def convert(
                     distractors.add(cand)
 
             slot = 0
-            # Sorted: set order of strings depends on PYTHONHASHSEED, which
-            # would make the output differ between runs with the same --seed.
+            # Sorted for determinism across PYTHONHASHSEED.
             for cand in sorted(distractors):
                 slot += 1
                 if slot == position:
@@ -175,7 +151,7 @@ def write(events: Iterator[dict[str, Any]], out: Path) -> Counter:
 
 
 def main() -> None:
-    """CLI entry point: convert RetailRocket CSVs to ``data/events.jsonl`` and a catalog."""
+    """CLI: convert RetailRocket CSVs to canonical events and a catalog."""
     parser = argparse.ArgumentParser(description="Convert RetailRocket CSV to canonical events")
     parser.add_argument("--input", type=Path, required=True, help="path to events.csv")
     parser.add_argument("--out", type=Path, default=Path("data/events.jsonl"))

@@ -1,16 +1,8 @@
-"""Build the popularity artifact from canonical events.
+"""Build the popularity artifact.
 
-Two passes: one to find the newest event (the decay reference point), one to
-accumulate time-decayed, weighted positive interactions.
+    score = sum(weight(event_type) * 0.5 ** (age_days / half_life_days))
 
-    weight = positive_weight(event_type) * 0.5 ** (age_days / half_life_days)
-
-Impressions are deliberately excluded: they are exposure, not preference.
-
-``build_from_events`` is the point-in-time core shared with offline
-evaluation: given an ``as_of`` instant it decays relative to that instant and
-refuses any event at or after it, so an evaluation can never fit popularity on
-the future it is scoring.
+Impressions are excluded.
 """
 
 from __future__ import annotations
@@ -48,7 +40,7 @@ class LeakageError(ValueError):
 
 
 def _table(counts: Counter[str], top_n: int) -> list[dict[str, Any]]:
-    """Top ``top_n`` items by count, with scores normalised so the leader scores 1.0."""
+    """Top ``top_n`` items, scores scaled so the first is 1.0."""
     if not counts:
         return []
     ranked = counts.most_common(top_n)
@@ -63,11 +55,7 @@ def build(
     top_n: int = TOP_N,
     version: str | None = None,
 ) -> dict[str, Any]:
-    """Build the serving popularity artifact from a JSONL events file.
-
-    Two passes over the file: the first finds the newest event, which becomes the
-    decay reference; the second delegates to ``build_from_events``.
-    """
+    """Build the artifact from a JSONL file, decaying from its newest event."""
     if not events_path.exists():
         raise SystemExit(f"{events_path} not found. Run `make data` first.")
 
@@ -82,7 +70,6 @@ def build(
     if newest is None:
         raise SystemExit(f"{events_path} contains no events")
 
-    # The newest event is the reference point; it is included (inclusive as-of).
     artifact = build_from_events(
         iter_events(events_path),
         as_of=newest,
@@ -105,12 +92,7 @@ def build_from_events(
     version: str | None = None,
     built_at: datetime | None = None,
 ) -> dict[str, Any]:
-    """Popularity as known at ``as_of``.
-
-    Events must be strictly before ``as_of`` (or at it, with ``inclusive``);
-    anything later raises ``LeakageError`` rather than being silently dropped,
-    because a caller that passes future events has a bug worth knowing about.
-    """
+    """Popularity as of ``as_of``. Raises ``LeakageError`` on any later event."""
     as_of = _ts(as_of)
     newest = as_of
     event_count = 0
@@ -175,7 +157,7 @@ def build_from_events(
 
 
 def main() -> None:
-    """CLI entry point: build ``artifacts/popularity.json`` from an events file."""
+    """CLI: build ``artifacts/popularity.json``."""
     parser = argparse.ArgumentParser(description="Build popularity artifact")
     parser.add_argument("--events", type=Path, default=Path("data/events.jsonl"))
     parser.add_argument("--out", type=Path, default=Path("artifacts/popularity.json"))

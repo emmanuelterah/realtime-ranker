@@ -1,13 +1,4 @@
-"""The ingestion loop.
-
-    poll -> parse/validate -> dedupe -> buffer
-         -> (batch full or batch age exceeded or source exhausted)
-         -> write offline store + flush dead letters -> commit source
-
-The commit happens strictly after both writes. That ordering is the whole of
-the at-least-once guarantee, and the batch file naming in ``OfflineStore``
-makes a replayed batch overwrite itself rather than duplicate.
-"""
+"""Ingestion loop. Offsets are committed only after the batch is written."""
 
 from __future__ import annotations
 
@@ -50,10 +41,7 @@ class IngestStats:
 
 
 class IngestionRunner:
-    """Drives a source through validation into the offline store.
-
-    See the module docstring for the ordering that makes it at-least-once.
-    """
+    """Moves messages from a source through validation into the offline store."""
 
     def __init__(
         self,
@@ -67,11 +55,7 @@ class IngestionRunner:
         poll_timeout_s: float = 1.0,
         deduplicator: Deduplicator | None = None,
     ) -> None:
-        """Wire the runner together.
-
-        A batch is flushed when it reaches ``batch_size`` messages or is older than
-        ``max_batch_age_s``, whichever comes first.
-        """
+        """Flush a batch at ``batch_size`` messages or ``max_batch_age_s`` seconds."""
         self._source = source
         self._store = store
         self._validator = validator
@@ -84,14 +68,14 @@ class IngestionRunner:
         self.stats = IngestStats()
 
     def request_stop(self, *_: object) -> None:
-        """Ask the loop to stop; the current batch is flushed before it exits."""
+        """Stop after flushing the current batch."""
         self._stop = True
 
     def install_signal_handlers(self) -> None:
         """Turn SIGINT and SIGTERM into a graceful stop."""
 
         def handler(signum: int, frame: FrameType | None) -> None:
-            """Signal handler: request a graceful stop."""
+            """Request a stop."""
             self.request_stop()
 
         signal.signal(signal.SIGINT, handler)
@@ -100,11 +84,7 @@ class IngestionRunner:
     def run(
         self, *, idle_timeout_s: float | None = None, max_messages: int | None = None
     ) -> IngestStats:
-        """Consume until the source is exhausted, idle, or ``max_messages`` is reached.
-
-        ``idle_timeout_s`` ends a streaming run after that many seconds without a
-        message; ``None`` runs until stopped. Returns the run's statistics.
-        """
+        """Consume until exhausted, idle for ``idle_timeout_s``, or ``max_messages``."""
         log = get_logger()
         pending_messages: list[Message] = []
         pending_events: list[StoredEvent] = []
@@ -141,7 +121,7 @@ class IngestionRunner:
                     pending_messages, pending_events = [], []
                 if done:
                     break
-            if pending_messages:  # graceful stop: flush what we have
+            if pending_messages:
                 self._flush(pending_messages, pending_events)
         finally:
             self._dead_letter.close()
@@ -172,7 +152,7 @@ class IngestionRunner:
         """Write the batch, flush dead letters, then commit the source, in that order."""
         written = self._store.write(events)
         self._dead_letter.flush()
-        self._source.commit(messages)  # strictly after the durable writes
+        self._source.commit(messages)
         self.stats.batches += 1
         self.stats.files_written += len(written)
         INGEST_BATCHES.inc()

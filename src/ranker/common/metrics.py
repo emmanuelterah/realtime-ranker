@@ -1,8 +1,4 @@
-"""Prometheus metrics.
-
-Kept in one module so names and buckets stay consistent between the service,
-dashboards, and alerts.
-"""
+"""Prometheus metrics."""
 
 from __future__ import annotations
 
@@ -57,7 +53,6 @@ CACHE_BREAKER_STATE = Gauge(
     ["breaker"],
 )
 
-# Ingestion (P1).
 INGEST_EVENTS = Counter(
     "ranker_ingest_events_total",
     "Events seen by ingestion, by outcome (accepted, duplicate, or a rejection reason)",

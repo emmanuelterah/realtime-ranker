@@ -1,5 +1,5 @@
 .PHONY: help setup data popularity serve test test-fast lint type loadtest docker-up docker-down deploy \
-	ingest snapshot contracts evaluate p1 kafka-produce kafka-ingest test-kafka
+	ingest snapshot contracts evaluate pipeline kafka-produce kafka-ingest test-kafka
 
 help:
 	@echo "setup       - create venv and install deps (uv sync)"
@@ -14,12 +14,12 @@ help:
 	@echo "docker-down - stop the local stack"
 	@echo "deploy      - apply k8s manifests (requires a configured cluster)"
 	@echo ""
-	@echo "P1 data pipeline"
+	@echo "Data pipeline"
 	@echo "ingest      - validate events.jsonl into the offline store (data/offline)"
 	@echo "snapshot    - content-addressed snapshot of the offline store"
 	@echo "contracts   - data contracts on the latest snapshot"
 	@echo "evaluate    - baseline metrics on the latest snapshot (run twice, must match)"
-	@echo "p1          - all of the above, from freshly generated data"
+	@echo "pipeline    - all of the above, from freshly generated data"
 	@echo "kafka-produce / kafka-ingest - the same ingestion through Redpanda"
 	@echo "test-kafka  - Kafka integration test (needs: docker compose up -d redpanda)"
 
@@ -74,9 +74,9 @@ contracts:
 
 evaluate:
 	uv run python -m ranker.training.evaluate --root data/offline \
-		--config configs/p1_baseline.yaml --out reports/p1_baseline --check
+		--config configs/baseline.yaml --out reports/baseline --check
 
-p1: data ingest snapshot contracts evaluate
+pipeline: data ingest snapshot contracts evaluate
 
 kafka-produce:
 	uv run python -m ranker.ingestion produce --input data/events.jsonl

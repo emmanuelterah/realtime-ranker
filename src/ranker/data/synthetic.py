@@ -1,16 +1,4 @@
-"""Synthetic event generator.
-
-Exists so the whole pipeline is runnable before the real dataset is downloaded,
-and so tests have a deterministic fixture. It intentionally reproduces the
-properties that matter later: Zipf popularity, per-user category affinity,
-position bias, and delayed conversion events.
-
-Not a substitute for real data. Every metric produced from this is a smoke test.
-
-The time window ends at a fixed instant (``--end``) rather than "now", so the
-same arguments produce byte-identical output on any day. Reproducible P1
-baselines depend on that.
-"""
+"""Deterministic synthetic events for local runs and tests."""
 
 from __future__ import annotations
 
@@ -49,14 +37,7 @@ def generate(
     seed: int = 42,
     end: datetime = DEFAULT_END,
 ) -> Iterator[dict[str, Any]]:
-    """Yield a deterministic synthetic event stream.
-
-    Each user gets a home category, surface, locale and device. Every request
-    produces an impression block with one target item (70% from the user's
-    category, Zipf-weighted), a view of the target, and occasional add-to-cart and
-    transaction events with realistic delays. The window ends at ``end``, so the
-    same arguments always produce the same events.
-    """
+    """Yield impressions, views, add-to-carts and transactions ending at ``end``."""
     rng = random.Random(seed)
     end = (end if end.tzinfo else end.replace(tzinfo=UTC)).astimezone(UTC)
     end = end.replace(microsecond=0)
@@ -82,7 +63,6 @@ def generate(
             ts = start + timedelta(seconds=offset)
             request_id = f"req_{user_idx:06d}_{seq:04d}"
 
-            # 70% of picks come from the user's affinity category.
             if rng.random() < 0.70:
                 pool = by_category[affinity]
                 target = rng.choices(pool, weights=[weights[i] for i in pool], k=1)[0]
@@ -211,7 +191,7 @@ def write_jsonl(events: Iterator[dict[str, Any]], out: Path) -> Counter:
 
 
 def main() -> None:
-    """CLI entry point: write synthetic ``data/events.jsonl`` and ``data/catalog.json``."""
+    """CLI: write synthetic events and catalog."""
     parser = argparse.ArgumentParser(description="Generate synthetic ranking events")
     parser.add_argument("--users", type=int, default=500)
     parser.add_argument("--items", type=int, default=400)

@@ -1,0 +1,32 @@
+# Baseline evaluation config. Its hash is recorded in every report.
+
+labels:
+  # Outcomes label the latest earlier impression of the same (user, item) within this window.
+  window_hours: 24
+  grades:
+    view: 1
+    add_to_cart: 2
+    transaction: 3
+
+splits:
+  # Fractions of the labeled time span.
+  val_fraction: 0.15
+  test_fraction: 0.15
+  # Users held out of train and val.
+  cold_user_fraction: 0.05
+  cold_user_salt: "cold-users"
+
+popularity:
+  half_life_days: 7.0
+  top_n: 500
+
+evaluation:
+  retrieval_k: [10, 100]   # full-catalog ranking
+  rerank_k: 10             # re-ordering the shown slate
+  bootstrap_samples: 200
+  seed: 42
+
+models:
+  - random
+  - global_popularity
+  - context_popularity

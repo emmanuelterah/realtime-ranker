@@ -1,15 +1,4 @@
-"""Baseline models for P1. Every later stage must beat these.
-
-All models share one interface:
-
-    fit(events, as_of)                 history strictly before as_of
-    rank(request, k) -> item ids       full-catalog retrieval
-    score(request, items) -> floats    re-ordering a given slate
-
-``context_popularity`` is not a re-implementation: it builds the same artifact
-as ``make popularity`` and ranks through the serving ``RankingPipeline``, so
-offline numbers describe the code that actually serves.
-"""
+"""Baseline models: random, global popularity, context popularity."""
 
 from __future__ import annotations
 
@@ -26,7 +15,6 @@ from ranker.serving.popularity import PopularityStore
 from ranker.training.config import EvalConfig
 from ranker.training.dataset import EvalRequest
 
-# A fixed build time keeps artifacts byte-identical across runs.
 _EPOCH = datetime(2000, 1, 1)
 
 
@@ -36,13 +24,13 @@ class Model(Protocol):
     name: str
 
     def fit(self, events: list[dict[str, Any]], as_of: datetime) -> None:
-        """Learn from ``events``, which are all strictly before ``as_of``."""
+        """Fit on ``events``, all before ``as_of``."""
 
     def rank(self, request: EvalRequest, k: int) -> list[str]:
-        """Return the top ``k`` items from the whole catalog for ``request``."""
+        """Top ``k`` catalog items for ``request``."""
 
     def score(self, request: EvalRequest, items: list[str]) -> list[float]:
-        """Score each of ``items`` for ``request``; higher ranks first."""
+        """Scores for ``items``; higher ranks first."""
 
 
 def _request_rng(seed: int, request_id: str) -> random.Random:
@@ -52,7 +40,7 @@ def _request_rng(seed: int, request_id: str) -> random.Random:
 
 
 class RandomModel:
-    """Lower bound. Seeded per request, so results do not depend on order."""
+    """Random ranking, seeded per request."""
 
     name = "random"
 
@@ -113,7 +101,7 @@ class PopularityModel:
         self._score_cache.clear()
 
     def rank(self, request: EvalRequest, k: int) -> list[str]:
-        """Rank through ``RankingPipeline``; cached per (surface, locale, k)."""
+        """Rank via ``RankingPipeline``, cached per context and ``k``."""
         assert self._pipeline is not None, "fit() first"
         key = (request.surface, request.locale, k)
         if key not in self._rank_cache:
@@ -122,13 +110,12 @@ class PopularityModel:
         return self._rank_cache[key]
 
     def score(self, request: EvalRequest, items: list[str]) -> list[float]:
-        """Score by tier first, then by normalised popularity; unknown items score -1."""
+        """Score by tier, then popularity; unknown items score -1."""
         assert self._store is not None, "fit() first"
         key = (request.surface, request.locale)
         if key not in self._score_cache:
             self._score_cache[key] = self._store.scores(request.surface, request.locale)
         table = self._score_cache[key]
-        # Tier dominates (more specific bucket first), then score within tier.
         return [(4 - table[i][0]) + table[i][1] if i in table else -1.0 for i in items]
 
 

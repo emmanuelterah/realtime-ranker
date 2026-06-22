@@ -1,8 +1,4 @@
-"""Dead-letter sinks: rejected payloads are kept, never silently dropped.
-
-Each record carries the reason, a detail string, the source position and the
-original payload, so a fix can be followed by a targeted replay.
-"""
+"""Dead-letter sinks for rejected payloads."""
 
 from __future__ import annotations
 
@@ -43,7 +39,7 @@ class FileDeadLetter:
     """Appends dead-letter records to a local JSONL file."""
 
     def __init__(self, path: Path) -> None:
-        """Write to ``path``; parent directories are created on first flush."""
+        """Append records to ``path``."""
         self._path = path
         self._pending: list[str] = []
 
@@ -82,8 +78,7 @@ class KafkaDeadLetter:
         )
 
     def flush(self) -> None:
-        """Wait for delivery of every produced record; raise if any are still pending."""
-        # Must be durable before the source offsets are committed.
+        """Wait for delivery; raise if any record is undelivered."""
         remaining = self._producer.flush(10)
         if remaining:
             raise RuntimeError(f"{remaining} dead-letter messages not delivered")

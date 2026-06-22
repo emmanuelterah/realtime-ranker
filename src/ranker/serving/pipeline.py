@@ -1,13 +1,4 @@
-"""The ranking pipeline seam.
-
-P0 uses popularity as both retriever and ranker. P2 replaces ``_retrieve`` with
-a two-tower ANN lookup; P3 replaces ``_rank`` with a LightGBM scorer. The API
-and response contract do not change.
-
-Every result says whether it was degraded and why (DESIGN.md §8.3). In P0 the
-"full pipeline" is the most specific popularity bucket (surface + locale);
-anything broader is a fallback and is counted as one.
-"""
+"""Retrieve-then-rank pipeline with fallback reporting."""
 
 from __future__ import annotations
 
@@ -16,12 +7,12 @@ from dataclasses import dataclass
 from ranker.common.schemas import RankedItem, RequestContext
 from ranker.serving.popularity import PopularityStore
 
-# Fallback reasons. Stable strings: they are metric labels and alert keys.
-REASON_TOPPED_UP = "topped_up"  # primary bucket too short, padded from broader ones
+# Fallback reasons (metric labels).
+REASON_TOPPED_UP = "topped_up"
 REASON_SURFACE_ONLY = "surface_only"
 REASON_LOCALE_ONLY = "locale_only"
 REASON_GLOBAL = "global"
-REASON_SHORT_LIST = "short_list"  # fewer than k items available at all
+REASON_SHORT_LIST = "short_list"
 REASON_EMPTY = "empty"
 REASON_PIPELINE_ERROR = "pipeline_error"
 
@@ -40,7 +31,7 @@ class Candidate:
 
 @dataclass(frozen=True, slots=True)
 class RecommendResult:
-    """What the pipeline returns: ranked items, the bucket used, and why it degraded."""
+    """Ranked items, the bucket used, and the fallback reason."""
 
     items: list[RankedItem]
     bucket: str
@@ -67,7 +58,7 @@ def fallback_reason(candidates: list[Candidate], k: int) -> str | None:
 
 
 class RankingPipeline:
-    """Retrieve then rank. The seam that P2 and P3 replace, behind a fixed contract."""
+    """Retrieve, then rank."""
 
     def __init__(self, store: PopularityStore, model_version: str) -> None:
         """Serve from ``store`` and label responses with ``model_version``."""
@@ -101,7 +92,7 @@ class RankingPipeline:
         return RecommendResult(ranked, bucket, fallback_reason(candidates, k))
 
     def global_fallback(self, k: int, exclude: list[str] | None = None) -> RecommendResult:
-        """Last rung of the ladder: static global popularity, no context."""
+        """Global popularity without context."""
         items, bucket = self._store.global_only(k, exclude or [])
         candidates = [Candidate(i.item_id, i.score, "popularity", 3) for i in items]
         reason = REASON_PIPELINE_ERROR if candidates else REASON_EMPTY
@@ -116,8 +107,6 @@ class RankingPipeline:
 
     def _rank(self, candidates: list[Candidate], k: int) -> list[RankedItem]:
         """Order by tier then score, keep ``k``, and clamp scores into [0, 1]."""
-        # Respect the fallback ladder: a more specific bucket always outranks a
-        # broader one, because scores are normalised per bucket.
         ordered = sorted(candidates, key=lambda c: (c.tier, -c.score, c.item_id))[:k]
         return [
             RankedItem(

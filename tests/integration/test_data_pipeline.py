@@ -1,9 +1,4 @@
-"""End-to-end P1: generate -> ingest -> snapshot -> contracts -> evaluate.
-
-The exit criterion for P1 is *reproducible baseline metrics*, so that is what
-this asserts: two independent ingestions give the same snapshot hash, and two
-evaluations of it give the same report.
-"""
+"""End-to-end: generate, ingest, snapshot, check contracts, evaluate."""
 
 from __future__ import annotations
 
@@ -12,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from p1_helpers import snapshot_from_events
+from helpers import snapshot_from_events
 from ranker.data.synthetic import generate
 from ranker.ingestion.contracts import check
 from ranker.training.config import EvalConfig
@@ -50,8 +45,6 @@ def test_baselines_are_reproducible_and_sane(tmp_path: Path, events: list[dict])
     test = first["results"]["test"]["segments"]["all"]
     assert test["requests"] > 50
     models = test["models"]
-    # Popularity on Zipf data must beat random by a wide margin; if not, the
-    # harness is broken, not the model.
     assert models["global_popularity"]["ndcg@10"] > 5 * models["random"]["ndcg@10"]
     assert models["context_popularity"]["recall@10"] > models["random"]["recall@10"]
     assert set(first["results"]["test"]["segments"]) == {"all", "warm", "cold_user"}
@@ -65,4 +58,4 @@ def test_cli_writes_report(tmp_path: Path, events: list[dict]) -> None:
     main(["--root", str(root), "--out", str(out), "--catalog", str(tmp_path / "none.json")])
     report = json.loads(out.with_suffix(".json").read_text())
     assert report["snapshot"]["id"] == snap.name
-    assert out.with_suffix(".md").read_text().startswith("# P1 baseline report")
+    assert out.with_suffix(".md").read_text().startswith("# Baseline report")

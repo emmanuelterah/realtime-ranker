@@ -125,7 +125,7 @@ def test_malformed_request_id_is_replaced(client: TestClient) -> None:
 
 
 def test_context_fallback_is_reported(client: TestClient) -> None:
-    """An unknown context falls back to global and says so in body, header and metrics."""
+    """An unknown context falls back to global and reports it."""
     response = client.post(
         "/v1/recommend",
         json={"user_id": "api-u5", "k": 3, "context": {"surface": "nope", "locale": "zz-ZZ"}},
@@ -151,11 +151,11 @@ def test_primary_bucket_is_not_a_fallback(client: TestClient) -> None:
 
 
 def test_pipeline_error_serves_global_popularity(client: TestClient) -> None:
-    """If ranking raises, the request is still answered from global popularity."""
+    """A ranking error is served from global popularity."""
     pipeline = client.app.state.pipeline  # type: ignore[attr-defined]
 
     def boom(*_: object, **__: object) -> None:
-        """Stand-in for a ranker that always fails."""
+        """Always raise."""
         raise RuntimeError("ranker exploded")
 
     pipeline.recommend = boom

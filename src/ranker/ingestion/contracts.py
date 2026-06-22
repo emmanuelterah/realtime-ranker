@@ -1,13 +1,6 @@
-"""Data contracts over a snapshot (DESIGN.md §5.6). Contracts live in code and
-run in CI, not in a wiki.
+"""Data contracts on a snapshot.
 
-    python -m ranker.ingestion.contracts --root data/offline [--snapshot ID]
-
-Exit code 1 if any blocking contract fails.
-
-Event lag (p99 < 60 s) is a property of live traffic, not of a snapshot of
-historical data, so it is measured by ``ranker_ingest_lag_seconds`` at
-ingestion time instead of here.
+python -m ranker.ingestion.contracts --root data/offline
 """
 
 from __future__ import annotations
@@ -25,7 +18,7 @@ from ranker.offline.snapshot import load_manifest, resolve_snapshot
 
 @dataclass(frozen=True)
 class ContractResult:
-    """Outcome of one contract: measured value, threshold, and whether it blocks."""
+    """Result of one contract."""
 
     name: str
     value: float
@@ -35,11 +28,7 @@ class ContractResult:
 
 
 def check(snapshot_dir: Path, catalog: set[str] | None = None) -> list[ContractResult]:
-    """Run every data contract against one snapshot.
-
-    ``catalog`` enables the catalog-completeness check. Results come back in a
-    fixed order; blocking failures should fail CI, warnings only report.
-    """
+    """Run every contract on a snapshot; ``catalog`` enables the completeness check."""
     manifest = load_manifest(snapshot_dir)
     con = duckdb.connect()
     con.execute("SET TimeZone = 'UTC'")
@@ -80,7 +69,6 @@ def check(snapshot_dir: Path, catalog: set[str] | None = None) -> list[ContractR
             ContractResult("impression_catalog_completeness", known, "> 0.99", known > 0.99)
         )
 
-    # Silent gaps in a day-partitioned store usually mean a stalled consumer.
     gap_days = scalar(
         """
         WITH days AS (
@@ -118,7 +106,7 @@ def check(snapshot_dir: Path, catalog: set[str] | None = None) -> list[ContractR
 
 
 def main() -> None:
-    """CLI entry point: check the latest (or a named) snapshot; exit 1 on a blocking failure."""
+    """CLI: check a snapshot; exit 1 on a blocking failure."""
     parser = argparse.ArgumentParser(description="Check data contracts on a snapshot")
     parser.add_argument("--root", type=Path, default=Path("data/offline"))
     parser.add_argument("--snapshot", default=None)

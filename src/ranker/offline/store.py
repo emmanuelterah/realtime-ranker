@@ -1,15 +1,6 @@
 """Date-partitioned Parquet event store.
 
-Layout (hive-style, so DuckDB/Spark/pyarrow all read it natively)::
-
-    <root>/events/dt=2026-05-04/part-<batch_id>.parquet
-
-Writes are idempotent: a batch's file name is derived from the source
-positions it contains (file line numbers or Kafka offsets), and files are
-written to a temp name then renamed. Replaying the same input after a crash
-overwrites the same files instead of duplicating rows. Duplicates that still
-slip through (the same event sent twice by a producer) are removed when a
-snapshot is taken.
+<root>/events/dt=YYYY-MM-DD/part-<batch_id>.parquet
 """
 
 from __future__ import annotations
@@ -42,11 +33,11 @@ EVENT_SCHEMA = pa.schema(
         pa.field("model_version", pa.string()),
         pa.field("device", pa.string()),
         pa.field("locale", pa.string()),
-        pa.field("context", pa.string()),  # canonical JSON of the full context
+        pa.field("context", pa.string()),
     ]
 )
 
-# Lineage columns: present in the store, dropped from snapshots.
+# Lineage columns, dropped from snapshots.
 STORE_SCHEMA = EVENT_SCHEMA.append(pa.field("_source", pa.string(), nullable=False)).append(
     pa.field("_ingested_at", pa.timestamp("us", tz="UTC"), nullable=False)
 )
@@ -59,7 +50,7 @@ class StoredEvent:
     """A validated event plus the source position it came from."""
 
     event: Event
-    source: str  # e.g. "file:events.jsonl:42" or "kafka:topic:0:1234"
+    source: str
 
 
 def event_row(event: Event) -> dict[str, object]:
@@ -88,7 +79,7 @@ def _opt_str(value: object) -> str | None:
 
 
 def batch_id(sources: Sequence[str]) -> str:
-    """Deterministic id for a batch: the same source positions always give the same id."""
+    """Deterministic id from a batch's source positions."""
     digest = hashlib.sha1("\n".join(sorted(sources)).encode("utf-8")).hexdigest()
     return digest[:16]
 
@@ -97,7 +88,7 @@ class OfflineStore:
     """The date-partitioned Parquet event store rooted at ``root``."""
 
     def __init__(self, root: Path) -> None:
-        """Use ``root`` as the store root; events live under ``root/events``."""
+        """Store rooted at ``root``."""
         self.root = root
         self.events_dir = root / "events"
 

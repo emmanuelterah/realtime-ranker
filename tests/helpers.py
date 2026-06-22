@@ -1,4 +1,4 @@
-"""Shared helpers for P1 tests: build a store + snapshot from event dicts."""
+"""Test helpers: build a snapshot from event dicts."""
 
 from __future__ import annotations
 

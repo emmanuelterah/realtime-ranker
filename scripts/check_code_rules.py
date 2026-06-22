@@ -1,16 +1,6 @@
-"""Enforce the project's code rules. Runs in CI and in ``make lint``.
+"""Fail on classes or functions without docstrings and on imports outside module level.
 
-Rules (README, "Code rules"):
-
-1. Every class and every function has a docstring: public or private,
-   methods, nested functions, properties, test functions and fixtures alike.
-2. Imports live at module level only, never inside a function or a class.
-   Module-level ``if``/``try`` blocks (for example ``if TYPE_CHECKING:``) are
-   still module level and are allowed.
-
-    python scripts/check_code_rules.py src tests scripts
-
-Exit code 1 and one line per violation (``path:line: message``) on failure.
+python scripts/check_code_rules.py src tests scripts
 """
 
 from __future__ import annotations
@@ -48,7 +38,7 @@ def _walk(path: Path, node: ast.AST, scope: str | None) -> Iterator[str]:
 
 
 def main(argv: list[str]) -> int:
-    """Check every ``.py`` file under the given roots; return the exit code."""
+    """Check ``.py`` files under ``argv`` roots; return the exit code."""
     roots = [Path(arg) for arg in argv] or [Path("src"), Path("tests"), Path("scripts")]
     found = [v for root in roots for p in sorted(root.rglob("*.py")) for v in violations(p)]
     for line in found:

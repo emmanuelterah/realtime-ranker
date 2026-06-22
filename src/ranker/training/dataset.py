@@ -1,17 +1,7 @@
 """Labeled impressions and time-based splits from a snapshot.
 
-Labels (DESIGN.md §5.2)
-    Each outcome (view, add_to_cart, transaction) is credited to the most
-    recent impression of the same (user, item) at or before it, via an ASOF
-    join, if it happened within ``window_hours``. An impression's label is the
-    highest grade credited to it, 0 if none. Impressions younger than the
-    window at snapshot time are *immature*: their outcomes may not have
-    arrived yet, so they are dropped rather than mislabeled as negatives.
-
-Splits (DESIGN.md §5.4)
-    Time-based only: train < val < test by impression time. A deterministic,
-    salted hash of ``user_id`` holds a fraction of users out of train and val
-    entirely; they appear only in test, as the cold-start segment.
+An outcome labels the latest earlier impression of the same (user, item)
+within ``window_hours``. Impressions younger than the window are dropped.
 """
 
 from __future__ import annotations
@@ -53,15 +43,15 @@ class SplitBoundaries:
 
 @dataclass
 class EvalRequest:
-    """One served request: its context, the slate shown, and a label per slate item."""
+    """A served request: context, slate, and a label per slate item."""
 
     request_id: str
     user_id: str
     surface: str
     locale: str
     ts: datetime
-    slate: list[str]  # impressed items in logged position order
-    labels: list[int]  # graded label per slate item
+    slate: list[str]
+    labels: list[int]
     cold_user: bool
 
     @property
@@ -85,11 +75,7 @@ class Dataset:
     stats: dict[str, Any] = field(default_factory=dict)
 
     def fit_events(self, cutoff: datetime) -> list[dict[str, Any]]:
-        """Positive interactions strictly before ``cutoff``, cold users excluded.
-
-        This is the only door through which models see history, so the
-        point-in-time rule is enforced here and nowhere else.
-        """
+        """Positive interactions before ``cutoff``, excluding cold-start users."""
         rows = self.con.sql(
             f"""
             SELECT event_id, event_type, item_id, ts, surface, locale
@@ -156,8 +142,7 @@ def build_dataset(snapshot_dir: Path, cfg: EvalConfig) -> Dataset:
         FROM ev WHERE event_type = 'impression'
         """
     )
-    # One candidate impression per (user, item, ts) so the ASOF match is
-    # deterministic when a slate repeats at the same instant.
+    # One impression per (user, item, ts) keeps the ASOF join deterministic.
     con.execute(
         """
         CREATE TABLE imp_asof AS

@@ -44,11 +44,8 @@ curl -s -X POST localhost:8080/v1/recommend \
 
 ## Artifact strategy
 
-P0 bakes `artifacts/popularity.json` into the image, which makes rollbacks
-atomic (image tag == model version). That does not scale: retraining would
-require a rebuild.
-
-The production path (P5) is:
+The image bakes in `artifacts/popularity.json`, so image tag == model version.
+To decouple them:
 
 1. Train job writes the artifact to object storage with a content hash.
 2. The Deployment references the artifact URI in a ConfigMap.

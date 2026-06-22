@@ -8,7 +8,7 @@ from ranker.ingestion.sources import KafkaSource
 
 @dataclass
 class TP:
-    """Stand-in for confluent-kafka's TopicPartition."""
+    """Fake TopicPartition."""
 
     topic: str
     partition: int
@@ -16,7 +16,7 @@ class TP:
 
 
 class FakeMsg:
-    """Stand-in for a confluent-kafka Message."""
+    """Fake Kafka message."""
 
     def __init__(self, partition: int, offset: int, value: bytes, error: Any = None) -> None:
         """A message at ``partition``/``offset``, optionally carrying an error."""
@@ -44,7 +44,7 @@ class FakeMsg:
 
 
 class FakeConsumer:
-    """Records subscriptions, assignments and commits; replays canned batches."""
+    """Fake consumer recording assignments and commits."""
 
     def __init__(self, batches: list[list[FakeMsg]]) -> None:
         """Serve ``batches`` in order from ``consume``."""
@@ -67,7 +67,7 @@ class FakeConsumer:
         return self.batches.pop(0) if self.batches else []
 
     def commit(self, offsets: list[TP], asynchronous: bool) -> None:
-        """Record a commit; it must be synchronous."""
+        """Record a synchronous commit."""
         assert asynchronous is False
         self.commits.append(offsets)
 

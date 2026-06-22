@@ -1,4 +1,4 @@
-"""The code-rule checker catches what it claims to, and the repo passes it."""
+"""Tests for scripts/check_code_rules.py."""
 
 from __future__ import annotations
 

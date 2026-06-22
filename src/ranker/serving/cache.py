@@ -1,16 +1,4 @@
-"""Result caching.
-
-Two backends behind one async interface. Redis is used when configured;
-otherwise an in-process TTL cache. Both are fail-open: a cache problem must
-never take down recommendation serving.
-
-Redis calls go through ``redis.asyncio`` with tight timeouts and a circuit
-breaker (DESIGN.md §8.4): after ``failure_threshold`` consecutive failures the
-breaker opens and Redis is skipped entirely, so a dead cache costs nothing on
-the hot path. After ``reset_after_s`` one probe request is let through
-(half-open); success closes the breaker, failure re-opens it. This also means
-the service reconnects on its own when Redis comes back.
-"""
+"""Result caches: in-memory, and Redis behind a timeout and circuit breaker. Both fail open."""
 
 from __future__ import annotations
 
@@ -39,25 +27,25 @@ class ResultCache(Protocol):
         """Return the cached value for ``key``, or ``None`` on a miss or any failure."""
 
     async def set(self, key: str, value: Any) -> None:
-        """Store ``value`` under ``key``; failures are swallowed."""
+        """Store ``value`` under ``key``; never raises."""
 
     async def close(self) -> None:
         """Release connections or memory."""
 
 
 class MemoryCache:
-    """In-process LRU cache with a per-entry TTL. Per pod, not shared."""
+    """In-process LRU cache with TTL."""
 
     backend = "memory"
 
     def __init__(self, ttl_s: int = 300, max_entries: int = 10_000) -> None:
-        """Entries live ``ttl_s`` seconds; past ``max_entries`` the least recently used go first."""
+        """TTL ``ttl_s`` seconds, at most ``max_entries`` entries."""
         self._ttl = ttl_s
         self._max = max_entries
         self._data: OrderedDict[str, tuple[float, Any]] = OrderedDict()
 
     async def get(self, key: str) -> Any | None:
-        """Return a live entry and mark it recently used; expired entries are dropped."""
+        """Return a live entry, or ``None``."""
         entry = self._data.get(key)
         if entry is None:
             return None
@@ -92,7 +80,7 @@ _STATE_VALUE = {BreakerState.CLOSED: 0, BreakerState.HALF_OPEN: 1, BreakerState.
 
 
 class CircuitBreaker:
-    """Consecutive-failure breaker. Single event loop, so no locking needed."""
+    """Consecutive-failure circuit breaker."""
 
     def __init__(
         self,
@@ -101,10 +89,7 @@ class CircuitBreaker:
         clock: Callable[[], float] = time.monotonic,
         name: str = "redis",
     ) -> None:
-        """Open after ``failure_threshold`` consecutive failures; probe after ``reset_after_s``.
-
-        ``clock`` is injectable so tests can move time without sleeping.
-        """
+        """Open after ``failure_threshold`` consecutive failures; probe after ``reset_after_s``."""
         self._threshold = failure_threshold
         self._reset_after = reset_after_s
         self._clock = clock
@@ -123,7 +108,6 @@ class CircuitBreaker:
             if self._clock() - self._opened_at < self._reset_after:
                 return False
             self._transition(BreakerState.HALF_OPEN)
-        # Half-open: exactly one probe at a time.
         if self._probe_in_flight:
             return False
         self._probe_in_flight = True
@@ -171,24 +155,20 @@ class RedisCache:
         timeout_s: float = 0.01,
         breaker: CircuitBreaker | None = None,
     ) -> None:
-        """Wrap an async Redis ``client``; each call is cut off after ``timeout_s``."""
+        """Wrap an async Redis ``client`` with a ``timeout_s`` per call."""
         self._client = client
         self._ttl = ttl_s
         self._timeout = timeout_s
         self.breaker = breaker or CircuitBreaker()
 
     async def _call(self, op: str, coro_factory: Callable[[], Any]) -> Any:
-        """Run one Redis operation through the breaker and the timeout.
-
-        Returns ``None`` when the breaker is open or the call fails; failures are
-        counted and logged, never raised.
-        """
+        """Run a Redis call through the breaker and timeout; ``None`` on failure."""
         if not self.breaker.allow():
             CACHE_ERRORS.labels(op, "breaker_open").inc()
             return None
         try:
             result = await asyncio.wait_for(coro_factory(), timeout=self._timeout)
-        except Exception as exc:  # fail open
+        except Exception as exc:
             self.breaker.record_failure()
             CACHE_ERRORS.labels(op, type(exc).__name__).inc()
             get_logger().warning(
@@ -200,7 +180,7 @@ class RedisCache:
         return result
 
     async def get(self, key: str) -> Any | None:
-        """Fetch and JSON-decode a value; ``None`` on a miss, failure or bad payload."""
+        """Fetch and decode a value; ``None`` on miss or failure."""
         raw = await self._call("get", lambda: self._client.get(key))
         if raw is None:
             return None
@@ -216,16 +196,12 @@ class RedisCache:
 
     async def close(self) -> None:
         """Close the Redis connection pool, ignoring errors."""
-        with contextlib.suppress(Exception):  # best effort on shutdown
+        with contextlib.suppress(Exception):
             await self._client.aclose()
 
 
 def build_cache(settings: Settings) -> ResultCache:
-    """Build the configured cache. Never blocks and never raises.
-
-    A Redis that is down at startup is not a reason to give up on Redis: the
-    breaker opens after a few failed requests and probes until it recovers.
-    """
+    """Redis cache if ``redis_url`` is set, otherwise in-memory."""
     if settings.redis_url:
         try:
             timeout_s = settings.redis_timeout_ms / 1000

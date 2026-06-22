@@ -21,7 +21,7 @@ class FakeClock:
 
 
 class FakeRedis:
-    """An in-memory async Redis stand-in that can be made down or slow."""
+    """In-memory async Redis that can be set down or slow."""
 
     def __init__(self) -> None:
         """Start empty, healthy, with no calls recorded."""
@@ -49,7 +49,7 @@ class FakeRedis:
         self.data[key] = value
 
     async def aclose(self) -> None:
-        """Async close; nothing to release."""
+        """No-op."""
         return None
 
 
@@ -64,9 +64,9 @@ def test_breaker_opens_after_threshold_and_recovers() -> None:
     assert not breaker.allow()
 
     clock.now = 10.5
-    assert breaker.allow()  # the half-open probe
+    assert breaker.allow()
     assert breaker.state is BreakerState.HALF_OPEN
-    assert not breaker.allow()  # only one probe at a time
+    assert not breaker.allow()
     breaker.record_success()
     assert breaker.state is BreakerState.CLOSED
 

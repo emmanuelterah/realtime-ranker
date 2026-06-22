@@ -1,10 +1,4 @@
-"""Event sources.
-
-A source yields batches of raw messages and is told, after the batch has been
-durably written, which messages to commit. Committing only after the write is
-what makes ingestion at-least-once: a crash between write and commit replays
-the batch, never loses it.
-"""
+"""Message sources: JSONL files and Kafka."""
 
 from __future__ import annotations
 
@@ -23,7 +17,7 @@ class Message:
     """One raw message and its position in the source."""
 
     value: bytes
-    source: str  # stable position id, also used for idempotent file names
+    source: str
     partition: int = 0
     offset: int = 0
 
@@ -56,7 +50,7 @@ class FileSource:
             self._line += 1
 
     def poll(self, max_messages: int, timeout_s: float = 0.0) -> list[Message]:
-        """Read up to ``max_messages`` non-blank lines; sets ``exhausted`` at end of file."""
+        """Read up to ``max_messages`` non-blank lines; set ``exhausted`` at EOF."""
         out: list[Message] = []
         while len(out) < max_messages:
             raw = self._fh.readline()
@@ -70,8 +64,8 @@ class FileSource:
         return out
 
     def commit(self, messages: list[Message]) -> None:
-        """No-op: a file is replayed from a line number rather than committed."""
-        return None  # files are replayed from a line number, not committed
+        """No-op."""
+        return None
 
     def close(self) -> None:
         """Close the file."""
@@ -79,13 +73,7 @@ class FileSource:
 
 
 class KafkaSource:
-    """Kafka/Redpanda consumer with manual, post-write commits.
-
-    ``consumer`` is a ``confluent_kafka.Consumer`` (or anything with the same
-    ``subscribe/consume/commit/close`` methods, which is how it is tested).
-    Replay: ``start="beginning"`` or an integer offset rewinds every assigned
-    partition; ``None`` resumes from the group's committed offsets.
-    """
+    """Kafka consumer with manual commits and optional rewind on assignment."""
 
     def __init__(
         self,
@@ -95,17 +83,13 @@ class KafkaSource:
         partition_factory: Callable[..., Any] = TopicPartition,
         offset_beginning: int = OFFSET_BEGINNING,
     ) -> None:
-        """Subscribe ``consumer`` to ``topic``.
-
-        ``partition_factory`` and ``offset_beginning`` default to confluent-kafka's
-        ``TopicPartition`` and ``OFFSET_BEGINNING``; tests substitute fakes.
-        """
+        """Subscribe to ``topic``; ``start`` is ``"beginning"``, an offset, or ``None``."""
         self._consumer = consumer
         self._topic = topic
         self._start = start
         self._tp = partition_factory
         self._offset_beginning = offset_beginning
-        self.exhausted = False  # a stream is never exhausted; the runner idles out
+        self.exhausted = False
         consumer.subscribe([topic], on_assign=self._on_assign)
 
     @classmethod
@@ -142,7 +126,7 @@ class KafkaSource:
         consumer.assign(partitions)
 
     def poll(self, max_messages: int, timeout_s: float) -> list[Message]:
-        """Fetch up to ``max_messages`` messages; broker-reported errors are logged and skipped."""
+        """Fetch up to ``max_messages`` messages, skipping errors."""
         out: list[Message] = []
         for msg in self._consumer.consume(num_messages=max_messages, timeout=timeout_s):
             if msg.error():
@@ -159,13 +143,12 @@ class KafkaSource:
         return out
 
     def commit(self, messages: list[Message]) -> None:
-        """Synchronously commit, per partition, the offset after the highest one in ``messages``."""
+        """Synchronously commit the next offset per partition."""
         if not messages:
             return
         highest: dict[int, int] = {}
         for m in messages:
             highest[m.partition] = max(highest.get(m.partition, -1), m.offset)
-        # Kafka commits the *next* offset to read.
         offsets = [self._tp(self._topic, p, o + 1) for p, o in sorted(highest.items())]
         self._consumer.commit(offsets=offsets, asynchronous=False)
 

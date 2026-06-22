@@ -2,13 +2,11 @@
 
 A production-shaped real-time ranking and personalization service.
 
-- **P0 (done):** popularity baseline, serving API, caching, metrics, load test.
-- **P1 (done):** ingestion + offline store + time-based evaluation.
-- **P2:** two-tower retrieval + ANN index.
-- **P3:** LightGBM ranker + calibration.
-- **P4:** online features + parity tests.
-- **P5:** drift monitoring, runbooks, alerts.
-- **P6:** shadow → canary → A/B.
+- Serving API: popularity ranking, fallback reporting, result cache with a
+  circuit breaker, Prometheus metrics, load test.
+- Ingestion from files or Kafka into a Parquet offline store, with
+  content-addressed snapshots and data contracts.
+- Time-based evaluation with reproducible baseline metrics.
 
 The full design, including the decisions this repo is built to satisfy, is in
 [`docs/DESIGN.md`](docs/DESIGN.md).
@@ -77,7 +75,7 @@ Degraded responses also carry `X-Fallback` and a `fallback_reason` in the body
 (`topped_up`, `surface_only`, `locale_only`, `global`, `short_list`, `empty`,
 `pipeline_error`), counted in `ranker_fallback_total{reason}`.
 
-## P0 results
+## Serving performance
 
 | Check | Result |
 |---|---|
@@ -85,10 +83,10 @@ Degraded responses also carry `X-Fallback` and a `fallback_reason` in the body
 | Redis down or slow | Breaker opens after 5 failures; requests skip Redis, probe every 10 s |
 | Pipeline exception | Served from global popularity, `fallback_reason=pipeline_error` |
 
-## P1: data pipeline and baselines
+## Data pipeline and baselines
 
 ```bash
-make p1    # data -> ingest -> snapshot -> contracts -> evaluate
+make pipeline    # data -> ingest -> snapshot -> contracts -> evaluate
 ```
 
 ```
@@ -116,21 +114,17 @@ make kafka-produce && make kafka-ingest   # replay the file through Redpanda
 make test-kafka                           # at-least-once + replay integration test
 ```
 
-Baseline on synthetic data ([full report](reports/p1_baseline.md), test split,
+Baseline on synthetic data ([full report](reports/baseline.md), test split,
 807 requests):
 
 | Model | NDCG@10 | Recall@10 | Recall@100 | Rerank NDCG@10 |
 |---|---:|---:|---:|---:|
 | random | 0.008 | 0.020 | 0.254 | 0.426 |
-| global popularity | 0.203 | 0.368 | 0.786 | 0.425 |
-| context popularity (the P0 service) | 0.204 | 0.374 | 0.758 | 0.443 |
+| global popularity | 0.202 | 0.368 | 0.796 | 0.426 |
+| context popularity (the serving model) | 0.203 | 0.376 | 0.765 | 0.440 |
 
-These are the numbers P2 (Recall@100) and P3 (NDCG@10) have to beat. They come
-from synthetic data, so they show that the harness works, not how well the
-models would do on real traffic. Run the same pipeline on RetailRocket for that.
-
-`context_popularity` is evaluated through the serving `RankingPipeline`, so the
-offline number describes the code that serves.
+Synthetic data; run the pipeline on RetailRocket for real-traffic numbers.
+`context_popularity` is evaluated through the serving `RankingPipeline`.
 
 ## Local stack
 
@@ -148,7 +142,7 @@ make deploy        # kubectl apply -k deploy/k8s
 ```
 
 Manifests assume an image at `ghcr.io/yourorg/realtime-ranker:0.1.0` and an
-artifact baked into the image (P0). Production should pull artifacts from object
+artifact baked into the image. Production should pull artifacts from object
 storage instead — noted in `deploy/k8s/README.md`.
 
 ## Layout

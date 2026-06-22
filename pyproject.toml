@@ -22,8 +22,7 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
 ]
-# Offline data stack (P1+): ingestion, Parquet store, evaluation. Not installed
-# in the serving image, which stays small.
+# Ingestion, offline store and evaluation. Not installed in the serving image.
 offline = [
     "pyarrow>=18.0",
     "duckdb>=1.1",

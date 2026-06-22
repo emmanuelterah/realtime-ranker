@@ -1,1 +1,1 @@
-"""Offline training and evaluation (P1+)."""
+"""Offline training and evaluation."""

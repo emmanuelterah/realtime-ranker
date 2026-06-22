@@ -1,11 +1,6 @@
 """Popularity artifact and lookup.
 
-P0 model: decayed, weighted interaction counts. It is deliberately boring — it
-is the baseline everything else must beat, and the always-on fallback when
-retrieval or ranking degrades.
-
-Lookup order (most specific first):
-    surface + locale  ->  surface  ->  locale  ->  global
+Lookup order: surface + locale -> surface -> locale -> global.
 """
 
 from __future__ import annotations
@@ -24,8 +19,7 @@ class ScoredItem:
 
     item_id: str
     score: float
-    # Position of the source bucket in the lookup order (0 = most specific).
-    # Scores are normalised per bucket, so they are only comparable within a tier.
+    # Bucket index in the lookup order; 0 is most specific.
     tier: int = 0
 
 
@@ -56,7 +50,7 @@ class PopularityStore:
         meta: dict[str, Any] | None = None,
         loaded: bool = True,
     ) -> None:
-        """Hold already-parsed tables. Use ``load`` to read an artifact file."""
+        """Hold parsed tables; use ``load`` for an artifact file."""
         self._global = global_table or []
         self._by_surface = by_surface or {}
         self._by_locale = by_locale or {}
@@ -72,11 +66,7 @@ class PopularityStore:
 
     @classmethod
     def load(cls, path: Path, *, allow_missing: bool = True) -> PopularityStore:
-        """Load an artifact written by ``build_popularity``.
-
-        A missing file yields an unloaded store if ``allow_missing``, otherwise
-        ``FileNotFoundError``.
-        """
+        """Load an artifact. A missing file gives an unloaded store if ``allow_missing``."""
         if not path.exists():
             if not allow_missing:
                 raise FileNotFoundError(
@@ -97,7 +87,7 @@ class PopularityStore:
         )
 
     def _bucket_order(self, surface: str, locale: str) -> list[tuple[str, Table]]:
-        """The fallback ladder for a context: surface+locale, surface, locale, global."""
+        """Buckets for a context, most specific first."""
         combined = f"{surface}|{locale}"
         return [
             (f"surface_locale:{combined}", self._by_surface_locale.get(combined, [])),
@@ -131,10 +121,7 @@ class PopularityStore:
         k: int,
         exclude: list[str] | None = None,
     ) -> tuple[list[ScoredItem], str]:
-        """Fill up to ``k`` items, walking the ladder from most to least specific.
-
-        Returns the items and the bucket the first item came from (``empty`` if none).
-        """
+        """Up to ``k`` items, most specific bucket first, and the bucket of the first item."""
         excluded = set(exclude or ())
         seen: set[str] = set()
         out: list[ScoredItem] = []

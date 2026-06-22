@@ -1,12 +1,6 @@
-"""Async load generator (no external tooling required).
+"""Open-loop load test. Latency is measured from each request's scheduled time.
 
-Open-loop arrival: requests are scheduled at a fixed rate, and latency is
-measured from each request's *scheduled* send time. Time spent queued behind
-the client's concurrency limit therefore counts, which avoids coordinated
-omission: a stalled server shows up as latency, not as a quietly lower rate.
-Pure server time is reported separately as ``service``.
-
-    uv run python scripts/loadtest.py --rps 200 --duration 15
+python scripts/loadtest.py --rps 200 --duration 15
 """
 
 from __future__ import annotations
@@ -49,7 +43,7 @@ async def run(args: argparse.Namespace) -> int:
     sem = asyncio.Semaphore(args.concurrency)
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(args.timeout), limits=limits) as client:
-        # Warm up connections and JIT paths; not counted in the results.
+        # Warm-up, not measured.
         for _ in range(min(50, total)):
             await client.post(
                 args.url,
@@ -121,7 +115,7 @@ async def run(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
-    """CLI entry point: parse arguments and exit with the load test's verdict."""
+    """CLI: run the load test and exit with its verdict."""
     parser = argparse.ArgumentParser(description="Load test the ranking API")
     parser.add_argument("--url", default="http://localhost:8000/v1/recommend")
     parser.add_argument("--rps", type=float, default=200)

@@ -1,4 +1,4 @@
-"""Evaluation config. Its content hash goes into every report."""
+"""Evaluation config."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import yaml
 
 @dataclass(frozen=True)
 class LabelConfig:
-    """How outcomes become labels: attribution window and grades."""
+    """Attribution window and grades."""
 
     window_hours: float = 24.0
     grades: dict[str, int] = field(
@@ -28,7 +28,7 @@ class SplitConfig:
     val_fraction: float = 0.15
     test_fraction: float = 0.15
     cold_user_fraction: float = 0.05
-    cold_user_salt: str = "p1-cold-users"
+    cold_user_salt: str = "cold-users"
 
 
 @dataclass(frozen=True)
@@ -51,7 +51,7 @@ class EvaluationConfig:
 
 @dataclass(frozen=True)
 class EvalConfig:
-    """The full evaluation config. Frozen; its hash identifies a run."""
+    """Evaluation config; ``hash`` identifies it."""
 
     labels: LabelConfig = field(default_factory=LabelConfig)
     splits: SplitConfig = field(default_factory=SplitConfig)

@@ -1,9 +1,4 @@
-"""Canonical event and API schemas.
-
-These are the contract between producers, the feature pipeline, and serving.
-Everything else in the system is allowed to change; these are not (without a
-schema version bump).
-"""
+"""Event and API schemas."""
 
 from __future__ import annotations
 
@@ -23,8 +18,6 @@ class EventType(StrEnum):
     TRANSACTION = "transaction"
 
 
-# Weights used when turning raw interactions into a popularity signal.
-# A transaction is worth more than a view; tune per product.
 POSITIVE_WEIGHTS: dict[EventType, float] = {
     EventType.VIEW: 1.0,
     EventType.ADD_TO_CART: 3.0,
@@ -33,11 +26,7 @@ POSITIVE_WEIGHTS: dict[EventType, float] = {
 
 
 class Event(BaseModel):
-    """A single immutable fact.
-
-    Impressions additionally require ``request_id`` and ``position``: without
-    them we cannot join predictions to outcomes or correct for position bias.
-    """
+    """A single immutable event. Impressions also require ``request_id`` and ``position``."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -57,14 +46,14 @@ class Event(BaseModel):
     @field_validator("ts")
     @classmethod
     def _ensure_utc(cls, value: datetime) -> datetime:
-        """Normalise ``ts`` to UTC; naive timestamps are taken to be UTC already."""
+        """Normalise ``ts`` to UTC; naive timestamps are treated as UTC."""
         if value.tzinfo is None:
             return value.replace(tzinfo=UTC)
         return value.astimezone(UTC)
 
     @model_validator(mode="after")
     def _impression_contract(self) -> Event:
-        """Reject impressions without ``request_id`` and ``position`` (DESIGN.md §5.1)."""
+        """Require ``request_id`` and ``position`` on impressions."""
         if self.event_type is EventType.IMPRESSION:
             if not self.request_id:
                 raise ValueError("impression events require request_id")
@@ -74,7 +63,7 @@ class Event(BaseModel):
 
 
 class RequestContext(BaseModel):
-    """Where and how a recommendation is requested: surface, device and locale."""
+    """Request context: surface, device and locale."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -104,13 +93,11 @@ class RankedItem(BaseModel):
 
 
 class RecommendResponse(BaseModel):
-    """Body returned by ``POST /v1/recommend`` (DESIGN.md §8.1)."""
+    """Body returned by ``POST /v1/recommend``."""
 
     request_id: str
     model_version: str
     items: list[RankedItem]
     fallback_used: bool
-    # Why the response was degraded, when it was. Added in 0.2; optional, so
-    # older clients are unaffected.
     fallback_reason: str | None = None
     latency_ms: float = Field(ge=0.0)

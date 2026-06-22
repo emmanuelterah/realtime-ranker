@@ -1,15 +1,4 @@
-"""HTTP API.
-
-Endpoints:
-    GET  /healthz      liveness
-    GET  /readyz       readiness (503 until an artifact is loaded)
-    GET  /metrics      Prometheus
-    GET  /v1/model     model + artifact metadata
-    POST /v1/recommend ranking
-
-Every response carries ``X-Request-ID`` and ``X-Latency-Ms``; recommendations
-also carry ``X-Cache``, ``X-Bucket`` and, when degraded, ``X-Fallback``.
-"""
+"""HTTP API."""
 
 from __future__ import annotations
 
@@ -39,8 +28,6 @@ from ranker.serving.cache import ResultCache, build_cache
 from ranker.serving.pipeline import RankingPipeline, RecommendResult
 from ranker.serving.popularity import PopularityStore
 
-# Client-supplied request ids are echoed into responses and logs, so only a
-# conservative shape is trusted; anything else is replaced.
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
@@ -52,18 +39,14 @@ def _request_id(header: str | None) -> str:
 
 
 def _route_label(request: Request) -> str:
-    """The matched route template (e.g. ``/v1/recommend``), for low-cardinality metric labels."""
+    """Matched route template, for metric labels."""
     route = request.scope.get("route")
     path = getattr(route, "path", None)
     return str(path) if path else "unmatched"
 
 
 def _cache_key(req: RecommendRequest, model_version: str) -> str:
-    """Result-cache key for a request under a given model version.
-
-    Includes everything that changes the response, so a model promotion (new
-    ``model_version``) invalidates old entries naturally.
-    """
+    """Result-cache key for a request and model version."""
     excluded = ",".join(sorted(req.exclude_items))
     payload = (
         f"{req.user_id}|{req.context.surface}|{req.context.locale}|"
@@ -73,18 +56,14 @@ def _cache_key(req: RecommendRequest, model_version: str) -> str:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    """Build the FastAPI application.
-
-    ``settings`` defaults to environment configuration; tests pass their own.
-    The artifact and cache are created in the lifespan handler, not at import.
-    """
+    """Build the FastAPI application."""
     cfg = settings or Settings()
     configure_logging(cfg.log_level)
     log = get_logger()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        """Load the popularity artifact and cache on startup; close the cache on shutdown."""
+        """Load the artifact and cache; close the cache on shutdown."""
         store = PopularityStore.load(cfg.popularity_path, allow_missing=cfg.allow_missing_artifact)
         cache = build_cache(cfg)
 
@@ -118,7 +97,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def observe(request: Request, call_next):
-        """Middleware: assign a request id, time the request, and record HTTP metrics."""
+        """Set the request id, time the request, record metrics."""
         request_id = _request_id(request.headers.get("X-Request-ID"))
         request.state.request_id = request_id
         started = time.perf_counter()
@@ -146,12 +125,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
-        """Liveness: 200 whenever the process can serve HTTP."""
+        """Liveness."""
         return {"status": "ok"}
 
     @app.get("/readyz")
     async def readyz(request: Request, response: Response) -> dict[str, Any]:
-        """Readiness: 200 once an artifact is loaded, 503 with a reason before that."""
+        """Readiness: 503 until an artifact is loaded."""
         pipeline: RankingPipeline = request.app.state.pipeline
         if not pipeline.ready:
             response.status_code = 503
@@ -183,12 +162,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def recommend(
         req: RecommendRequest, request: Request, response: Response
     ) -> RecommendResponse:
-        """Return ranked recommendations for a user in a context.
-
-        Order of operations: cache lookup, then the ranking pipeline, then the global
-        popularity rung if the pipeline raises. Every response is logged for the
-        feedback loop, and degraded ones carry ``fallback_reason``.
-        """
+        """Return ranked items: cache, then pipeline, then global popularity on error."""
         pipeline: RankingPipeline = request.app.state.pipeline
         cache: ResultCache = request.app.state.cache
 
@@ -214,7 +188,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 result = pipeline.recommend(req.context, req.k, req.exclude_items)
             except Exception:
-                # Bottom rung of the ladder: never fail a request we can answer.
                 log.exception(
                     "pipeline failed; serving global popularity",
                     extra={"fields": {"request_id": request.state.request_id}},
@@ -240,8 +213,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers["X-Cache"] = cache_state
         response.headers["X-Bucket"] = result.bucket
 
-        # The feedback log (DESIGN.md F7): every response, joinable to
-        # impressions by request_id.
         log.info(
             "recommend",
             extra={

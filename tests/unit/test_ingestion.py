@@ -99,7 +99,7 @@ def test_replay_is_idempotent(mixed: Path, tmp_path: Path) -> None:
     files_before = sorted((root / "events").rglob("*.parquet"))
     _, first = create_snapshot(root)
 
-    _ingest(mixed, root)  # e.g. a crash before commit, then a full replay
+    _ingest(mixed, root)
     assert sorted((root / "events").rglob("*.parquet")) == files_before
     _, second = create_snapshot(root)
     assert second.sha256 == first.sha256
@@ -110,7 +110,7 @@ def test_snapshot_dedupes_overlapping_batches(mixed: Path, tmp_path: Path) -> No
     """Different batch boundaries create duplicates that the snapshot removes."""
     root = tmp_path / "store"
     _ingest(mixed, root, batch_size=4)
-    _ingest(mixed, root, batch_size=5)  # different batch boundaries -> different files
+    _ingest(mixed, root, batch_size=5)
     _, manifest = create_snapshot(root)
     assert manifest.rows == 10
     assert manifest.duplicates_dropped == 10
@@ -173,6 +173,4 @@ def test_commit_happens_after_durable_write(tmp_path: Path) -> None:
     )
     with pytest.raises(RuntimeError, match="before commit"):
         runner.run()
-    # Data is already durable; the uncommitted offsets will be redelivered and
-    # the replay lands on the same file name.
     assert len(list((root / "events").rglob("*.parquet"))) == 1

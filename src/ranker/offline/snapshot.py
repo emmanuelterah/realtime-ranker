@@ -1,15 +1,6 @@
-"""Immutable, content-addressed snapshots of the offline store.
+"""Content-addressed snapshots of the offline store.
 
-Training never reads "the latest data". It reads a snapshot, identified by the
-SHA-256 of its contents (DESIGN.md §9.2). A snapshot is:
-
-    <root>/snapshots/<hash16>/events.parquet   deduplicated, sorted by (ts, event_id)
-    <root>/snapshots/<hash16>/manifest.json    hash, row counts, time range, versions
-
-The bytes are deterministic for a given input and library versions (both are
-recorded in the manifest), so the same store produces the same hash.
-
-    python -m ranker.offline.snapshot --root data/offline
+python -m ranker.offline.snapshot --root data/offline
 """
 
 from __future__ import annotations
@@ -35,7 +26,7 @@ SNAPSHOT_ROW_GROUP = 1_000_000
 
 @dataclass(frozen=True)
 class Manifest:
-    """Everything recorded about a snapshot; serialised as ``manifest.json``."""
+    """Snapshot metadata, stored as ``manifest.json``."""
 
     snapshot_id: str
     sha256: str
@@ -64,12 +55,7 @@ def _sha256(path: Path) -> str:
 
 
 def create_snapshot(root: Path) -> tuple[Path, Manifest]:
-    """Deduplicate, sort and freeze the store into a content-addressed snapshot.
-
-    Writes ``snapshots/<id>/events.parquet`` and ``manifest.json``, points
-    ``LATEST`` at it, and returns the directory and manifest. Raises
-    ``SystemExit`` if the store is empty.
-    """
+    """Write a deduplicated, sorted snapshot and point ``LATEST`` at it."""
     store = OfflineStore(root)
     if not store.has_data():
         raise SystemExit(f"no events under {store.events_dir}. Run ingestion first.")
@@ -79,7 +65,6 @@ def create_snapshot(root: Path) -> tuple[Path, Manifest]:
     con.execute("SET TimeZone = 'UTC'")
     src = f"read_parquet('{store.glob}', hive_partitioning = false, union_by_name = true)"
     total = con.sql(f"SELECT count(*) FROM {src}").fetchall()[0][0]
-    # Duplicates are the same event delivered twice; keep one deterministically.
     table = con.sql(
         f"""
         SELECT {columns} FROM {src}
@@ -87,8 +72,7 @@ def create_snapshot(root: Path) -> tuple[Path, Manifest]:
         ORDER BY ts, event_id
         """
     ).to_arrow_table()
-    # Normalise chunking so the bytes depend on content alone, not on how the
-    # query engine happened to batch its output.
+    # Fixed chunking keeps the bytes, and so the hash, stable.
     table = table.cast(EVENT_SCHEMA).combine_chunks()
 
     snapshots = root / "snapshots"
@@ -119,7 +103,7 @@ def create_snapshot(root: Path) -> tuple[Path, Manifest]:
 
     directory = snapshots / snapshot_id
     if directory.exists():
-        shutil.rmtree(directory)  # identical content by construction
+        shutil.rmtree(directory)
     directory.mkdir()
     os.replace(tmp, directory / "events.parquet")
     (directory / "manifest.json").write_text(manifest.to_json() + "\n", encoding="utf-8")
@@ -158,7 +142,7 @@ def verify_snapshot(directory: Path) -> Manifest:
 
 
 def main() -> None:
-    """CLI entry point: snapshot the offline store and print a summary."""
+    """CLI: snapshot the offline store."""
     parser = argparse.ArgumentParser(description="Snapshot the offline store")
     parser.add_argument("--root", type=Path, default=Path("data/offline"))
     args = parser.parse_args()

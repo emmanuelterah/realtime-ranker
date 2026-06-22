@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from p1_helpers import impression, outcome, snapshot_from_events
+from helpers import impression, outcome, snapshot_from_events
 from ranker.training.config import EvalConfig, LabelConfig, SplitConfig
 from ranker.training.dataset import build_dataset, is_cold_user
 
@@ -21,7 +21,7 @@ def test_outcome_credited_to_most_recent_prior_impression(tmp_path: Path) -> Non
         impression("imp2", "u1", "a", "2026-05-01T11:00:00Z", "r2"),
         outcome("v1", "view", "u1", "a", "2026-05-01T11:00:05Z"),
         outcome("t1", "transaction", "u1", "a", "2026-05-01T11:30:00Z"),
-        outcome("late", "view", "u9", "zz", "2026-05-05T00:00:00Z"),  # pushes max_ts out
+        outcome("late", "view", "u9", "zz", "2026-05-05T00:00:00Z"),
     ]
     ds = build_dataset(snapshot_from_events(tmp_path, events), NO_COLD)
     assert _labels(ds.con) == {"imp1": 0, "imp2": 3}

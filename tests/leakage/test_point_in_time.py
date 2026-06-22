@@ -1,10 +1,4 @@
-"""Leakage tests (DESIGN.md §6.3, §15). Future data must not enter a fit or a label.
-
-These are the tests most projects skip. Each one would fail on a specific,
-realistic bug: fitting on all events, using "now" as the decay reference,
-labeling with outcomes that precede the impression, or letting held-out users
-leak into training.
-"""
+"""Point-in-time tests: no future data in fits or labels."""
 
 from __future__ import annotations
 
@@ -13,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from p1_helpers import impression, outcome, snapshot_from_events
+from helpers import impression, outcome, snapshot_from_events
 from ranker.data.build_popularity import LeakageError, build_from_events
 from ranker.data.synthetic import generate
 from ranker.training.baselines import PopularityModel
@@ -53,7 +47,6 @@ def test_future_events_do_not_change_a_fit(tmp_path: Path) -> None:
         outcome(f"v{i}", "view", f"u{i % 4}", f"i{i % 3}", f"2026-05-0{1 + i % 5}T00:00:00Z")
         for i in range(30)
     ] + [impression("imp", "u0", "i0", "2026-05-01T00:00:00Z", "r0")]
-    # A blockbuster that only exists after the cutoff.
     future = [
         outcome(f"f{i}", "transaction", f"u{i}", "blockbuster", "2026-05-09T00:00:00Z")
         for i in range(50)
@@ -74,7 +67,7 @@ def test_future_events_do_not_change_a_fit(tmp_path: Path) -> None:
 
 
 def test_shifting_the_cutoff_back_changes_the_fit(synthetic_snapshot: Path) -> None:
-    """The DESIGN.md leakage check: move prediction time back, features must move."""
+    """An earlier cutoff gives a different fit."""
     ds = build_dataset(synthetic_snapshot, CFG)
     t = ds.boundaries.test_start
     now, earlier = PopularityModel(CFG, use_context=False), PopularityModel(CFG, use_context=False)
@@ -84,7 +77,7 @@ def test_shifting_the_cutoff_back_changes_the_fit(synthetic_snapshot: Path) -> N
 
 
 def test_decay_reference_is_the_cutoff_not_the_wall_clock() -> None:
-    """Decay is measured from as_of, so a fit is stable over time."""
+    """Decay is measured from ``as_of``."""
     as_of = datetime(2026, 5, 10, tzinfo=UTC)
     events = [
         {"event_id": "a", "event_type": "view", "item_id": "new", "ts": as_of - timedelta(days=1)},

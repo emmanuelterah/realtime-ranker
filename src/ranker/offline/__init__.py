@@ -1,1 +1,1 @@
-"""Offline store: date-partitioned Parquet, the source of truth for training."""
+"""Offline event store and snapshots."""

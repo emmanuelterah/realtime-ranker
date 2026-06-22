@@ -1,8 +1,4 @@
-"""Replay a JSONL event file into Kafka/Redpanda.
-
-Keyed by ``user_id`` so one user's events stay in order on one partition.
-``--rate`` throttles to a target events/second to simulate live traffic.
-"""
+"""Replay a JSONL file into Kafka."""
 
 from __future__ import annotations
 
@@ -23,12 +19,7 @@ def replay(
     rate: float | None = None,
     limit: int | None = None,
 ) -> int:
-    """Produce every line of a JSONL file to ``topic`` and return the count sent.
-
-    Messages are keyed by ``user_id`` (empty for unparseable lines, which are still
-    sent so the consumer dead-letters them). ``rate`` throttles to events per
-    second; ``limit`` stops early. Raises if anything is undelivered after flush.
-    """
+    """Produce each line to ``topic`` keyed by ``user_id``; return the number sent."""
     sent = 0
     started = time.monotonic()
     with path.open("rb") as fh:
@@ -39,13 +30,13 @@ def replay(
             try:
                 key = str(json.loads(raw).get("user_id", "")).encode()
             except (json.JSONDecodeError, AttributeError):
-                key = b""  # still sent: the consumer will dead-letter it
+                key = b""
             while True:
                 try:
                     producer.produce(topic, key=key, value=raw)
                     break
                 except BufferError:
-                    producer.poll(0.1)  # local queue full: let it drain
+                    producer.poll(0.1)
             producer.poll(0)
             sent += 1
             if rate:

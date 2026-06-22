@@ -1,4 +1,4 @@
-"""Ranking metrics (DESIGN.md Appendix A). Pure functions, no dependencies."""
+"""Ranking metrics."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 
 
 def dcg(gains: Sequence[float]) -> float:
-    """Discounted cumulative gain with exponential gains: sum of (2^g - 1) / log2(i + 2)."""
+    """Discounted cumulative gain: sum of (2^g - 1) / log2(i + 2)."""
     return sum((2.0**g - 1.0) / math.log2(i + 2) for i, g in enumerate(gains))
 
 
@@ -43,7 +43,7 @@ def mrr(ranked: Sequence[str], gains: Mapping[str, int]) -> float:
 
 
 def category_entropy(items: Iterable[str], category: Mapping[str, str]) -> float:
-    """Shannon entropy (bits) of the category mix in ``items``; higher is more diverse."""
+    """Shannon entropy, in bits, of the categories of ``items``."""
     counts = Counter(category[i] for i in items if i in category)
     total = sum(counts.values())
     if total == 0:
