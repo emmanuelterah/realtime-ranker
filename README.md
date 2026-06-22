@@ -73,15 +73,26 @@ block around every view. That is a documented assumption — see
 Every response carries `X-Request-ID`, `X-Latency-Ms`, `X-Cache`, and `X-Bucket`.
 Degraded responses also carry `X-Fallback` and a `fallback_reason` in the body
 (`topped_up`, `surface_only`, `locale_only`, `global`, `short_list`, `empty`,
-`pipeline_error`), counted in `ranker_fallback_total{reason}`.
+`pipeline_error`, `deadline_exceeded`), counted in `ranker_fallback_total{reason}`.
 
 ## Serving performance
 
+Single uvicorn worker pinned to one core, load generator on another, 200 RPS
+open-loop for 20 s, request logging on:
+
 | Check | Result |
 |---|---|
-| p99 latency, 200 RPS open-loop, in-memory cache | 10.3 ms (target < 20 ms) |
-| Redis down or slow | Breaker opens after 5 failures; requests skip Redis, probe every 10 s |
-| Pipeline exception | Served from global popularity, `fallback_reason=pipeline_error` |
+| p99 latency (3 runs) | 8.1, 10.6, 9.0 ms (target < 20 ms) |
+| Redis unreachable | Breaker opens after 5 failures; 0 errors, p99 8 ms |
+| Pipeline exception | Global popularity, `fallback_reason=pipeline_error` |
+| Request budget (`RANKER_REQUEST_TIMEOUT_MS`, 50) spent | Global popularity, `fallback_reason=deadline_exceeded`, not cached |
+| More than `RANKER_MAX_INFLIGHT` (256) concurrent | `429` with `Retry-After: 1`, counted in `ranker_shed_total` |
+
+One worker saturates at about 330 RPS; scale with workers or replicas.
+
+Request logs are written by a background thread. Each line has a salted
+`user_hash` (never the raw id), scored items, `candidate_count`, `cache_ms`
+and `rank_ms`.
 
 ## Data pipeline and baselines
 

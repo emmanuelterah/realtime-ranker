@@ -32,7 +32,12 @@ class Settings(BaseSettings):
     breaker_failure_threshold: int = 5
     breaker_reset_s: float = 10.0
 
+    # Per-request budget; past it, ranking is skipped for global popularity.
     request_timeout_ms: int = 50
+    # Concurrent /v1/recommend requests before new ones get a 429.
+    max_inflight: int = 256
+    # Salt for hashing user ids in request logs.
+    log_user_salt: str = "ranker"
 
     kafka_bootstrap: str = "localhost:19092"
     kafka_topic: str = "ranker.events.v2"

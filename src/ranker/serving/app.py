@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-import re
 import time
-import uuid
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -20,29 +18,21 @@ from ranker.common.metrics import (
     FALLBACK_COUNT,
     ITEMS_RETURNED,
     RECOMMEND_LATENCY,
-    REQUEST_COUNT,
-    REQUEST_LATENCY,
 )
 from ranker.common.schemas import RankedItem, RecommendRequest, RecommendResponse
 from ranker.serving.cache import ResultCache, build_cache
-from ranker.serving.pipeline import RankingPipeline, RecommendResult
+from ranker.serving.middleware import ObserveMiddleware
+from ranker.serving.pipeline import (
+    REASON_DEADLINE,
+    REASON_PIPELINE_ERROR,
+    RankingPipeline,
+    RecommendResult,
+)
 from ranker.serving.popularity import PopularityStore
 
-_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
-
-
-def _request_id(header: str | None) -> str:
-    """Return the client's ``X-Request-ID`` if it has a safe shape, else a fresh id."""
-    if header and _REQUEST_ID_RE.fullmatch(header):
-        return header
-    return f"req_{uuid.uuid4().hex}"
-
-
-def _route_label(request: Request) -> str:
-    """Matched route template, for metric labels."""
-    route = request.scope.get("route")
-    path = getattr(route, "path", None)
-    return str(path) if path else "unmatched"
+RECOMMEND_PATH = "/v1/recommend"
+# Degraded results that must not be cached, so the next request retries ranking.
+FALLBACK_NOT_CACHED = frozenset({REASON_DEADLINE, REASON_PIPELINE_ERROR})
 
 
 def _cache_key(req: RecommendRequest, model_version: str) -> str:
@@ -53,6 +43,11 @@ def _cache_key(req: RecommendRequest, model_version: str) -> str:
         f"{req.k}|{excluded}|{model_version}"
     )
     return "ranker:rec:" + hashlib.sha1(payload.encode("utf-8")).hexdigest()
+
+
+def hash_user(user_id: str, salt: str) -> str:
+    """Salted, truncated SHA-256 of ``user_id`` for logs."""
+    return hashlib.sha256(f"{salt}:{user_id}".encode()).hexdigest()[:16]
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -95,33 +90,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="realtime-ranker", version=__version__, lifespan=lifespan)
 
-    @app.middleware("http")
-    async def observe(request: Request, call_next):
-        """Set the request id, time the request, record metrics."""
-        request_id = _request_id(request.headers.get("X-Request-ID"))
-        request.state.request_id = request_id
-        started = time.perf_counter()
-        try:
-            response = await call_next(request)
-        except Exception:
-            elapsed = time.perf_counter() - started
-            REQUEST_COUNT.labels(endpoint=_route_label(request), status="500").inc()
-            REQUEST_LATENCY.labels(endpoint=_route_label(request)).observe(elapsed)
-            log.exception(
-                "unhandled error",
-                extra={"fields": {"request_id": request_id, "path": request.url.path}},
-            )
-            raise
-
-        elapsed = time.perf_counter() - started
-        response.headers["X-Request-ID"] = request_id
-        response.headers["X-Latency-Ms"] = f"{elapsed * 1000:.2f}"
-        if request.url.path != "/metrics":
-            REQUEST_COUNT.labels(
-                endpoint=_route_label(request), status=str(response.status_code)
-            ).inc()
-            REQUEST_LATENCY.labels(endpoint=_route_label(request)).observe(elapsed)
-        return response
+    app.add_middleware(
+        ObserveMiddleware, max_inflight=cfg.max_inflight, shed_paths=(RECOMMEND_PATH,)
+    )
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -158,11 +129,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "cache_backend": request.app.state.cache.backend,
         }
 
-    @app.post("/v1/recommend", response_model=RecommendResponse)
+    @app.post(RECOMMEND_PATH, response_model=RecommendResponse)
     async def recommend(
         req: RecommendRequest, request: Request, response: Response
     ) -> RecommendResponse:
-        """Return ranked items: cache, then pipeline, then global popularity on error."""
+        """Ranked items from cache, else the pipeline; global popularity on error or deadline."""
         pipeline: RankingPipeline = request.app.state.pipeline
         cache: ResultCache = request.app.state.cache
 
@@ -170,8 +141,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=503, detail="no model artifact loaded")
 
         started = time.perf_counter()
+        deadline = request.state.started + cfg.request_timeout_ms / 1000
         key = _cache_key(req, pipeline.model_version)
         cached = await cache.get(key)
+        cache_ms = (time.perf_counter() - started) * 1000
 
         result: RecommendResult
         if cached is not None:
@@ -180,30 +153,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 items=[RankedItem(**row) for row in cached["items"]],
                 bucket=cached["bucket"],
                 fallback_reason=cached.get("fallback_reason"),
+                candidate_count=cached.get("candidate_count", 0),
             )
             cache_state = "hit"
         else:
             CACHE_EVENTS.labels("miss").inc()
             cache_state = "miss"
-            try:
-                result = pipeline.recommend(req.context, req.k, req.exclude_items)
-            except Exception:
-                log.exception(
-                    "pipeline failed; serving global popularity",
-                    extra={"fields": {"request_id": request.state.request_id}},
-                )
-                result = pipeline.global_fallback(req.k, req.exclude_items)
+            if time.perf_counter() >= deadline:
+                result = pipeline.global_fallback(req.k, req.exclude_items, REASON_DEADLINE)
             else:
+                try:
+                    result = pipeline.recommend(req.context, req.k, req.exclude_items)
+                except Exception:
+                    log.exception(
+                        "pipeline failed; serving global popularity",
+                        extra={"fields": {"request_id": request.state.request_id}},
+                    )
+                    result = pipeline.global_fallback(req.k, req.exclude_items)
+            if result.fallback_reason not in FALLBACK_NOT_CACHED and time.perf_counter() < deadline:
                 await cache.set(
                     key,
                     {
                         "items": [i.model_dump() for i in result.items],
                         "bucket": result.bucket,
                         "fallback_reason": result.fallback_reason,
+                        "candidate_count": result.candidate_count,
                     },
                 )
 
         elapsed_ms = (time.perf_counter() - started) * 1000
+        rank_ms = elapsed_ms - cache_ms
         RECOMMEND_LATENCY.observe(elapsed_ms / 1000)
         ITEMS_RETURNED.observe(len(result.items))
         if result.fallback_reason:
@@ -218,14 +197,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             extra={
                 "fields": {
                     "request_id": request.state.request_id,
-                    "user_id": req.user_id,
+                    "user_hash": hash_user(req.user_id, cfg.log_user_salt),
                     "surface": req.context.surface,
+                    "device": req.context.device,
                     "locale": req.context.locale,
                     "model_version": pipeline.model_version,
                     "bucket": result.bucket,
+                    "candidate_count": result.candidate_count,
+                    "fallback_used": result.fallback_used,
                     "fallback_reason": result.fallback_reason,
                     "cache": cache_state,
-                    "items": [i.item_id for i in result.items],
+                    "items": [[i.item_id, i.score] for i in result.items],
+                    "cache_ms": round(cache_ms, 3),
+                    "rank_ms": round(rank_ms, 3),
                     "latency_ms": round(elapsed_ms, 3),
                 }
             },

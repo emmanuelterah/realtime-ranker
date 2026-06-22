@@ -15,6 +15,7 @@ REASON_GLOBAL = "global"
 REASON_SHORT_LIST = "short_list"
 REASON_EMPTY = "empty"
 REASON_PIPELINE_ERROR = "pipeline_error"
+REASON_DEADLINE = "deadline_exceeded"
 
 _TIER_REASON = {1: REASON_SURFACE_ONLY, 2: REASON_LOCALE_ONLY, 3: REASON_GLOBAL}
 
@@ -36,6 +37,7 @@ class RecommendResult:
     items: list[RankedItem]
     bucket: str
     fallback_reason: str | None
+    candidate_count: int = 0
 
     @property
     def fallback_used(self) -> bool:
@@ -89,14 +91,20 @@ class RankingPipeline:
         """Rank up to ``k`` items for ``context``, skipping ``exclude``."""
         candidates, bucket = self._retrieve(context, k, exclude or [])
         ranked = self._rank(candidates, k)
-        return RecommendResult(ranked, bucket, fallback_reason(candidates, k))
+        return RecommendResult(ranked, bucket, fallback_reason(candidates, k), len(candidates))
 
-    def global_fallback(self, k: int, exclude: list[str] | None = None) -> RecommendResult:
+    def global_fallback(
+        self, k: int, exclude: list[str] | None = None, reason: str = REASON_PIPELINE_ERROR
+    ) -> RecommendResult:
         """Global popularity without context."""
         items, bucket = self._store.global_only(k, exclude or [])
         candidates = [Candidate(i.item_id, i.score, "popularity", 3) for i in items]
-        reason = REASON_PIPELINE_ERROR if candidates else REASON_EMPTY
-        return RecommendResult(self._rank(candidates, k), bucket, reason)
+        return RecommendResult(
+            self._rank(candidates, k),
+            bucket,
+            reason if candidates else REASON_EMPTY,
+            len(candidates),
+        )
 
     def _retrieve(
         self, context: RequestContext, k: int, exclude: list[str]

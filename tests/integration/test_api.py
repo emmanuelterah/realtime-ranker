@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from ranker.common.config import Settings
-from ranker.serving.app import create_app
+from ranker.serving.app import create_app, hash_user
 
 
 @pytest.fixture
@@ -184,3 +185,46 @@ def test_unready_without_artifact(tmp_path: Path) -> None:
     with TestClient(create_app(settings)) as unready:
         assert unready.get("/readyz").status_code == 503
         assert unready.post("/v1/recommend", json={"user_id": "u"}).status_code == 503
+
+
+def _client(settings: Settings, **overrides: object) -> TestClient:
+    """TestClient for an app built with ``settings`` updated by ``overrides``."""
+    return TestClient(create_app(settings.model_copy(update=overrides)))
+
+
+def test_overload_is_shed_with_429(settings: Settings) -> None:
+    """Past ``max_inflight``, recommend returns 429 with Retry-After; other routes still work."""
+    with _client(settings, max_inflight=0) as shed:
+        response = shed.post("/v1/recommend", json={"user_id": "u"})
+        assert response.status_code == 429
+        assert response.headers["retry-after"] == "1"
+        assert response.headers["x-request-id"].startswith("req_")
+        assert shed.get("/healthz").status_code == 200
+        assert "ranker_shed_total" in shed.get("/metrics").text
+
+
+def test_deadline_skips_ranking_and_is_not_cached(settings: Settings) -> None:
+    """With the budget spent, global popularity is served and not cached."""
+    with _client(settings, request_timeout_ms=0) as late:
+        payload = {"user_id": "late", "k": 3, "context": {"surface": "home_feed"}}
+        first = late.post("/v1/recommend", json=payload)
+        second = late.post("/v1/recommend", json=payload)
+    assert first.status_code == 200
+    assert first.json()["fallback_reason"] == "deadline_exceeded"
+    assert len(first.json()["items"]) == 3
+    assert second.headers["x-cache"] == "miss"
+
+
+def test_request_log_hashes_user_and_includes_scores(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The per-request log has a user hash, scored items and stage timings, not the raw id."""
+    with caplog.at_level("INFO", logger="ranker"):
+        client.post("/v1/recommend", json={"user_id": "secret-user", "k": 2})
+    record = next(r for r in caplog.records if r.getMessage() == "recommend")
+    fields = record.fields  # type: ignore[attr-defined]
+    assert "user_id" not in fields
+    assert fields["user_hash"] == hash_user("secret-user", "ranker")
+    assert len(fields["items"]) == 2 and all(len(pair) == 2 for pair in fields["items"])
+    assert {"cache_ms", "rank_ms", "candidate_count", "fallback_used"} <= set(fields)
+    assert "secret-user" not in json.dumps(fields)
