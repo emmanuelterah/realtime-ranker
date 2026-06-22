@@ -29,6 +29,11 @@ FALLBACK_COUNT = Counter(
     ["reason"],
 )
 
+SHED_COUNT = Counter(
+    "ranker_shed_total",
+    "Requests rejected with 429 because too many were in flight",
+)
+
 CACHE_EVENTS = Counter(
     "ranker_cache_events_total",
     "Result cache lookups",
