@@ -49,10 +49,12 @@ class EvalRequest:
     user_id: str
     surface: str
     locale: str
+    device: str
     ts: datetime
     slate: list[str]
     labels: list[int]
     cold_user: bool
+    history: list[str] = field(default_factory=list)
 
     @property
     def gains(self) -> dict[str, int]:
@@ -74,45 +76,68 @@ class Dataset:
     cold_users: frozenset[str]
     stats: dict[str, Any] = field(default_factory=dict)
 
-    def fit_events(self, cutoff: datetime) -> list[dict[str, Any]]:
-        """Positive interactions before ``cutoff``, excluding cold-start users."""
+    def fit_events(self, cutoff: datetime, *, include_cold: bool = False) -> list[dict[str, Any]]:
+        """Positive interactions before ``cutoff``; cold-start users excluded unless asked."""
         rows = self.con.sql(
             f"""
-            SELECT event_id, event_type, item_id, ts, surface, locale
+            SELECT event_id, event_type, user_id, item_id, ts, surface, locale, device
             FROM ev
             WHERE event_type IN {OUTCOME_TYPES}
               AND ts < $cutoff
-              AND user_id NOT IN (SELECT user_id FROM cold_users)
+              AND ($include_cold OR user_id NOT IN (SELECT user_id FROM cold_users))
             ORDER BY ts, event_id
             """,
-            params={"cutoff": cutoff},
+            params={"cutoff": cutoff, "include_cold": include_cold},
         ).fetchall()
         return [
             {
                 "event_id": r[0],
                 "event_type": r[1],
-                "item_id": r[2],
-                "ts": r[3],
-                "surface": r[4],
-                "context": {"locale": r[5]} if r[5] else {},
+                "user_id": r[2],
+                "item_id": r[3],
+                "ts": r[4],
+                "surface": r[5],
+                "context": {k: v for k, v in (("locale", r[6]), ("device", r[7])) if v is not None},
             }
             for r in rows
         ]
 
-    def requests(self, split: str) -> list[EvalRequest]:
-        """All requests in ``split`` (``train``, ``val`` or ``test``), oldest first."""
+    def requests(self, split: str, history_len: int = 20) -> list[EvalRequest]:
+        """Requests in ``split``, oldest first, each with up to ``history_len`` prior items.
+
+        ``history`` holds the user's positive interactions strictly before the
+        request, most recent first.
+        """
         rows = self.con.sql(
-            """
-            SELECT request_id, user_id, surface, locale, min(ts) AS ts,
-                   list(item_id ORDER BY position, item_id) AS slate,
-                   list(label ORDER BY position, item_id) AS labels,
-                   bool_or(cold_user) AS cold_user
-            FROM labels
-            WHERE split = $split
-            GROUP BY request_id, user_id, surface, locale
+            f"""
+            WITH req AS (
+                SELECT request_id, user_id, surface, locale, any_value(device) AS device,
+                       min(ts) AS ts,
+                       list(item_id ORDER BY position, item_id) AS slate,
+                       list(label ORDER BY position, item_id) AS labels,
+                       bool_or(cold_user) AS cold_user
+                FROM labels
+                WHERE split = $split
+                GROUP BY request_id, user_id, surface, locale
+            ),
+            prior AS (
+                SELECT r.request_id, p.item_id, p.ts, p.event_id,
+                       row_number() OVER (
+                           PARTITION BY r.request_id ORDER BY p.ts DESC, p.event_id DESC
+                       ) AS n
+                FROM req r
+                JOIN ev p ON p.user_id = r.user_id AND p.ts < r.ts
+                WHERE p.event_type IN {OUTCOME_TYPES}
+            ),
+            hist AS (
+                SELECT request_id, list(item_id ORDER BY n) AS history
+                FROM prior WHERE n <= $history_len GROUP BY request_id
+            )
+            SELECT req.*, coalesce(hist.history, []) AS history
+            FROM req LEFT JOIN hist USING (request_id)
             ORDER BY ts, request_id
             """,
-            params={"split": split},
+            params={"split": split, "history_len": history_len},
         ).fetchall()
         return [EvalRequest(*row) for row in rows]
 
@@ -138,7 +163,8 @@ def build_dataset(snapshot_dir: Path, cfg: EvalConfig) -> Dataset:
         CREATE TABLE imp AS
         SELECT event_id AS impression_id, request_id, user_id, item_id, position,
                coalesce(surface, 'unknown') AS surface,
-               coalesce(locale, 'unknown') AS locale, ts
+               coalesce(locale, 'unknown') AS locale,
+               coalesce(device, 'unknown') AS device, ts
         FROM ev WHERE event_type = 'impression'
         """
     )

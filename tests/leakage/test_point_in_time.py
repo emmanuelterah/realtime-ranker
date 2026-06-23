@@ -134,3 +134,30 @@ def test_labels_ignore_outcomes_before_the_impression(tmp_path: Path) -> None:
         snapshot_from_events(tmp_path, events), EvalConfig(splits=SplitConfig(cold_user_fraction=0))
     )
     assert ds.con.sql("SELECT label FROM labels").fetchall() == [(0,)]
+
+
+def test_request_history_is_strictly_before_the_request(synthetic_snapshot: Path) -> None:
+    """Every history item was interacted with before the request it is attached to."""
+    ds = build_dataset(synthetic_snapshot, CFG)
+    first_seen = {
+        (u, i): ts
+        for u, i, ts in ds.con.sql(
+            "SELECT user_id, item_id, min(ts) FROM ev "
+            "WHERE event_type <> 'impression' GROUP BY 1, 2"
+        ).fetchall()
+    }
+    checked = 0
+    for req in ds.requests("test", history_len=50):
+        for item in req.history:
+            assert first_seen[(req.user_id, item)] < req.ts
+            checked += 1
+    assert checked > 0
+
+
+def test_retrieval_training_sees_no_future_or_cold_users(synthetic_snapshot: Path) -> None:
+    """The two-tower fit gets only pre-cutoff, non-holdout events."""
+    ds = build_dataset(synthetic_snapshot, CFG)
+    cutoff = ds.boundaries.test_start
+    events = ds.fit_events(cutoff)
+    assert all(e["ts"] < cutoff for e in events)
+    assert not {e["user_id"] for e in events} & ds.cold_users
