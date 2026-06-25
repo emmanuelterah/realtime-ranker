@@ -58,4 +58,4 @@ def test_cli_writes_report(tmp_path: Path, events: list[dict]) -> None:
     main(["--root", str(root), "--out", str(out), "--catalog", str(tmp_path / "none.json")])
     report = json.loads(out.with_suffix(".json").read_text())
     assert report["snapshot"]["id"] == snap.name
-    assert out.with_suffix(".md").read_text().startswith("# Baseline report")
+    assert out.with_suffix(".md").read_text().startswith("# Evaluation report")

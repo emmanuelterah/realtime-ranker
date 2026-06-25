@@ -1,0 +1,72 @@
+# Retrieval evaluation: ALS and two-tower against the popularity baselines.
+
+labels:
+  window_hours: 24
+  grades:
+    view: 1
+    add_to_cart: 2
+    transaction: 3
+
+splits:
+  val_fraction: 0.15
+  test_fraction: 0.15
+  cold_user_fraction: 0.05
+  cold_user_salt: "cold-users"
+
+popularity:
+  half_life_days: 7.0
+  top_n: 500
+
+evaluation:
+  retrieval_k: [10, 100]
+  rerank_k: 10
+  bootstrap_samples: 200
+  seed: 42
+
+als:
+  factors: 32
+  iterations: 10
+  regularization: 0.1
+  alpha: 10.0
+  seed: 7
+
+two_tower:
+  dim: 64
+  id_dim: 32
+  context_dim: 8
+  hidden: 128
+  history_len: 20
+  epochs: 8
+  batch_size: 256
+  learning_rate: 0.005
+  weight_decay: 1.0e-6
+  temperature: 0.05
+  hard_negative_start_epoch: 3
+  hard_negative_pool: 20
+  hnsw_m: 32
+  hnsw_ef_construction: 200
+  hnsw_ef_search: 128
+  threads: 1
+  seed: 11
+
+models:
+  - random
+  - global_popularity
+  - context_popularity
+  - als
+  - two_tower
+
+# Recall@100: ALS must beat popularity; two-tower must beat popularity and ALS by 10%.
+gates:
+  - model: als
+    metric: recall@100
+    baselines: [global_popularity, context_popularity]
+    min_lift: 0.0
+  - model: two_tower
+    metric: recall@100
+    baselines: [global_popularity, context_popularity]
+    min_lift: 0.10
+  - model: two_tower
+    metric: recall@100
+    baselines: [als]
+    min_lift: 0.10

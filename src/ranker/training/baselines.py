@@ -1,4 +1,4 @@
-"""Baseline models: random, global popularity, context popularity."""
+"""Offline models behind one interface, and the factory that builds them from config."""
 
 from __future__ import annotations
 
@@ -12,8 +12,10 @@ from ranker.common.schemas import RequestContext
 from ranker.data.build_popularity import build_from_events
 from ranker.serving.pipeline import RankingPipeline
 from ranker.serving.popularity import PopularityStore
+from ranker.training.als import AlsModel
 from ranker.training.config import EvalConfig
 from ranker.training.dataset import EvalRequest
+from ranker.training.two_tower import TwoTowerModel
 
 _EPOCH = datetime(2000, 1, 1)
 
@@ -124,12 +126,22 @@ def _tables(raw: dict[str, list[dict[str, Any]]]) -> dict[str, list[tuple[str, f
     return {k: [(r["item_id"], r["score"]) for r in rows] for k, rows in raw.items()}
 
 
-def build_models(cfg: EvalConfig, catalog: list[str]) -> list[Model]:
-    """Instantiate the models named in the config, in order."""
+def build_models(
+    cfg: EvalConfig, catalog: list[str], categories: dict[str, str] | None = None
+) -> list[Model]:
+    """Instantiate the models named in the config, in order.
+
+    ``als`` and ``two_tower`` fall back to context popularity for requests
+    without usable history.
+    """
     factories: dict[str, Callable[[], Model]] = {
         "random": lambda: RandomModel(catalog, cfg.evaluation.seed),
         "global_popularity": lambda: PopularityModel(cfg, use_context=False),
         "context_popularity": lambda: PopularityModel(cfg, use_context=True),
+        "als": lambda: AlsModel(cfg.als, PopularityModel(cfg, use_context=True)),
+        "two_tower": lambda: TwoTowerModel(
+            cfg.two_tower, catalog, categories or {}, PopularityModel(cfg, use_context=True)
+        ),
     }
     unknown = [m for m in cfg.models if m not in factories]
     if unknown:

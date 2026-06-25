@@ -50,6 +50,52 @@ class EvaluationConfig:
 
 
 @dataclass(frozen=True)
+class AlsConfig:
+    """Implicit-feedback matrix factorisation."""
+
+    factors: int = 32
+    iterations: int = 10
+    regularization: float = 0.1
+    alpha: float = 10.0
+    seed: int = 7
+
+
+@dataclass(frozen=True)
+class TwoTowerConfig:
+    """Two-tower retrieval model and its training."""
+
+    dim: int = 64
+    id_dim: int = 32
+    context_dim: int = 8
+    hidden: int = 128
+    history_len: int = 20
+    epochs: int = 8
+    batch_size: int = 256
+    learning_rate: float = 0.005
+    weight_decay: float = 1e-6
+    temperature: float = 0.05
+    hard_negative_start_epoch: int = 3
+    hard_negative_pool: int = 20
+    hnsw_m: int = 32
+    hnsw_ef_construction: int = 200
+    hnsw_ef_search: int = 128
+    threads: int = 1
+    seed: int = 11
+
+
+@dataclass(frozen=True)
+class Gate:
+    """``model`` must beat the best of ``baselines`` on ``metric`` by ``min_lift`` (relative)."""
+
+    model: str
+    metric: str
+    baselines: tuple[str, ...]
+    min_lift: float
+    split: str = "test"
+    segment: str = "all"
+
+
+@dataclass(frozen=True)
 class EvalConfig:
     """Evaluation config; ``hash`` identifies it."""
 
@@ -57,7 +103,10 @@ class EvalConfig:
     splits: SplitConfig = field(default_factory=SplitConfig)
     popularity: PopularityConfig = field(default_factory=PopularityConfig)
     evaluation: EvaluationConfig = field(default_factory=EvaluationConfig)
+    als: AlsConfig = field(default_factory=AlsConfig)
+    two_tower: TwoTowerConfig = field(default_factory=TwoTowerConfig)
     models: tuple[str, ...] = ("random", "global_popularity", "context_popularity")
+    gates: tuple[Gate, ...] = ()
 
     def __post_init__(self) -> None:
         """Reject split fractions that leave no room for training."""
@@ -80,7 +129,12 @@ class EvalConfig:
             splits=SplitConfig(**raw.get("splits", {})),
             popularity=PopularityConfig(**raw.get("popularity", {})),
             evaluation=EvaluationConfig(**ev),
+            als=AlsConfig(**raw.get("als", {})),
+            two_tower=TwoTowerConfig(**raw.get("two_tower", {})),
             models=tuple(raw.get("models", cls.models)),
+            gates=tuple(
+                Gate(**{**g, "baselines": tuple(g["baselines"])}) for g in raw.get("gates", [])
+            ),
         )
 
     @classmethod

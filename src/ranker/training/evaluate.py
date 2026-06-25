@@ -1,4 +1,4 @@
-"""Evaluate baselines on a snapshot.
+"""Evaluate models on a snapshot.
 
 python -m ranker.training.evaluate --root data/offline --config configs/baseline.yaml
 """
@@ -28,8 +28,9 @@ from ranker.training.metrics import (
     recall_at_k,
 )
 
-REPORT_VERSION = 1
+REPORT_VERSION = 2
 LOGGED = "logged_order"
+ANN_SAMPLE = 1000
 
 
 def _r(x: float) -> float:
@@ -65,6 +66,8 @@ def score_requests(
     per_req: dict[str, list[float]] = {}
     shown: set[str] = set()
     entropy: list[float] = []
+    exact_rank = getattr(model, "exact_rank", None)
+    ann: list[float] = []
 
     for req in requests:
         gains = req.gains
@@ -81,6 +84,10 @@ def score_requests(
         per_req.setdefault("hit_rate@10", []).append(hit_rate_at_k(ranked, gains, 10))
         per_req.setdefault("mrr", []).append(mrr(ranked, gains))
         shown.update(ranked[:10])
+        if exact_rank is not None and len(ann) < ANN_SAMPLE:
+            exact = exact_rank(req, max_k)
+            if exact:
+                ann.append(len(set(exact) & set(ranked)) / len(exact))
         if categories:
             entropy.append(category_entropy(ranked[:10], categories))
 
@@ -89,6 +96,8 @@ def score_requests(
         if name in per_req:
             lo, hi = bootstrap_ci(per_req[name], samples=ev.bootstrap_samples, seed=ev.seed)
             out[f"{name}_ci95"] = [_r(lo), _r(hi)]
+    if ann:
+        out[f"ann_recall@{max_k}"] = _r(_mean(ann))
     if model is not None:
         out["coverage@10"] = _r(len(shown) / catalog_size) if catalog_size else 0.0
         if categories:
@@ -110,7 +119,7 @@ def evaluate_split(
     for model in models:
         model.fit(events, cutoff)
 
-    requests = [r for r in dataset.requests(split) if r.gains]
+    requests = [r for r in dataset.requests(split, cfg.two_tower.history_len) if r.gains]
     segments: dict[str, list[EvalRequest]] = {"all": requests}
     if split == "test":
         segments["warm"] = [r for r in requests if not r.cold_user]
@@ -122,13 +131,44 @@ def evaluate_split(
         "segments": {},
     }
     for segment, reqs in segments.items():
-        block: dict[str, Any] = {"requests": len(reqs), "models": {}}
+        with_history = sum(1 for r in reqs if r.history)
+        block: dict[str, Any] = {
+            "requests": len(reqs),
+            "with_history": _r(with_history / len(reqs)) if reqs else 0.0,
+            "models": {},
+        }
         candidates: list[Model | None] = [None, *models]
         for candidate in candidates:
             name = LOGGED if candidate is None else candidate.name
             block["models"][name] = score_requests(candidate, reqs, cfg, catalog_size, categories)
         result["segments"][segment] = block
     return result
+
+
+def check_gates(results: dict[str, Any], cfg: EvalConfig) -> list[dict[str, Any]]:
+    """Evaluate each configured gate against the results."""
+    out = []
+    for g in cfg.gates:
+        models = results[g.split]["segments"][g.segment]["models"]
+        value = models[g.model][g.metric]
+        best = max(g.baselines, key=lambda b: models[b][g.metric])
+        base = models[best][g.metric]
+        lift = (value / base - 1.0) if base else float("inf")
+        out.append(
+            {
+                "model": g.model,
+                "metric": g.metric,
+                "split": g.split,
+                "segment": g.segment,
+                "value": _r(value),
+                "baseline": best,
+                "baseline_value": _r(base),
+                "lift": _r(lift),
+                "min_lift": g.min_lift,
+                "passed": lift >= g.min_lift - 1e-9,
+            }
+        )
+    return out
 
 
 def _git() -> dict[str, Any]:
@@ -160,8 +200,14 @@ def run(snapshot_dir: Path, cfg: EvalConfig, catalog_path: Path | None = None) -
             if isinstance(v, dict) and v.get("category_id") is not None
         }
     catalog = dataset.catalog()
-    models = build_models(cfg, catalog)
+    models = build_models(cfg, catalog, categories)
     b = dataset.boundaries
+    results = {
+        "val": evaluate_split(dataset, models, "val", b.val_start, cfg, len(catalog), categories),
+        "test": evaluate_split(
+            dataset, models, "test", b.test_start, cfg, len(catalog), categories
+        ),
+    }
 
     return {
         "report_version": REPORT_VERSION,
@@ -174,14 +220,8 @@ def run(snapshot_dir: Path, cfg: EvalConfig, catalog_path: Path | None = None) -
         "config_hash": cfg.hash,
         "config": cfg.to_dict(),
         "dataset": {**dataset.stats, "boundaries": b.to_dict(), "catalog_size": len(catalog)},
-        "results": {
-            "val": evaluate_split(
-                dataset, models, "val", b.val_start, cfg, len(catalog), categories
-            ),
-            "test": evaluate_split(
-                dataset, models, "test", b.test_start, cfg, len(catalog), categories
-            ),
-        },
+        "results": results,
+        "gates": check_gates(results, cfg),
         "provenance": {
             "generated_at": datetime.now(UTC).isoformat(),
             "git": _git(),
@@ -202,8 +242,9 @@ def to_markdown(report: dict[str, Any]) -> str:
     cfg = report["config"]["evaluation"]
     rk = f"rerank_ndcg@{cfg['rerank_k']}"
     ks = sorted(cfg["retrieval_k"])
+    ann = f"ann_recall@{max(ks)}"
     lines = [
-        "# Baseline report",
+        "# Evaluation report",
         "",
         f"- Snapshot `{report['snapshot']['id']}` "
         f"({report['snapshot']['rows']:,} events, "
@@ -218,12 +259,16 @@ def to_markdown(report: dict[str, Any]) -> str:
     for split, res in report["results"].items():
         for segment, block in res["segments"].items():
             lines += [
-                f"## {split} / {segment} ({block['requests']:,} requests with a positive)",
+                f"## {split} / {segment}",
+                "",
+                f"{block['requests']:,} requests with a positive, "
+                f"{block['with_history']:.1%} with prior history.",
                 "",
                 "| model | NDCG@10 (95% CI) | "
                 + " | ".join(f"Recall@{k}" for k in ks)
-                + " | HitRate@10 | MRR | Rerank NDCG@10 | Coverage@10 | Diversity@10 |",
-                "|---|---|" + "---:|" * (len(ks) + 5),
+                + " | HitRate@10 | MRR | Rerank NDCG@10 | Coverage@10 | Diversity@10"
+                + f" | ANN Recall@{max(ks)} |",
+                "|---|---|" + "---:|" * (len(ks) + 6),
             ]
             for name, m in block["models"].items():
 
@@ -240,11 +285,27 @@ def to_markdown(report: dict[str, Any]) -> str:
                     f"| {name} | {ndcg} | "
                     + " | ".join(f(f"recall@{k}") for k in ks)
                     + f" | {f('hit_rate@10')} | {f('mrr')} | {f(rk)} | "
-                    f"{f('coverage@10')} | {f('diversity@10')} |"
+                    f"{f('coverage@10')} | {f('diversity@10')} | {f(ann)} |"
                 )
             lines.append("")
+    if report.get("gates"):
+        lines += [
+            "## Gates",
+            "",
+            "| model | metric | split / segment | value | best baseline | lift | required "
+            "| result |",
+            "|---|---|---|---:|---|---:|---:|---|",
+        ]
+        for g in report["gates"]:
+            lines.append(
+                f"| {g['model']} | {g['metric']} | {g['split']} / {g['segment']} | "
+                f"{g['value']:.4f} | {g['baseline']} ({g['baseline_value']:.4f}) | "
+                f"{g['lift']:+.1%} | {g['min_lift']:+.1%} | {'PASS' if g['passed'] else 'FAIL'} |"
+            )
+        lines.append("")
     lines += [
-        "`logged_order` is the slate in the order it was shown.",
+        "`logged_order` is the slate in the order it was shown. Models with history "
+        "fall back to context popularity for requests without it.",
         "",
     ]
     return "\n".join(lines)
@@ -252,12 +313,13 @@ def to_markdown(report: dict[str, Any]) -> str:
 
 def main(argv: list[str] | None = None) -> None:
     """CLI: evaluate and write JSON and markdown reports."""
-    parser = argparse.ArgumentParser(description="Evaluate baselines on a snapshot")
+    parser = argparse.ArgumentParser(description="Evaluate models on a snapshot")
     parser.add_argument("--root", type=Path, default=Path("data/offline"))
     parser.add_argument("--snapshot", default=None, help="snapshot id (default: LATEST)")
     parser.add_argument("--config", type=Path, default=Path("configs/baseline.yaml"))
     parser.add_argument("--catalog", type=Path, default=Path("data/catalog.json"))
     parser.add_argument("--out", type=Path, default=Path("reports/baseline"))
+    parser.add_argument("--no-gates", action="store_true", help="report gates but do not fail")
     parser.add_argument(
         "--check",
         action="store_true",
@@ -284,6 +346,11 @@ def main(argv: list[str] | None = None) -> None:
     md_path.write_text(md, encoding="utf-8")
     print(md)
     print(f"wrote {json_path} and {md_path}")
+    failed = [g for g in report["gates"] if not g["passed"]]
+    if failed and not args.no_gates:
+        for g in failed:
+            print(f"GATE FAILED: {g['model']} {g['metric']} lift {g['lift']:+.1%}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
