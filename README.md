@@ -6,7 +6,9 @@ A production-shaped real-time ranking and personalization service.
   circuit breaker, Prometheus metrics, load test.
 - Ingestion from files or Kafka into a Parquet offline store, with
   content-addressed snapshots and data contracts.
-- Time-based evaluation with reproducible baseline metrics.
+- Time-based evaluation with reproducible metrics and promotion gates.
+- Two-tower retrieval (PyTorch training, NumPy + HNSW serving) with an ALS
+  baseline; users without history fall back to popularity.
 
 The full design, including the decisions this repo is built to satisfy, is in
 [`docs/DESIGN.md`](docs/DESIGN.md).
@@ -137,6 +139,42 @@ Baseline on synthetic data ([full report](reports/baseline.md), test split,
 Synthetic data; run the pipeline on RetailRocket for real-traffic numbers.
 `context_popularity` is evaluated through the serving `RankingPipeline`.
 
+## Retrieval
+
+```bash
+make evaluate-retrieval   # ALS and two-tower vs popularity; fails if a gate fails
+make retrieval            # train on the latest snapshot -> artifacts/retrieval
+```
+
+| Component | Module | Notes |
+|---|---|---|
+| ALS | `ranker.training.als` | Implicit feedback; users folded in from history at request time |
+| Two-tower | `ranker.training.two_tower` | Shared item-id embedding; user tower pools recent history + context; sampled softmax with logQ correction, in-batch and ANN-mined hard negatives |
+| Artifact | `ranker.retrieval.artifact` | Item vectors, HNSW index (faiss), NumPy user-tower weights, user histories; SHA-256 per file, refused on mismatch |
+| Serving | `ranker.retrieval.retriever` | No torch at serving time; user-tower parity with torch is checked at build (< 1e-5) |
+
+Test split, synthetic data ([full report](reports/retrieval.md), 807 requests):
+
+| Model | Recall@100 | Recall@10 | NDCG@10 |
+|---|---:|---:|---:|
+| global popularity | 0.796 | 0.368 | 0.202 |
+| ALS | 0.812 | 0.569 | 0.426 |
+| two-tower | 0.903 | 0.618 | 0.445 |
+
+Serving with the artifact and the result cache disabled (same setup as above):
+p99 9.5 and 9.7 ms at 200 RPS; retrieval plus ranking p99 1.2 ms.
+
+Gates (Recall@100): ALS > popularity (+2.0%), two-tower ≥ +10% over popularity
+(+13.6%) and over ALS (+11.3%). Two-tower Recall@100 across training seeds 1–3:
+0.910, 0.917, 0.913. HNSW returns 99.9% of the exact top 100.
+
+On Linux, `uv sync` installs PyTorch from PyPI (the CUDA build, about 3 GB);
+it runs on CPU. The serving image does not include it.
+
+When an artifact is present, the API serves `two_tower` candidates ranked by
+retrieval score for users with stored history; others get popularity with
+`fallback_reason=no_history`, and retrieval errors get `retrieval_error`.
+
 ## Local stack
 
 ```bash
@@ -164,10 +202,11 @@ src/ranker/
   data/       synthetic generator, RetailRocket converter, popularity builder
   ingestion/  validation, sources (file, Kafka), runner, dead letters, contracts
   offline/    Parquet store, content-addressed snapshots
-  serving/    API, popularity store, cache + circuit breaker, pipeline seam
-  training/   labels, splits, baselines, metrics, evaluation harness
+  retrieval/  user tower inference, HNSW index, artifact (no torch)
+  serving/    API, popularity store, cache + circuit breaker, pipeline
+  training/   labels, splits, baselines, ALS, two-tower, metrics, evaluation
 configs/      evaluation configs (hashed into every report)
-reports/      baseline reports
+reports/      evaluation reports
 tests/        unit, integration, leakage
 scripts/      load generator
 deploy/       k8s, prometheus

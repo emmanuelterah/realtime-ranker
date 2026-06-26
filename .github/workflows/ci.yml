@@ -68,18 +68,26 @@ jobs:
       # --check fails if two evaluation runs differ.
       - name: Ingest, snapshot, contracts, evaluate
         run: |
-          uv run python -m ranker.data.synthetic --users 200 --items 120 --days 21 \
-            --out data/events.jsonl
+          uv run python -m ranker.data.synthetic --out data/events.jsonl
           uv run python -m ranker.ingestion file --input data/events.jsonl --reset
           uv run python -m ranker.offline.snapshot --root data/offline
           uv run python -m ranker.ingestion.contracts --root data/offline
           uv run python -m ranker.training.evaluate --root data/offline \
             --out reports/ci_baseline --check
 
+      # Fails if a Recall@100 gate in configs/retrieval.yaml is not met.
+      - name: Retrieval evaluation and gates
+        run: |
+          uv run python -m ranker.training.evaluate --root data/offline \
+            --config configs/retrieval.yaml --out reports/ci_retrieval --check
+
+      - name: Build and verify the retrieval artifact
+        run: uv run python -m ranker.training.build_retrieval
+
       - uses: actions/upload-artifact@v4
         with:
-          name: baseline-report
-          path: reports/ci_baseline.*
+          name: evaluation-reports
+          path: reports/ci_*
 
   kafka:
     runs-on: ubuntu-latest

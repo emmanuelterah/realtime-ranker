@@ -1,5 +1,6 @@
 .PHONY: help setup data popularity serve test test-fast lint type loadtest docker-up docker-down deploy \
-	ingest snapshot contracts evaluate pipeline kafka-produce kafka-ingest test-kafka
+	ingest snapshot contracts evaluate pipeline kafka-produce kafka-ingest test-kafka \
+	evaluate-retrieval retrieval
 
 help:
 	@echo "setup       - create venv and install deps (uv sync)"
@@ -20,6 +21,8 @@ help:
 	@echo "contracts   - data contracts on the latest snapshot"
 	@echo "evaluate    - baseline metrics on the latest snapshot (run twice, must match)"
 	@echo "pipeline    - all of the above, from freshly generated data"
+	@echo "evaluate-retrieval - ALS and two-tower vs popularity, with Recall@100 gates"
+	@echo "retrieval   - train two-tower on the latest snapshot -> artifacts/retrieval"
 	@echo "kafka-produce / kafka-ingest - the same ingestion through Redpanda"
 	@echo "test-kafka  - Kafka integration test (needs: docker compose up -d redpanda)"
 
@@ -77,6 +80,14 @@ evaluate:
 		--config configs/baseline.yaml --out reports/baseline --check
 
 pipeline: data ingest snapshot contracts evaluate
+
+evaluate-retrieval:
+	uv run python -m ranker.training.evaluate --root data/offline \
+		--config configs/retrieval.yaml --out reports/retrieval --check
+
+retrieval:
+	uv run python -m ranker.training.build_retrieval --root data/offline \
+		--config configs/retrieval.yaml --out artifacts/retrieval
 
 kafka-produce:
 	uv run python -m ranker.ingestion produce --input data/events.jsonl
