@@ -20,11 +20,14 @@ from ranker.common.metrics import (
     RECOMMEND_LATENCY,
 )
 from ranker.common.schemas import RankedItem, RecommendRequest, RecommendResponse
+from ranker.retrieval.artifact import ArtifactError, load, resolve
+from ranker.retrieval.retriever import Retriever
 from ranker.serving.cache import ResultCache, build_cache
 from ranker.serving.middleware import ObserveMiddleware
 from ranker.serving.pipeline import (
     REASON_DEADLINE,
     REASON_PIPELINE_ERROR,
+    REASON_RETRIEVAL_ERROR,
     RankingPipeline,
     RecommendResult,
 )
@@ -32,7 +35,7 @@ from ranker.serving.popularity import PopularityStore
 
 RECOMMEND_PATH = "/v1/recommend"
 # Degraded results that must not be cached, so the next request retries ranking.
-FALLBACK_NOT_CACHED = frozenset({REASON_DEADLINE, REASON_PIPELINE_ERROR})
+FALLBACK_NOT_CACHED = frozenset({REASON_DEADLINE, REASON_PIPELINE_ERROR, REASON_RETRIEVAL_ERROR})
 
 
 def _cache_key(req: RecommendRequest, model_version: str) -> str:
@@ -50,6 +53,26 @@ def hash_user(user_id: str, salt: str) -> str:
     return hashlib.sha256(f"{salt}:{user_id}".encode()).hexdigest()[:16]
 
 
+def load_retriever(cfg: Settings) -> Retriever | None:
+    """Load the retrieval artifact named by ``LATEST``; ``None`` if absent or invalid."""
+    if not (cfg.retrieval_dir / "LATEST").exists():
+        get_logger().info("no retrieval artifact; serving popularity only")
+        return None
+    try:
+        artifact = load(resolve(cfg.retrieval_dir), ef_search=cfg.retrieval_ef_search)
+    except (ArtifactError, OSError, ValueError, KeyError) as exc:
+        get_logger().error(
+            "retrieval artifact rejected; serving popularity only",
+            extra={"fields": {"path": str(cfg.retrieval_dir), "error": str(exc)}},
+        )
+        return None
+    get_logger().info(
+        "retrieval artifact loaded",
+        extra={"fields": {"version": artifact.version, "items": len(artifact.item_ids)}},
+    )
+    return Retriever(artifact, cfg.retrieval_history_len)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the FastAPI application."""
     cfg = settings or Settings()
@@ -63,7 +86,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cache = build_cache(cfg)
 
         app.state.settings = cfg
-        app.state.pipeline = RankingPipeline(store, cfg.model_version)
+        app.state.pipeline = RankingPipeline(
+            store, cfg.model_version, load_retriever(cfg), cfg.retrieval_candidates
+        )
         app.state.cache = cache
         app.state.started_at = time.time()
 
@@ -127,6 +152,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "loaded": pipeline.ready,
             "meta": pipeline.artifact_meta,
             "cache_backend": request.app.state.cache.backend,
+            "retrieval": (
+                {
+                    k: pipeline.retriever.artifact.manifest.get(k)
+                    for k in ("version", "items", "users", "dim", "snapshot_id", "config_hash")
+                }
+                if pipeline.retriever
+                else None
+            ),
         }
 
     @app.post(RECOMMEND_PATH, response_model=RecommendResponse)
@@ -163,7 +196,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 result = pipeline.global_fallback(req.k, req.exclude_items, REASON_DEADLINE)
             else:
                 try:
-                    result = pipeline.recommend(req.context, req.k, req.exclude_items)
+                    result = pipeline.recommend(req.context, req.k, req.exclude_items, req.user_id)
                 except Exception:
                     log.exception(
                         "pipeline failed; serving global popularity",

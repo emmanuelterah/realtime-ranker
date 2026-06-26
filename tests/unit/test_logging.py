@@ -25,6 +25,8 @@ def test_records_are_written_as_json_off_the_calling_thread(
     flush_logging()
 
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    with capsys.disabled():
+        configure_logging("INFO")
     hello = next(line for line in lines if line["msg"] == "hello world")
     assert hello["request_id"] == "r1"
     failed = next(line for line in lines if line["msg"] == "failed")

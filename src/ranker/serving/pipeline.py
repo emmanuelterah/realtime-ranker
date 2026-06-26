@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from ranker.common.logging import get_logger
 from ranker.common.schemas import RankedItem, RequestContext
+from ranker.retrieval.retriever import Retriever
 from ranker.serving.popularity import PopularityStore
 
 # Fallback reasons (metric labels).
@@ -16,6 +18,10 @@ REASON_SHORT_LIST = "short_list"
 REASON_EMPTY = "empty"
 REASON_PIPELINE_ERROR = "pipeline_error"
 REASON_DEADLINE = "deadline_exceeded"
+REASON_NO_HISTORY = "no_history"
+REASON_RETRIEVAL_ERROR = "retrieval_error"
+
+RETRIEVAL_BUCKET = "two_tower"
 
 _TIER_REASON = {1: REASON_SURFACE_ONLY, 2: REASON_LOCALE_ONLY, 3: REASON_GLOBAL}
 
@@ -62,10 +68,23 @@ def fallback_reason(candidates: list[Candidate], k: int) -> str | None:
 class RankingPipeline:
     """Retrieve, then rank."""
 
-    def __init__(self, store: PopularityStore, model_version: str) -> None:
-        """Serve from ``store`` and label responses with ``model_version``."""
+    def __init__(
+        self,
+        store: PopularityStore,
+        model_version: str,
+        retriever: Retriever | None = None,
+        candidates: int = 100,
+    ) -> None:
+        """Serve from ``retriever`` when given, else from ``store``; ``store`` is the fallback."""
         self._store = store
-        self.model_version = model_version
+        self._retriever = retriever
+        self._candidates = candidates
+        self.model_version = retriever.version if retriever else model_version
+
+    @property
+    def retriever(self) -> Retriever | None:
+        """The loaded retriever, if any."""
+        return self._retriever
 
     @property
     def ready(self) -> bool:
@@ -87,9 +106,50 @@ class RankingPipeline:
         context: RequestContext,
         k: int,
         exclude: list[str] | None = None,
+        user_id: str | None = None,
     ) -> RecommendResult:
-        """Rank up to ``k`` items for ``context``, skipping ``exclude``."""
-        candidates, bucket = self._retrieve(context, k, exclude or [])
+        """Rank up to ``k`` items for ``user_id`` in ``context``, skipping ``exclude``.
+
+        With a retriever, users without stored history get popularity with
+        ``no_history``, and retrieval errors get popularity with ``retrieval_error``.
+        """
+        excluded = exclude or []
+        if self._retriever is None or user_id is None:
+            return self._popularity(context, k, excluded)
+        try:
+            hits = self._retriever.retrieve(user_id, context, self._candidates + len(excluded))
+        except Exception:
+            get_logger().exception("retrieval failed; serving popularity")
+            return replace(
+                self._popularity(context, k, excluded), fallback_reason=REASON_RETRIEVAL_ERROR
+            )
+        if hits is None:
+            return replace(
+                self._popularity(context, k, excluded), fallback_reason=REASON_NO_HISTORY
+            )
+
+        skip = set(excluded)
+        candidates = [
+            Candidate(item, (score + 1.0) / 2.0, RETRIEVAL_BUCKET, 0)
+            for item, score in hits
+            if item not in skip
+        ]
+        if len(candidates) < k:
+            fill, _ = self._store.recommend(
+                context.surface,
+                context.locale,
+                k - len(candidates),
+                [*excluded, *(c.item_id for c in candidates)],
+            )
+            candidates += [Candidate(i.item_id, i.score, "popularity", 1 + i.tier) for i in fill]
+        ranked = self._rank(candidates, k)
+        return RecommendResult(
+            ranked, RETRIEVAL_BUCKET, fallback_reason(candidates, k), len(candidates)
+        )
+
+    def _popularity(self, context: RequestContext, k: int, exclude: list[str]) -> RecommendResult:
+        """Popularity ranking for ``context``."""
+        candidates, bucket = self._retrieve(context, k, exclude)
         ranked = self._rank(candidates, k)
         return RecommendResult(ranked, bucket, fallback_reason(candidates, k), len(candidates))
 

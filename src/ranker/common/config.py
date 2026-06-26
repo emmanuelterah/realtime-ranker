@@ -32,6 +32,12 @@ class Settings(BaseSettings):
     breaker_failure_threshold: int = 5
     breaker_reset_s: float = 10.0
 
+    # Two-tower artifact root (with a LATEST pointer). Missing means popularity only.
+    retrieval_dir: Path = Path("artifacts/retrieval")
+    retrieval_candidates: int = 100
+    retrieval_ef_search: int = 128
+    retrieval_history_len: int = 20
+
     # Per-request budget; past it, ranking is skipped for global popularity.
     request_timeout_ms: int = 50
     # Concurrent /v1/recommend requests before new ones get a 429.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -228,3 +229,33 @@ def test_request_log_hashes_user_and_includes_scores(
     assert len(fields["items"]) == 2 and all(len(pair) == 2 for pair in fields["items"])
     assert {"cache_ms", "rank_ms", "candidate_count", "fallback_used"} <= set(fields)
     assert "secret-user" not in json.dumps(fields)
+
+
+def test_known_users_are_served_from_retrieval(settings: Settings, retrieval_dir: Path) -> None:
+    """With an artifact, users with history get two-tower items; others get no_history."""
+    with _client(settings, retrieval_dir=retrieval_dir) as tt:
+        model = tt.get("/v1/model").json()
+        assert model["retrieval"]["version"] == "two_tower-test"
+        known = tt.post("/v1/recommend", json={"user_id": "u_000001", "k": 3}).json()
+        assert known["model_version"] == "two_tower-test"
+        assert known["fallback_used"] is False
+        assert {i["source"] for i in known["items"]} == {"two_tower"}
+        assert all(0.0 <= i["score"] <= 1.0 for i in known["items"])
+        new = tt.post("/v1/recommend", json={"user_id": "brand-new", "k": 3}).json()
+        assert new["fallback_reason"] == "no_history"
+
+
+def test_corrupt_artifact_is_refused(
+    settings: Settings, retrieval_dir: Path, tmp_path: Path
+) -> None:
+    """A checksum failure keeps the service on popularity instead of loading the model."""
+    copy = tmp_path / "copy"
+    shutil.copytree(retrieval_dir, copy)
+    version = (copy / "LATEST").read_text().strip()
+    vectors = copy / version / "item_vectors.npy"
+    vectors.write_bytes(vectors.read_bytes()[:-4] + b"\x01\x02\x03\x04")
+    with _client(settings, retrieval_dir=copy) as broken:
+        assert broken.get("/v1/model").json()["retrieval"] is None
+        body = broken.post("/v1/recommend", json={"user_id": "u_000001", "k": 3}).json()
+        assert body["model_version"] == "test-model"
+        assert {i["source"] for i in body["items"]} == {"popularity"}

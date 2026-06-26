@@ -4,7 +4,9 @@ from ranker.common.schemas import RequestContext
 from ranker.serving.pipeline import (
     REASON_EMPTY,
     REASON_GLOBAL,
+    REASON_NO_HISTORY,
     REASON_PIPELINE_ERROR,
+    REASON_RETRIEVAL_ERROR,
     REASON_SHORT_LIST,
     REASON_SURFACE_ONLY,
     REASON_TOPPED_UP,
@@ -83,3 +85,66 @@ def test_global_fallback_marks_pipeline_error() -> None:
     result = pipeline.global_fallback(5, exclude=["g2"])
     assert [i.item_id for i in result.items] == ["g1"]
     assert result.fallback_reason == REASON_PIPELINE_ERROR
+
+
+class FakeRetriever:
+    """Returns canned hits, ``None`` for unknown users, or raises."""
+
+    version = "tt-test"
+
+    def __init__(self, hits: dict[str, list[tuple[str, float]]], fail: bool = False) -> None:
+        """Serve ``hits`` per user; raise on every call if ``fail``."""
+        self.hits = hits
+        self.fail = fail
+
+    def retrieve(self, user_id: str, context: RequestContext, n: int):  # type: ignore[no-untyped-def]
+        """Canned hits, truncated to ``n``."""
+        if self.fail:
+            raise RuntimeError("index down")
+        found = self.hits.get(user_id)
+        return None if found is None else found[:n]
+
+
+def _with_retriever(retriever: FakeRetriever) -> RankingPipeline:
+    """Pipeline over a small popularity store plus ``retriever``."""
+    store = PopularityStore(
+        global_table=[("g1", 1.0), ("g2", 0.5)],
+        by_surface_locale={"home|en-US": [("p1", 1.0), ("p2", 0.5)]},
+        version="t",
+    )
+    return RankingPipeline(store, "m", retriever, candidates=10)  # type: ignore[arg-type]
+
+
+def test_retrieval_is_primary_and_excludes_post_retrieval() -> None:
+    """Known users get retrieval candidates by score, with exclusions applied afterwards."""
+    pipeline = _with_retriever(FakeRetriever({"u": [("a", 0.9), ("b", 0.8), ("c", 0.1)]}))
+    result = pipeline.recommend(RequestContext(surface="home", locale="en-US"), 2, ["a"], "u")
+    assert [i.item_id for i in result.items] == ["b", "c"]
+    assert all(i.source == "two_tower" for i in result.items)
+    assert result.fallback_reason is None
+    assert result.bucket == "two_tower"
+    assert pipeline.model_version == "tt-test"
+
+
+def test_short_retrieval_is_topped_up_from_popularity() -> None:
+    """Too few retrieval hits are padded from popularity, after the retrieved items."""
+    pipeline = _with_retriever(FakeRetriever({"u": [("a", 0.9)]}))
+    result = pipeline.recommend(RequestContext(surface="home", locale="en-US"), 3, None, "u")
+    assert [i.item_id for i in result.items] == ["a", "p1", "p2"]
+    assert result.fallback_reason == REASON_TOPPED_UP
+
+
+def test_users_without_history_get_popularity() -> None:
+    """Users unknown to the retriever are served popularity with ``no_history``."""
+    pipeline = _with_retriever(FakeRetriever({}))
+    result = pipeline.recommend(RequestContext(surface="home", locale="en-US"), 2, None, "new")
+    assert [i.item_id for i in result.items] == ["p1", "p2"]
+    assert result.fallback_reason == REASON_NO_HISTORY
+
+
+def test_retrieval_errors_fall_back_to_popularity() -> None:
+    """A failing retriever yields popularity with ``retrieval_error``."""
+    pipeline = _with_retriever(FakeRetriever({}, fail=True))
+    result = pipeline.recommend(RequestContext(surface="home", locale="en-US"), 2, None, "u")
+    assert len(result.items) == 2
+    assert result.fallback_reason == REASON_RETRIEVAL_ERROR
