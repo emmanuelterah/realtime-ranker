@@ -1,0 +1,187 @@
+# Evaluation
+
+An offline metric is only useful if it predicts what happens online. Most of
+the ways it fails to do that come from the evaluation setup rather than the
+model: labels that see the future, splits that let a user's later behaviour
+leak into training, or numbers that cannot be reproduced. This guide describes
+how I built labels, splits and metrics to avoid those failures, and how gates
+turn metrics into a promotion decision.
+
+```
+snapshot ─► impressions + outcomes ─► ASOF attribution ─► mature labels
+         ─► time boundaries + cold-user holdout ─► fit before cutoff ─► score after
+         ─► metrics with intervals ─► gates ─► report (JSON + markdown)
+```
+
+## Labels
+
+An impression gets a graded label from what the user did next:
+
+| Outcome | Grade |
+|---|---:|
+| none | 0 |
+| view | 1 |
+| add to cart | 2 |
+| transaction | 3 |
+
+Each outcome is credited to the **most recent impression of the same (user,
+item) at or before it**, using a DuckDB `ASOF JOIN`, provided the outcome
+happened within 24 hours of that impression. An impression's label is the
+highest grade credited to it.
+
+Two details keep this deterministic and honest:
+
+- When several impressions share the same user, item and timestamp, only the
+  one with the smallest id is a join candidate. Otherwise the ASOF match could
+  pick a different row on a different run.
+- Impressions younger than the window at snapshot time are **immature**: their
+  outcomes may still arrive. They are dropped rather than counted as
+  negatives. The report states the share of impressions that were mature.
+
+An outcome that happened before an impression can never label it. A test
+asserts exactly that.
+
+## Splits
+
+Splits are by time only. I take the span of mature impressions and cut it at
+fixed fractions:
+
+| Split | Share of the span |
+|---|---:|
+| train | first 70% |
+| val | next 15% |
+| test | last 15% |
+
+A random split would let a user's later clicks into training while their
+earlier ones are scored, and typically inflates metrics by a wide margin.
+
+A salted hash of `user_id` places about 5% of users in a **cold-start
+holdout**. Their impressions are excluded from train and val, their events are
+excluded from every fit, and they appear only in test, as their own segment.
+Hashing (rather than sampling) makes membership stable across runs and across
+changes to the rest of the data.
+
+## Point-in-time rules
+
+Models see history through one function: `Dataset.fit_events(cutoff)`. It
+returns positive interactions strictly before `cutoff`, without cold-start
+users. Every model, from popularity to two-tower, is fitted through it.
+
+The popularity builder adds a second line of defence: `build_from_events`
+raises `LeakageError` if it receives any event at or after its as-of instant,
+instead of quietly filtering it out. A caller that passes future events has a
+bug, and I want that bug to be loud.
+
+Models that use history (ALS and two-tower) also receive, for each scored
+request, the user's last 20 positive interactions **strictly before the
+request time**. That is what an online feature store would know at that
+moment.
+
+The tests in `tests/leakage` check each rule directly:
+
+| Test | Fails if |
+|---|---|
+| `test_fit_refuses_future_events` | The builder accepts an event at its as-of instant |
+| `test_fit_events_are_strictly_before_cutoff` | `fit_events` returns anything at or after the cutoff |
+| `test_future_events_do_not_change_a_fit` | Adding events after the cutoff changes the fitted artifact |
+| `test_shifting_the_cutoff_back_changes_the_fit` | Moving prediction time earlier leaves the fit unchanged, which would mean it ignores time |
+| `test_decay_reference_is_the_cutoff_not_the_wall_clock` | Popularity decays from the current time instead of the cutoff |
+| `test_splits_are_strictly_ordered_in_time` | Any train impression is later than a val one, or val later than test |
+| `test_cold_users_never_reach_training` | A held-out user appears in train, val, or any fit |
+| `test_labels_ignore_outcomes_before_the_impression` | An earlier outcome labels a later impression |
+| `test_request_history_is_strictly_before_the_request` | A history item was first seen at or after the request |
+| `test_retrieval_training_sees_no_future_or_cold_users` | Retrieval training gets future events or held-out users |
+
+## Protocol
+
+| Split | Models fitted on | Scored on |
+|---|---|---|
+| val | events before `val_start` | val requests |
+| test | events before `test_start` (train + val) | test requests: all, warm users, cold-start users |
+
+A request is scored only if at least one item in its slate got a positive
+label. The relevant items for that request are those positives, with their
+grades.
+
+## Metrics
+
+Two views of quality, matching the two stages of a recommender:
+
+**Retrieval** ranks the whole catalog and asks whether the relevant items
+appear near the top. This is what a candidate generator is judged on.
+
+**Re-ranking** re-orders only the items that were actually shown and asks
+whether the relevant ones move up. This is what a ranker over retrieved
+candidates is judged on. `logged_order`, the slate in the order it was served,
+is the reference.
+
+| Metric | Definition |
+|---|---|
+| Recall@k | Relevant items in the top k, divided by relevant items |
+| NDCG@10 | DCG of the top 10 divided by ideal DCG, with DCG = Σ (2^grade − 1) / log2(rank + 1) |
+| HitRate@10 | 1 if any relevant item is in the top 10 |
+| MRR | 1 / rank of the first relevant item |
+| Rerank NDCG@10 | NDCG@10 of the shown slate re-ordered by model score |
+| Coverage@10 | Distinct items appearing in any top 10, divided by catalog size |
+| Diversity@10 | Mean Shannon entropy (bits) of the category mix in each top 10 |
+| ANN Recall@100 | Overlap between the index's top 100 and the exact top 100, over the first 1,000 requests |
+
+NDCG@10 and rerank NDCG@10 carry a 95% percentile bootstrap interval (200
+resamples of requests, fixed seed). The intervals are what tell you whether
+two models differ or just landed differently on 800 requests.
+
+Every model with history falls back to context popularity for a request
+without usable history, exactly as serving does. The report states the share
+of requests with history, so a model that rarely applies cannot look better
+than it is.
+
+## Gates
+
+A gate says that a model must beat the best of a set of baselines on a metric
+by at least a relative margin. Gates live in the config:
+
+```yaml
+gates:
+  - model: two_tower
+    metric: recall@100
+    baselines: [global_popularity, context_popularity]
+    min_lift: 0.10
+```
+
+The lift is `value / best_baseline − 1`, computed on the test split, all
+requests. The evaluation CLI writes the report and then exits with status 1 if
+any gate fails, so CI blocks a regression without anyone reading a table.
+`--no-gates` reports without failing.
+
+The current gates in `configs/retrieval.yaml`:
+
+| Gate | Result on synthetic data |
+|---|---|
+| ALS Recall@100 above popularity | +2.0% |
+| Two-tower Recall@100 at least 10% above popularity | +13.6% |
+| Two-tower Recall@100 at least 10% above ALS | +11.3% |
+
+## Reproducibility
+
+A report has two parts. Everything except `provenance` is a pure function of
+the snapshot and the config: the snapshot hash, the config and its hash,
+dataset statistics, split boundaries, every metric and every gate.
+`provenance` records the generation time, git commit, and library versions.
+
+`--check` runs the whole evaluation twice and fails unless the reproducible
+parts are identical. That covers DuckDB query order, bootstrap seeds, random
+baselines (seeded per request id, so order does not matter), ALS
+initialisation and two-tower training. Two-tower training is deterministic
+because it runs with fixed seeds, `torch.use_deterministic_algorithms`, a
+fixed thread count, and a single-threaded HNSW build for hard-negative mining.
+
+Only the markdown report is committed. The JSON includes `provenance`, which
+changes on every run, and CI uploads it as an artifact instead.
+
+## Commands
+
+```bash
+make evaluate              # baselines, configs/baseline.yaml -> reports/baseline.md
+make evaluate-retrieval    # ALS and two-tower, configs/retrieval.yaml -> reports/retrieval.md
+uv run python -m ranker.training.evaluate --config configs/retrieval.yaml --no-gates
+```

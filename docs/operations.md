@@ -1,0 +1,120 @@
+# Operations
+
+How to run the system, what it reports about itself, what CI checks, and what
+happens when each dependency fails.
+
+## Running locally
+
+```bash
+uv sync                  # all dependency groups: dev, offline, train
+make data popularity     # synthetic data and the popularity artifact
+make serve               # API with auto-reload on :8000
+make loadtest            # 200 RPS for 15 s against the running API
+```
+
+`docker compose up -d --build` starts the API with the services around it:
+
+| Service | Port | Used by |
+|---|---|---|
+| API | 8000 | — |
+| Redis 7.4 | 6379 | Result cache (`allkeys-lru`, 512 MB, no persistence) |
+| Redpanda 24.3 | 19092 | Kafka-compatible event stream |
+| MinIO | 9000, 9001 | Object storage, reserved for artifacts and snapshots |
+| MLflow 2.17 | 5000 | Experiment tracking, reserved for training runs |
+| Prometheus 3.1 | 9090 | Scrapes `/metrics` every 5 s |
+| Grafana 11.4 | 3000 | Dashboards over Prometheus |
+
+The compose API waits for Redis to be healthy and reports healthy itself only
+once `/readyz` returns 200.
+
+## Dependency groups
+
+| Group | Contents | Installed in |
+|---|---|---|
+| core | FastAPI, uvicorn, pydantic, redis, prometheus-client, NumPy, faiss-cpu | everywhere, including the image |
+| `dev` | pytest, ruff, mypy, httpx | development, CI |
+| `offline` | pyarrow, DuckDB, confluent-kafka | development, CI, data jobs |
+| `train` | PyTorch | development, CI, training jobs |
+
+The Dockerfile runs `uv sync --frozen --no-default-groups`, so the image gets
+only the core group. On Linux, PyTorch from PyPI is the CUDA build, about
+3 GB; it runs on CPU, and it never reaches the image.
+
+## Make targets
+
+| Target | Does |
+|---|---|
+| `setup` | `uv sync` |
+| `data` | Synthetic events to `data/events.jsonl` |
+| `popularity` | Popularity artifact from the events file |
+| `serve` | API with reload |
+| `test`, `test-fast` | Full suite; the suite without slow tests |
+| `lint` | ruff and the code-rule checker |
+| `type` | mypy |
+| `loadtest` | Open-loop load test |
+| `ingest`, `snapshot`, `contracts`, `evaluate` | The data pipeline, one step each |
+| `pipeline` | `data` through `evaluate` |
+| `evaluate-retrieval` | ALS and two-tower evaluation with gates |
+| `retrieval` | Build the two-tower artifact |
+| `kafka-produce`, `kafka-ingest`, `test-kafka` | The Kafka path |
+| `docker-up`, `docker-down` | Local stack |
+| `deploy` | `kubectl apply -k deploy/k8s` |
+
+## Metrics
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `ranker_requests_total` | counter | `endpoint`, `status` | HTTP requests by route template and status |
+| `ranker_request_latency_seconds` | histogram | `endpoint` | Server time per request |
+| `ranker_recommend_latency_seconds` | histogram | — | Time inside the recommend handler |
+| `ranker_items_returned` | histogram | — | Items per response |
+| `ranker_fallback_total` | counter | `reason` | Degraded responses by reason |
+| `ranker_shed_total` | counter | — | Requests rejected with 429 |
+| `ranker_cache_events_total` | counter | `result` | Cache hits and misses |
+| `ranker_cache_errors_total` | counter | `op`, `reason` | Cache failures, including calls skipped by the open breaker |
+| `ranker_cache_breaker_state` | gauge | `breaker` | 0 closed, 1 half-open, 2 open |
+| `ranker_ingest_events_total` | counter | `result` | Accepted, duplicate, or a rejection reason |
+| `ranker_ingest_batches_total` | counter | — | Batches written and committed |
+| `ranker_ingest_lag_seconds` | histogram | — | Ingestion time minus event time |
+
+Route templates rather than raw paths keep label cardinality bounded. The
+signals I would alert on first: fallback rate above 10% of responses, any
+sustained `ranker_shed_total` growth, the breaker gauge at 2, and p99 above
+the 50 ms budget.
+
+## Logs
+
+Every line is a JSON object with `ts`, `level`, `logger` and `msg`, plus
+structured fields. Records are queued by the calling thread and written by a
+background thread. The per-request `recommend` line is described in the
+[serving guide](serving.md#request-log).
+
+## CI
+
+`.github/workflows/ci.yml` runs four jobs.
+
+| Job | Checks |
+|---|---|
+| `test` | ruff, the code-rule checker, mypy, the full test suite, then a smoke test that builds an artifact, starts the API and calls it |
+| `data-pipeline` | Ingest, snapshot, contracts, baseline evaluation with `--check`, retrieval evaluation with gates and `--check`, and an artifact build with the parity check; reports uploaded |
+| `kafka` | Starts Redpanda and runs the Kafka integration test |
+| `image` | Builds the Docker image, starts it, and checks `/readyz` and a recommendation |
+
+The code-rule checker (`scripts/check_code_rules.py`) fails on any class or
+function without a docstring and on any import that is not at module level.
+
+## When things fail
+
+| Failure | What the service does | What you see |
+|---|---|---|
+| Redis down or slow | Breaker opens after 5 failures; Redis is skipped; one probe every 10 s | `ranker_cache_breaker_state` 2, `ranker_cache_errors_total`; latency unchanged |
+| Retrieval artifact missing | Serves popularity for everyone | `/v1/model` shows `retrieval: null`; log line at startup |
+| Retrieval artifact corrupt | Refuses it, serves popularity | Error log naming the file; `retrieval: null` |
+| Retriever raises | Popularity for that request, not cached | `fallback_reason=retrieval_error` |
+| Ranking raises | Global popularity, not cached | `fallback_reason=pipeline_error` |
+| Process saturated | Requests over budget skip ranking; above 256 in flight get 429 | `deadline_exceeded`, `ranker_shed_total` |
+| Popularity artifact missing | Unready (503), or refuses to start if required | `/readyz` reason |
+| Malformed events | Dead-lettered with a reason; ingestion continues | `ranker_ingest_events_total{result=…}`, dead-letter file or topic |
+| Ingestion crash mid-batch | Batch redelivered on restart; files overwritten, not duplicated | Same snapshot hash after recovery |
+| Snapshot altered on disk | Evaluation and training refuse it | `snapshot … is corrupt` |
+| A model misses a gate | Evaluation exits 1; CI fails | Gate table in the report |
