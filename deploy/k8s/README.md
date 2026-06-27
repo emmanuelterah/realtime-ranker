@@ -1,61 +1,121 @@
-# Cluster deployment
+# Deploying to Kubernetes
 
-## Prerequisites
+These manifests run the API as a horizontally scaled, non-root deployment
+with health probes, autoscaling and a disruption budget. They assume a cluster
+that already provides Redis and a registry you can push to.
 
-- A cluster with `metrics-server` (the HPA depends on it).
-- An image pushed to a registry you can pull from.
+## What gets deployed
 
-## 1. Build and push
+| Resource | Purpose |
+|---|---|
+| `Namespace` `ranker` | Isolates everything below |
+| `ConfigMap` `ranker-config` | Non-secret settings (`RANKER_*`) |
+| `Secret` `ranker-secrets` | Redis URL and the log salt; optional, created by you |
+| `Deployment` `ranker-api` | 3 replicas, rolling updates with no unavailable pods |
+| `Service` `ranker-api` | ClusterIP, port 80 to container port 8000 |
+| `HorizontalPodAutoscaler` | 3 to 12 replicas at 70% CPU |
+| `PodDisruptionBudget` | At least 2 pods during voluntary disruptions |
+
+### Probes
+
+| Probe | Path | Why |
+|---|---|---|
+| Startup | `/healthz`, every 2 s, up to 60 s | Gives the process time to load artifacts before liveness applies |
+| Liveness | `/healthz` | Restarts a process that can no longer answer HTTP |
+| Readiness | `/readyz` | Keeps a pod out of the Service until its popularity artifact is loaded |
+
+Liveness deliberately does not depend on Redis or the retrieval artifact. A
+Redis outage is handled inside the process by the circuit breaker; restarting
+pods because of it would turn a degraded service into an unavailable one.
+
+### Scaling
+
+One worker on one core handles about 330 requests per second before latency
+climbs. The pod requests 250m CPU and is limited to one core, and the HPA
+targets 70% utilisation, which leaves headroom for bursts. Scale-up reacts
+within 30 seconds; scale-down waits five minutes to avoid flapping. The HPA
+needs `metrics-server`.
+
+### Security
+
+Pods run as UID 10001 with `runAsNonRoot`, a read-only root filesystem, no
+privilege escalation and all Linux capabilities dropped. `/tmp` is an
+`emptyDir`.
+
+## Steps
+
+### 1. Build and push
 
 ```bash
-docker build -t ghcr.io/yourorg/realtime-ranker:0.1.0 .
-docker push ghcr.io/yourorg/realtime-ranker:0.1.0
+make retrieval                   # optional: bake in the two-tower artifact
+docker build -t ghcr.io/<you>/realtime-ranker:0.1.0 .
+docker push ghcr.io/<you>/realtime-ranker:0.1.0
 ```
 
-Update `deploy/k8s/kustomization.yaml` if your registry or tag differs.
+Set the image name and tag in `kustomization.yaml`. The image contains
+whatever is in `artifacts/` at build time: always the popularity artifact, and
+the retrieval artifact if you built one. It contains no training libraries.
 
-## 2. Create the secret
+### 2. Create the secret
 
 ```bash
 kubectl create namespace ranker
 kubectl create secret generic ranker-secrets -n ranker \
-  --from-literal=RANKER_REDIS_URL='redis://redis.ranker.svc.cluster.local:6379/0'
+  --from-literal=RANKER_REDIS_URL='redis://redis.ranker.svc.cluster.local:6379/0' \
+  --from-literal=RANKER_LOG_USER_SALT="$(openssl rand -hex 16)"
 ```
 
-`secret.example.yaml` is a template only — do not apply it with real values
-committed.
+`secret.example.yaml` documents the keys; do not commit real values. Without
+the secret the pods still start, with an in-memory cache and the default log
+salt.
 
-## 3. Apply
+### 3. Apply and wait
 
 ```bash
 kubectl apply -k deploy/k8s
 kubectl rollout status deployment/ranker-api -n ranker
 ```
 
-## 4. Verify
+### 4. Verify
 
 ```bash
 kubectl port-forward -n ranker svc/ranker-api 8080:80
 curl -s localhost:8080/readyz
+curl -s localhost:8080/v1/model
 curl -s -X POST localhost:8080/v1/recommend \
   -H 'content-type: application/json' \
-  -d '{"user_id":"u_000001","k":5}'
+  -d '{"user_id": "u_000001", "k": 5}'
 ```
 
-## Artifact strategy
+`/v1/model` shows which retrieval artifact, if any, each pod loaded.
 
-The image bakes in `artifacts/popularity.json`, so image tag == model version.
-To decouple them:
+## Configuration
 
-1. Train job writes the artifact to object storage with a content hash.
-2. The Deployment references the artifact URI in a ConfigMap.
-3. An init container pulls it into an `emptyDir` before the API starts.
-4. Rollback changes the URI, not the image.
+`configmap.yaml` sets the model version, log level, cache TTL, request budget
+(50 ms), in-flight limit (256) and artifact paths, and requires the popularity
+artifact (`RANKER_ALLOW_MISSING_ARTIFACT=false`), so a broken image fails its
+rollout instead of serving nothing. The full list of settings is in the
+[serving guide](../../docs/serving.md#configuration).
 
-## What is intentionally missing
+Pods carry `prometheus.io/scrape` annotations for `/metrics` on port 8000.
 
-- Ingress / TLS: environment-specific.
-- NetworkPolicy: add before exposing outside the cluster.
-- Redis: this manifest assumes it exists at `redis.ranker.svc.cluster.local`.
-  In production use a managed Redis with HA.
-- Vertical sizing: the limits here are a starting point, not a benchmark.
+## Artifacts and rollback
+
+Today the artifacts are baked into the image, so an image tag identifies a
+model and rolling back the Deployment rolls back the model with it. That is
+simple and atomic, but every retrain needs a new image.
+
+The next step is to decouple them: the build job uploads the artifact to
+object storage under its version, the ConfigMap names that version, and an
+init container downloads and verifies it into an `emptyDir` before the API
+starts. Rolling back then means changing one ConfigMap value.
+
+## Not included
+
+- **Ingress and TLS.** These depend on the cluster's ingress controller and
+  certificate setup.
+- **NetworkPolicy.** Add one before exposing the service outside the cluster.
+- **Redis.** The manifests expect it at `redis.ranker.svc.cluster.local`. In
+  production, use a managed, highly available Redis.
+- **Load-tested resource limits.** The requests and limits are a starting
+  point; set them from a load test on your nodes.
