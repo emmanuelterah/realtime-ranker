@@ -1,0 +1,20 @@
+# Decision records
+
+Each record captures one decision: the situation that forced it, what I chose,
+the alternatives I rejected and why, and what the choice costs. They are
+written at the time of the decision and amended rather than rewritten when
+things change, so the reasoning stays visible.
+
+| # | Decision | Status |
+|---|---|---|
+| [0001](0001-popularity-baseline-and-fallback.md) | Popularity as the first model and the permanent fallback | Accepted |
+| [0002](0002-fastapi-and-asgi-middleware.md) | FastAPI with pure ASGI middleware | Accepted |
+| [0003](0003-fail-open-cache-with-circuit-breaker.md) | A fail-open result cache behind a circuit breaker | Accepted |
+| [0004](0004-at-least-once-ingestion.md) | At-least-once ingestion with idempotent writes | Accepted |
+| [0005](0005-parquet-and-duckdb-offline-store.md) | Parquet and DuckDB for the offline store | Accepted |
+| [0006](0006-content-addressed-snapshots.md) | Content-addressed snapshots | Accepted |
+| [0007](0007-time-based-splits.md) | Time-based splits and a cold-start holdout | Accepted |
+| [0008](0008-two-tower-pytorch-numpy.md) | Two-tower retrieval, trained in PyTorch, served in NumPy | Accepted |
+| [0009](0009-faiss-hnsw.md) | faiss HNSW for nearest-neighbour search | Accepted |
+| [0010](0010-promotion-gates.md) | Promotion gates in configuration | Accepted |
+| [0011](0011-queued-request-logging.md) | Request logging off the request path | Accepted |
