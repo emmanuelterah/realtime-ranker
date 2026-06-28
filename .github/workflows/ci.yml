@@ -26,6 +26,9 @@ jobs:
       - name: Lint
         run: uv run ruff check src tests scripts
 
+      - name: Pylint
+        run: uv run pylint src tests scripts
+
       - name: Code rules (docstrings everywhere, top-level imports only)
         run: uv run python scripts/check_code_rules.py src tests scripts
 

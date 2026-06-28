@@ -129,8 +129,13 @@ docs/          design, component guides, decision records
 
 ## Code rules
 
-Every class and function has a docstring, and imports live at module level
-only. `scripts/check_code_rules.py` and ruff (`PLC0415`) enforce both in CI.
+Every class and function, and every non-empty module, has a docstring, and
+imports live at module level only. `scripts/check_code_rules.py` and ruff
+(`PLC0415`) enforce both in CI, and pylint runs clean with the settings in
+`pyproject.toml`. Arguments an interface requires but an implementation does
+not use are released with `del`. The three places that deliberately catch
+every exception (the fail-open Redis call, the pipeline's retrieval fallback
+and the handler's last-resort fallback) carry an explicit pylint pragma.
 Nothing under `ranker.serving`, `ranker.retrieval` or `ranker.common` imports
 training or offline packages, which keeps PyTorch, DuckDB and pyarrow out of
 the serving image.

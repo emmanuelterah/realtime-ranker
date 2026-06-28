@@ -32,7 +32,7 @@ once `/readyz` returns 200.
 | Group | Contents | Installed in |
 |---|---|---|
 | core | FastAPI, uvicorn, pydantic, redis, prometheus-client, NumPy, faiss-cpu | everywhere, including the image |
-| `dev` | pytest, ruff, mypy, httpx | development, CI |
+| `dev` | pytest, ruff, mypy, pylint, httpx | development, CI |
 | `offline` | pyarrow, DuckDB, confluent-kafka | development, CI, data jobs |
 | `train` | PyTorch | development, CI, training jobs |
 
@@ -49,7 +49,7 @@ only the core group. On Linux, PyTorch from PyPI is the CUDA build, about
 | `popularity` | Popularity artifact from the events file |
 | `serve` | API with reload |
 | `test`, `test-fast` | Full suite; the suite without slow tests |
-| `lint` | ruff and the code-rule checker |
+| `lint` | ruff, pylint and the code-rule checker |
 | `type` | mypy |
 | `loadtest` | Open-loop load test |
 | `ingest`, `snapshot`, `contracts`, `evaluate` | The data pipeline, one step each |
@@ -95,7 +95,7 @@ background thread. The per-request `recommend` line is described in the
 
 | Job | Checks |
 |---|---|
-| `test` | ruff, the code-rule checker, mypy, the full test suite, then a smoke test that builds an artifact, starts the API and calls it |
+| `test` | ruff, pylint, the code-rule checker, mypy, the full test suite, then a smoke test that builds an artifact, starts the API and calls it |
 | `data-pipeline` | Ingest, snapshot, contracts, baseline evaluation with `--check`, retrieval evaluation with gates and `--check`, and an artifact build with the parity check; reports uploaded |
 | `kafka` | Starts Redpanda and runs the Kafka integration test |
 | `image` | Builds the Docker image, starts it, and checks `/readyz` and a recommendation |

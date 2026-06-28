@@ -23,6 +23,7 @@ dev = [
     "httpx>=0.28",
     "ruff>=0.8",
     "mypy>=1.13",
+    "pylint>=3.3",
 ]
 # Ingestion, offline store and evaluation. Not installed in the serving image.
 offline = [
@@ -69,3 +70,22 @@ python_version = "3.12"
 warn_unused_ignores = true
 ignore_missing_imports = true
 files = ["src"]
+
+[tool.pylint.main]
+py-version = "3.12"
+jobs = 0
+# faiss is a SWIG binding whose Python wrappers pylint cannot introspect.
+ignored-modules = ["faiss"]
+
+[tool.pylint.design]
+max-args = 8
+max-positional-arguments = 6
+max-locals = 25
+max-attributes = 20
+
+[tool.pylint.format]
+max-line-length = 100
+
+[tool.pylint."messages control"]
+# Dataclasses, Protocols, test doubles and ASGI middleware are small classes by design.
+disable = ["too-few-public-methods"]
