@@ -1,3 +1,5 @@
+"""Shared fixtures: synthetic events, popularity and retrieval artifacts, settings."""
+
 from __future__ import annotations
 
 import json
@@ -13,8 +15,8 @@ from ranker.training.config import TwoTowerConfig
 from ranker.training.two_tower import to_artifact, train
 
 
-@pytest.fixture(scope="session")
-def events_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+@pytest.fixture(name="events_path", scope="session")
+def fixture_events_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A small deterministic synthetic event file, shared by the session."""
     path = tmp_path_factory.mktemp("data") / "events.jsonl"
     write_jsonl(
@@ -24,8 +26,8 @@ def events_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return path
 
 
-@pytest.fixture(scope="session")
-def artifact_path(events_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+@pytest.fixture(name="artifact_path", scope="session")
+def fixture_artifact_path(events_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A popularity artifact built from ``events_path``."""
     artifact = build(events_path, half_life_days=7.0)
     path = tmp_path_factory.mktemp("artifacts") / "popularity.json"
@@ -33,8 +35,8 @@ def artifact_path(events_path: Path, tmp_path_factory: pytest.TempPathFactory) -
     return path
 
 
-@pytest.fixture
-def settings(artifact_path: Path, tmp_path: Path) -> Settings:
+@pytest.fixture(name="settings")
+def fixture_settings(artifact_path: Path, tmp_path: Path) -> Settings:
     """Service settings pointing at the test artifact, with Redis and retrieval disabled."""
     return Settings(
         _env_file=None,
@@ -46,8 +48,8 @@ def settings(artifact_path: Path, tmp_path: Path) -> Settings:
     )
 
 
-@pytest.fixture(scope="session")
-def retrieval_dir(events_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+@pytest.fixture(name="retrieval_dir", scope="session")
+def fixture_retrieval_dir(events_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A small two-tower artifact trained on ``events_path``."""
     events = [e for e in iter_events(events_path) if e["event_type"] != "impression"]
     for e in events:

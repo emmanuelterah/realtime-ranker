@@ -1,3 +1,5 @@
+"""Tests for the popularity store and its lookup ladder."""
+
 from __future__ import annotations
 
 import json
@@ -47,7 +49,7 @@ def test_exclusion_can_empty_a_bucket_without_failing() -> None:
     """Excluding everything returns an empty list, not an error."""
     store = PopularityStore(global_table=[("i1", 1.0)], version="t", loaded=True)
     items, bucket = store.recommend("home", "en-US", 5, exclude=["i1"])
-    assert items == []
+    assert not items
     assert bucket == "empty"
 
 

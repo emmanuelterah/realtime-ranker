@@ -1,3 +1,5 @@
+"""Tests for the ingestion runner, offline store and snapshots."""
+
 from __future__ import annotations
 
 import json
@@ -49,8 +51,8 @@ def _ingest(src: Path, root: Path, batch_size: int = 4) -> IngestionRunner:
     return runner
 
 
-@pytest.fixture
-def mixed(tmp_path: Path) -> Path:
+@pytest.fixture(name="mixed")
+def fixture_mixed(tmp_path: Path) -> Path:
     """An input with valid events, a malformed line, a contract violation and a duplicate."""
     lines = [json.dumps(_event(i, day=1 + i % 2)) for i in range(10)]
     lines += [
@@ -151,6 +153,7 @@ class FlakySource:
 
     def poll(self, max_messages: int, timeout_s: float) -> list[Message]:
         """Return the next ``max_messages`` messages."""
+        del timeout_s
         out, self._messages = self._messages[:max_messages], self._messages[max_messages:]
         self.exhausted = not self._messages
         return out

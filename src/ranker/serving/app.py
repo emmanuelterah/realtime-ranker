@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import time
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from ranker import __version__
@@ -73,191 +74,201 @@ def load_retriever(cfg: Settings) -> Retriever | None:
     return Retriever(artifact, cfg.retrieval_history_len)
 
 
+router = APIRouter()
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    """Load the artifacts and cache; close the cache on shutdown."""
+    cfg: Settings = application.state.settings
+    store = PopularityStore.load(cfg.popularity_path, allow_missing=cfg.allow_missing_artifact)
+    cache = build_cache(cfg)
+    application.state.pipeline = RankingPipeline(
+        store, cfg.model_version, load_retriever(cfg), cfg.retrieval_candidates
+    )
+    application.state.cache = cache
+    application.state.started_at = time.time()
+    if store.loaded:
+        get_logger().info(
+            "artifact loaded",
+            extra={
+                "fields": {
+                    "version": store.version,
+                    "path": str(cfg.popularity_path),
+                    "items": store.item_count,
+                }
+            },
+        )
+    else:
+        get_logger().warning(
+            "artifact missing; service will be unready",
+            extra={"fields": {"path": str(cfg.popularity_path)}},
+        )
+    try:
+        yield
+    finally:
+        await cache.close()
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the FastAPI application."""
     cfg = settings or Settings()
     configure_logging(cfg.log_level)
-    log = get_logger()
-
-    @asynccontextmanager
-    async def lifespan(app: FastAPI):
-        """Load the artifact and cache; close the cache on shutdown."""
-        store = PopularityStore.load(cfg.popularity_path, allow_missing=cfg.allow_missing_artifact)
-        cache = build_cache(cfg)
-
-        app.state.settings = cfg
-        app.state.pipeline = RankingPipeline(
-            store, cfg.model_version, load_retriever(cfg), cfg.retrieval_candidates
-        )
-        app.state.cache = cache
-        app.state.started_at = time.time()
-
-        if store.loaded:
-            log.info(
-                "artifact loaded",
-                extra={
-                    "fields": {
-                        "version": store.version,
-                        "path": str(cfg.popularity_path),
-                        "items": store.item_count,
-                    }
-                },
-            )
-        else:
-            log.warning(
-                "artifact missing; service will be unready",
-                extra={"fields": {"path": str(cfg.popularity_path)}},
-            )
-        try:
-            yield
-        finally:
-            await cache.close()
-
-    app = FastAPI(title="realtime-ranker", version=__version__, lifespan=lifespan)
-
-    app.add_middleware(
+    application = FastAPI(title="realtime-ranker", version=__version__, lifespan=lifespan)
+    application.state.settings = cfg
+    application.add_middleware(
         ObserveMiddleware, max_inflight=cfg.max_inflight, shed_paths=(RECOMMEND_PATH,)
     )
+    application.include_router(router)
+    return application
 
-    @app.get("/healthz")
-    async def healthz() -> dict[str, str]:
-        """Liveness."""
-        return {"status": "ok"}
 
-    @app.get("/readyz")
-    async def readyz(request: Request, response: Response) -> dict[str, Any]:
-        """Readiness: 503 until an artifact is loaded."""
-        pipeline: RankingPipeline = request.app.state.pipeline
-        if not pipeline.ready:
-            response.status_code = 503
-            return {"status": "not_ready", "reason": "artifact not loaded"}
-        return {
-            "status": "ready",
-            "model_version": pipeline.model_version,
-            "uptime_s": round(time.time() - request.app.state.started_at, 1),
-        }
+@router.get("/healthz")
+async def healthz() -> dict[str, str]:
+    """Liveness."""
+    return {"status": "ok"}
 
-    @app.get("/metrics")
-    async def metrics() -> Response:
-        """Prometheus exposition of every registered metric."""
-        return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
-    @app.get("/v1/model")
-    async def model_info(request: Request) -> dict[str, Any]:
-        """Which model and artifact are serving, plus the cache backend in use."""
-        pipeline: RankingPipeline = request.app.state.pipeline
-        return {
-            "model_version": pipeline.model_version,
-            "artifact_version": pipeline.artifact_version,
-            "loaded": pipeline.ready,
-            "meta": pipeline.artifact_meta,
-            "cache_backend": request.app.state.cache.backend,
-            "retrieval": (
-                {
-                    k: pipeline.retriever.artifact.manifest.get(k)
-                    for k in ("version", "items", "users", "dim", "snapshot_id", "config_hash")
-                }
-                if pipeline.retriever
-                else None
-            ),
-        }
+@router.get("/readyz")
+async def readyz(request: Request, response: Response) -> dict[str, Any]:
+    """Readiness: 503 until an artifact is loaded."""
+    pipeline: RankingPipeline = request.app.state.pipeline
+    if not pipeline.ready:
+        response.status_code = 503
+        return {"status": "not_ready", "reason": "artifact not loaded"}
+    return {
+        "status": "ready",
+        "model_version": pipeline.model_version,
+        "uptime_s": round(time.time() - request.app.state.started_at, 1),
+    }
 
-    @app.post(RECOMMEND_PATH, response_model=RecommendResponse)
-    async def recommend(
-        req: RecommendRequest, request: Request, response: Response
-    ) -> RecommendResponse:
-        """Ranked items from cache, else the pipeline; global popularity on error or deadline."""
-        pipeline: RankingPipeline = request.app.state.pipeline
-        cache: ResultCache = request.app.state.cache
 
-        if not pipeline.ready:
-            raise HTTPException(status_code=503, detail="no model artifact loaded")
+@router.get("/metrics")
+async def metrics() -> Response:
+    """Prometheus exposition of every registered metric."""
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
-        started = time.perf_counter()
-        deadline = request.state.started + cfg.request_timeout_ms / 1000
-        key = _cache_key(req, pipeline.model_version)
-        cached = await cache.get(key)
-        cache_ms = (time.perf_counter() - started) * 1000
 
-        result: RecommendResult
-        if cached is not None:
-            CACHE_EVENTS.labels("hit").inc()
-            result = RecommendResult(
-                items=[RankedItem(**row) for row in cached["items"]],
-                bucket=cached["bucket"],
-                fallback_reason=cached.get("fallback_reason"),
-                candidate_count=cached.get("candidate_count", 0),
-            )
-            cache_state = "hit"
-        else:
-            CACHE_EVENTS.labels("miss").inc()
-            cache_state = "miss"
-            if time.perf_counter() >= deadline:
-                result = pipeline.global_fallback(req.k, req.exclude_items, REASON_DEADLINE)
-            else:
-                try:
-                    result = pipeline.recommend(req.context, req.k, req.exclude_items, req.user_id)
-                except Exception:
-                    log.exception(
-                        "pipeline failed; serving global popularity",
-                        extra={"fields": {"request_id": request.state.request_id}},
-                    )
-                    result = pipeline.global_fallback(req.k, req.exclude_items)
-            if result.fallback_reason not in FALLBACK_NOT_CACHED and time.perf_counter() < deadline:
-                await cache.set(
-                    key,
-                    {
-                        "items": [i.model_dump() for i in result.items],
-                        "bucket": result.bucket,
-                        "fallback_reason": result.fallback_reason,
-                        "candidate_count": result.candidate_count,
-                    },
-                )
+@router.get("/v1/model")
+async def model_info(request: Request) -> dict[str, Any]:
+    """Which model and artifacts are serving, plus the cache backend in use."""
+    pipeline: RankingPipeline = request.app.state.pipeline
+    retrieval = None
+    if pipeline.retriever:
+        manifest = pipeline.retriever.artifact.manifest
+        keys = ("version", "items", "users", "dim", "snapshot_id", "config_hash")
+        retrieval = {k: manifest.get(k) for k in keys}
+    return {
+        "model_version": pipeline.model_version,
+        "artifact_version": pipeline.artifact_version,
+        "loaded": pipeline.ready,
+        "meta": pipeline.artifact_meta,
+        "cache_backend": request.app.state.cache.backend,
+        "retrieval": retrieval,
+    }
 
-        elapsed_ms = (time.perf_counter() - started) * 1000
-        rank_ms = elapsed_ms - cache_ms
-        RECOMMEND_LATENCY.observe(elapsed_ms / 1000)
-        ITEMS_RETURNED.observe(len(result.items))
-        if result.fallback_reason:
-            FALLBACK_COUNT.labels(result.fallback_reason).inc()
-            response.headers["X-Fallback"] = result.fallback_reason
 
-        response.headers["X-Cache"] = cache_state
-        response.headers["X-Bucket"] = result.bucket
+def _from_cache(cached: dict[str, Any]) -> RecommendResult:
+    """Rebuild a result stored by ``_to_cache``."""
+    return RecommendResult(
+        items=[RankedItem(**row) for row in cached["items"]],
+        bucket=cached["bucket"],
+        fallback_reason=cached.get("fallback_reason"),
+        candidate_count=cached.get("candidate_count", 0),
+    )
 
-        log.info(
-            "recommend",
-            extra={
-                "fields": {
-                    "request_id": request.state.request_id,
-                    "user_hash": hash_user(req.user_id, cfg.log_user_salt),
-                    "surface": req.context.surface,
-                    "device": req.context.device,
-                    "locale": req.context.locale,
-                    "model_version": pipeline.model_version,
-                    "bucket": result.bucket,
-                    "candidate_count": result.candidate_count,
-                    "fallback_used": result.fallback_used,
-                    "fallback_reason": result.fallback_reason,
-                    "cache": cache_state,
-                    "items": [[i.item_id, i.score] for i in result.items],
-                    "cache_ms": round(cache_ms, 3),
-                    "rank_ms": round(rank_ms, 3),
-                    "latency_ms": round(elapsed_ms, 3),
-                }
-            },
+
+def _to_cache(result: RecommendResult) -> dict[str, Any]:
+    """JSON-safe form of a result."""
+    return {
+        "items": [i.model_dump() for i in result.items],
+        "bucket": result.bucket,
+        "fallback_reason": result.fallback_reason,
+        "candidate_count": result.candidate_count,
+    }
+
+
+def _rank(
+    pipeline: RankingPipeline, req: RecommendRequest, deadline: float, request_id: str
+) -> RecommendResult:
+    """Pipeline result, or global popularity if the deadline has passed or the pipeline raises."""
+    if time.perf_counter() >= deadline:
+        return pipeline.global_fallback(req.k, req.exclude_items, REASON_DEADLINE)
+    try:
+        return pipeline.recommend(req.context, req.k, req.exclude_items, req.user_id)
+    except Exception:  # pylint: disable=broad-exception-caught
+        get_logger().exception(
+            "pipeline failed; serving global popularity",
+            extra={"fields": {"request_id": request_id}},
         )
+        return pipeline.global_fallback(req.k, req.exclude_items)
 
-        return RecommendResponse(
-            request_id=request.state.request_id,
-            model_version=pipeline.model_version,
-            items=result.items,
-            fallback_used=result.fallback_used,
-            fallback_reason=result.fallback_reason,
-            latency_ms=round(elapsed_ms, 3),
-        )
 
-    return app
+@router.post(RECOMMEND_PATH, response_model=RecommendResponse)
+async def recommend(
+    req: RecommendRequest, request: Request, response: Response
+) -> RecommendResponse:
+    """Ranked items from cache, else the pipeline; global popularity on error or deadline."""
+    cfg: Settings = request.app.state.settings
+    pipeline: RankingPipeline = request.app.state.pipeline
+    cache: ResultCache = request.app.state.cache
+    if not pipeline.ready:
+        raise HTTPException(status_code=503, detail="no model artifact loaded")
+
+    started = time.perf_counter()
+    deadline = request.state.started + cfg.request_timeout_ms / 1000
+    key = _cache_key(req, pipeline.model_version)
+    cached = await cache.get(key)
+    cache_ms = (time.perf_counter() - started) * 1000
+    cache_state = "miss" if cached is None else "hit"
+    CACHE_EVENTS.labels(cache_state).inc()
+
+    if cached is not None:
+        result = _from_cache(cached)
+    else:
+        result = _rank(pipeline, req, deadline, request.state.request_id)
+        if result.fallback_reason not in FALLBACK_NOT_CACHED and time.perf_counter() < deadline:
+            await cache.set(key, _to_cache(result))
+
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    RECOMMEND_LATENCY.observe(elapsed_ms / 1000)
+    ITEMS_RETURNED.observe(len(result.items))
+    if result.fallback_reason:
+        FALLBACK_COUNT.labels(result.fallback_reason).inc()
+        response.headers["X-Fallback"] = result.fallback_reason
+    response.headers["X-Cache"] = cache_state
+    response.headers["X-Bucket"] = result.bucket
+
+    get_logger().info(
+        "recommend",
+        extra={
+            "fields": {
+                "request_id": request.state.request_id,
+                "user_hash": hash_user(req.user_id, cfg.log_user_salt),
+                "surface": req.context.surface,
+                "device": req.context.device,
+                "locale": req.context.locale,
+                "model_version": pipeline.model_version,
+                "bucket": result.bucket,
+                "candidate_count": result.candidate_count,
+                "fallback_used": result.fallback_used,
+                "fallback_reason": result.fallback_reason,
+                "cache": cache_state,
+                "items": [[i.item_id, i.score] for i in result.items],
+                "cache_ms": round(cache_ms, 3),
+                "rank_ms": round(elapsed_ms - cache_ms, 3),
+                "latency_ms": round(elapsed_ms, 3),
+            }
+        },
+    )
+    return RecommendResponse(
+        request_id=request.state.request_id,
+        model_version=pipeline.model_version,
+        items=result.items,
+        fallback_used=result.fallback_used,
+        fallback_reason=result.fallback_reason,
+        latency_ms=round(elapsed_ms, 3),
+    )
 
 
 app = create_app()

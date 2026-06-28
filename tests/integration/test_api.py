@@ -1,3 +1,5 @@
+"""HTTP API tests against the full app lifespan."""
+
 from __future__ import annotations
 
 import json
@@ -11,8 +13,8 @@ from ranker.common.config import Settings
 from ranker.serving.app import create_app, hash_user
 
 
-@pytest.fixture
-def client(settings: Settings) -> TestClient:
+@pytest.fixture(name="client")
+def fixture_client(settings: Settings) -> TestClient:
     """A TestClient running the full app lifespan against the test artifact."""
     with TestClient(create_app(settings)) as test_client:
         yield test_client

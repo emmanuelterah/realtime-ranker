@@ -1,3 +1,5 @@
+"""Tests for the result caches and the circuit breaker."""
+
 from __future__ import annotations
 
 import asyncio
@@ -45,6 +47,7 @@ class FakeRedis:
 
     async def setex(self, key: str, ttl: int, value: str) -> None:
         """Async SETEX (TTL ignored)."""
+        del ttl
         await self._maybe_fail()
         self.data[key] = value
 

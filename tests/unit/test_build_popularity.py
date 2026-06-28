@@ -1,3 +1,5 @@
+"""Tests for the popularity artifact builder."""
+
 from __future__ import annotations
 
 import json

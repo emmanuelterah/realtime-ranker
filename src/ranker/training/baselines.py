@@ -53,7 +53,7 @@ class RandomModel:
 
     def fit(self, events: list[dict[str, Any]], as_of: datetime) -> None:
         """Nothing to learn."""
-        return None
+        del events, as_of
 
     def rank(self, request: EvalRequest, k: int) -> list[str]:
         """A random sample of ``k`` catalog items, the same every time for a request."""

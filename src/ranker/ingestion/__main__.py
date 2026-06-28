@@ -16,10 +16,10 @@ from confluent_kafka import Producer
 
 from ranker.common.config import Settings
 from ranker.common.logging import configure_logging
-from ranker.ingestion.dead_letter import DeadLetterSink, FileDeadLetter, KafkaDeadLetter
+from ranker.ingestion.dead_letter import FileDeadLetter, KafkaDeadLetter
 from ranker.ingestion.producer import ensure_topics, replay
 from ranker.ingestion.runner import IngestionRunner
-from ranker.ingestion.sources import FileSource, KafkaSource, Source
+from ranker.ingestion.sources import FileSource, KafkaSource
 from ranker.ingestion.validate import Validator
 from ranker.offline.store import OfflineStore
 
@@ -38,9 +38,8 @@ def _start(args: argparse.Namespace) -> str | int | None:
     return args.from_offset
 
 
-def main() -> None:
-    """Parse arguments and run file ingestion, Kafka ingestion, or a Kafka replay."""
-    cfg = Settings()
+def build_parser(cfg: Settings) -> argparse.ArgumentParser:
+    """Argument parser with ``file``, ``kafka`` and ``produce`` subcommands."""
     parser = argparse.ArgumentParser(prog="python -m ranker.ingestion")
     sub = parser.add_subparsers(dest="mode", required=True)
 
@@ -82,50 +81,70 @@ def main() -> None:
     p.add_argument("--topic", default=cfg.kafka_topic)
     p.add_argument("--rate", type=float, default=None, help="events/second (default: max)")
     p.add_argument("--limit", type=int, default=None)
+    return parser
 
-    args = parser.parse_args()
+
+def run_produce(args: argparse.Namespace) -> None:
+    """Replay a file into Kafka."""
+    ensure_topics(args.bootstrap, [args.topic, f"{args.topic}.dlq"])
+    producer = Producer({"bootstrap.servers": args.bootstrap, "linger.ms": 20})
+    sent = replay(producer, args.input, args.topic, rate=args.rate, limit=args.limit)
+    print(f"produced {sent} events to {args.topic}")
+
+
+def file_runner(
+    args: argparse.Namespace, store: OfflineStore, validator: Validator
+) -> IngestionRunner:
+    """Runner for a JSONL file, resetting the store first if asked."""
+    dead_letter_path = args.dead_letter or args.root / "dead_letter.jsonl"
+    if args.reset:
+        shutil.rmtree(store.events_dir, ignore_errors=True)
+        dead_letter_path.unlink(missing_ok=True)
+    return IngestionRunner(
+        FileSource(args.input, start_line=args.start_line),
+        store,
+        validator,
+        FileDeadLetter(dead_letter_path),
+        batch_size=args.batch_size,
+    )
+
+
+def kafka_runner(
+    args: argparse.Namespace, store: OfflineStore, validator: Validator
+) -> IngestionRunner:
+    """Runner for a Kafka topic, dead-lettering to ``<topic>.dlq``."""
+    ensure_topics(args.bootstrap, [args.topic, f"{args.topic}.dlq"])
+    runner = IngestionRunner(
+        KafkaSource.connect(args.bootstrap, args.topic, args.group, _start(args)),
+        store,
+        validator,
+        KafkaDeadLetter(Producer({"bootstrap.servers": args.bootstrap}), f"{args.topic}.dlq"),
+        batch_size=args.batch_size,
+        max_batch_age_s=args.max_batch_age,
+    )
+    runner.install_signal_handlers()
+    return runner
+
+
+def main() -> None:
+    """Parse arguments and run file ingestion, Kafka ingestion, or a Kafka replay."""
+    cfg = Settings()
+    args = build_parser(cfg).parse_args()
     configure_logging(cfg.log_level)
-
     if args.mode == "produce":
-        ensure_topics(args.bootstrap, [args.topic, f"{args.topic}.dlq"])
-        producer = Producer({"bootstrap.servers": args.bootstrap, "linger.ms": 20})
-        sent = replay(producer, args.input, args.topic, rate=args.rate, limit=args.limit)
-        print(f"produced {sent} events to {args.topic}")
+        run_produce(args)
         return
 
     store = OfflineStore(args.root)
     validator = Validator(None if args.no_catalog else _catalog(args.catalog))
-    source: Source
-    dead_letter: DeadLetterSink
     if args.mode == "file":
-        dead_letter_path = args.dead_letter or args.root / "dead_letter.jsonl"
-        if args.reset:
-            shutil.rmtree(store.events_dir, ignore_errors=True)
-            dead_letter_path.unlink(missing_ok=True)
-        source = FileSource(args.input, start_line=args.start_line)
-        dead_letter = FileDeadLetter(dead_letter_path)
-        runner = IngestionRunner(source, store, validator, dead_letter, batch_size=args.batch_size)
-        stats = runner.run(max_messages=args.max_messages)
+        stats = file_runner(args, store, validator).run(max_messages=args.max_messages)
     else:
-        ensure_topics(args.bootstrap, [args.topic, f"{args.topic}.dlq"])
-        source = KafkaSource.connect(args.bootstrap, args.topic, args.group, _start(args))
-        dead_letter = KafkaDeadLetter(
-            Producer({"bootstrap.servers": args.bootstrap}), f"{args.topic}.dlq"
+        stats = kafka_runner(args, store, validator).run(
+            idle_timeout_s=args.idle_timeout, max_messages=args.max_messages
         )
-        runner = IngestionRunner(
-            source,
-            store,
-            validator,
-            dead_letter,
-            batch_size=args.batch_size,
-            max_batch_age_s=args.max_batch_age,
-        )
-        runner.install_signal_handlers()
-        stats = runner.run(idle_timeout_s=args.idle_timeout, max_messages=args.max_messages)
-
-    summary = stats.summary()
     print(f"ingested into {store.events_dir}")
-    for key, value in summary.items():
+    for key, value in stats.summary().items():
         print(f"  {key:14s} {value}")
 
 

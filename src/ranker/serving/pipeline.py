@@ -118,7 +118,7 @@ class RankingPipeline:
             return self._popularity(context, k, excluded)
         try:
             hits = self._retriever.retrieve(user_id, context, self._candidates + len(excluded))
-        except Exception:
+        except Exception:  # pylint: disable=broad-exception-caught
             get_logger().exception("retrieval failed; serving popularity")
             return replace(
                 self._popularity(context, k, excluded), fallback_reason=REASON_RETRIEVAL_ERROR

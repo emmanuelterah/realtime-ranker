@@ -6,7 +6,6 @@ python -m ranker.offline.snapshot --root data/offline
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
@@ -18,6 +17,7 @@ import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from ranker.common.hashing import sha256_file
 from ranker.offline.store import EVENT_SCHEMA, PARQUET_OPTIONS, OfflineStore
 
 LATEST = "LATEST"
@@ -45,15 +45,6 @@ class Manifest:
         return json.dumps(asdict(self), indent=2, sort_keys=True)
 
 
-def _sha256(path: Path) -> str:
-    """SHA-256 of a file, read in 1 MiB chunks."""
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def create_snapshot(root: Path) -> tuple[Path, Manifest]:
     """Write a deduplicated, sorted snapshot and point ``LATEST`` at it."""
     store = OfflineStore(root)
@@ -79,7 +70,7 @@ def create_snapshot(root: Path) -> tuple[Path, Manifest]:
     snapshots.mkdir(parents=True, exist_ok=True)
     tmp = snapshots / ".events.parquet.tmp"
     pq.write_table(table, tmp, row_group_size=SNAPSHOT_ROW_GROUP, **PARQUET_OPTIONS)
-    digest = _sha256(tmp)
+    digest = sha256_file(tmp)
     snapshot_id = digest[:16]
 
     con.register("snap", table)
@@ -133,7 +124,7 @@ def load_manifest(directory: Path) -> Manifest:
 def verify_snapshot(directory: Path) -> Manifest:
     """Refuse to train on a snapshot whose bytes no longer match its manifest."""
     manifest = load_manifest(directory)
-    actual = _sha256(directory / "events.parquet")
+    actual = sha256_file(directory / "events.parquet")
     if actual != manifest.sha256:
         raise SystemExit(
             f"snapshot {directory.name} is corrupt: sha256 {actual} != {manifest.sha256}"

@@ -7,9 +7,12 @@ import json
 import random
 from collections import Counter
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from ranker.data.events import distractor_slots, impression_event, interaction_event
 
 SURFACES = ("home_feed", "search", "item_page")
 LOCALES = ("en-US", "en-GB", "de-DE")
@@ -23,9 +26,90 @@ def _zipf_weights(n: int, exponent: float = 1.15) -> list[float]:
     return [1.0 / ((i + 1) ** exponent) for i in range(n)]
 
 
-def _iso(ts: datetime) -> str:
-    """Format a datetime in UTC as ISO 8601 with a ``Z`` suffix."""
-    return ts.astimezone(UTC).isoformat().replace("+00:00", "Z")
+@dataclass(frozen=True)
+class _Catalog:
+    """Item ids, Zipf weights, and item indexes per category."""
+
+    item_ids: list[str]
+    weights: list[float]
+    by_category: dict[int, list[int]]
+
+    @classmethod
+    def build(cls, items: int) -> _Catalog:
+        """Catalog of ``items`` items spread round-robin over the categories."""
+        by_category: dict[int, list[int]] = {}
+        for idx in range(items):
+            by_category.setdefault(idx % CATEGORIES, []).append(idx)
+        return cls([f"i_{idx:06d}" for idx in range(items)], _zipf_weights(items), by_category)
+
+
+@dataclass(frozen=True)
+class _User:
+    """A synthetic user's fixed attributes."""
+
+    index: int
+    affinity: int
+    surface: str
+    context: dict[str, str]
+
+    @property
+    def user_id(self) -> str:
+        """Canonical user id."""
+        return f"u_{self.index:06d}"
+
+
+def _request_events(
+    rng: random.Random, catalog: _Catalog, user: _User, seq: int, ts: datetime
+) -> Iterator[dict[str, Any]]:
+    """One request: an impression slate, a view of the target, maybe a cart and a purchase."""
+    items = len(catalog.item_ids)
+    request_id = f"req_{user.index:06d}_{seq:04d}"
+    if rng.random() < 0.70:
+        pool = catalog.by_category[user.affinity]
+        target = rng.choices(pool, weights=[catalog.weights[i] for i in pool], k=1)[0]
+    else:
+        target = rng.choices(range(items), weights=catalog.weights, k=1)[0]
+    target_id = catalog.item_ids[target]
+
+    block = min(rng.randint(8, 12), items)
+    position = rng.randint(1, block)
+    distractors: set[int] = set()
+    while len(distractors) < block - 1:
+        cand = rng.choices(range(items), weights=catalog.weights, k=1)[0]
+        if cand != target:
+            distractors.add(cand)
+
+    shown = [(catalog.item_ids[c], slot) for c, slot in distractor_slots(distractors, position)]
+    for item_id, slot in [*shown, (target_id, position)]:
+        yield impression_event(
+            event_id=f"evt_imp_{request_id}_{slot:03d}",
+            request_id=request_id,
+            user_id=user.user_id,
+            item_id=item_id,
+            position=slot,
+            surface=user.surface,
+            context=dict(user.context),
+            ts=ts,
+        )
+
+    def outcome(kind: str, suffix: str, at: datetime) -> dict[str, Any]:
+        """An interaction with the target item."""
+        return interaction_event(
+            event_id=f"evt_{user.index:06d}_{seq:04d}_{suffix}",
+            event_type=kind,
+            user_id=user.user_id,
+            item_id=target_id,
+            surface=user.surface,
+            context=dict(user.context),
+            ts=at,
+        )
+
+    view_ts = ts + timedelta(seconds=rng.uniform(2, 30))
+    yield outcome("view", "view", view_ts)
+    if rng.random() < 0.08:
+        yield outcome("add_to_cart", "cart", view_ts + timedelta(seconds=rng.uniform(5, 120)))
+    if rng.random() < 0.03:
+        yield outcome("transaction", "txn", view_ts + timedelta(seconds=rng.uniform(60, 3_600)))
 
 
 def generate(
@@ -39,138 +123,21 @@ def generate(
 ) -> Iterator[dict[str, Any]]:
     """Yield impressions, views, add-to-carts and transactions ending at ``end``."""
     rng = random.Random(seed)
-    end = (end if end.tzinfo else end.replace(tzinfo=UTC)).astimezone(UTC)
-    end = end.replace(microsecond=0)
+    end = (end if end.tzinfo else end.replace(tzinfo=UTC)).astimezone(UTC).replace(microsecond=0)
     start = end - timedelta(days=days)
-
-    item_ids = [f"i_{idx:06d}" for idx in range(items)]
-    weights = _zipf_weights(items)
-    by_category: dict[int, list[int]] = {}
-    for idx in range(items):
-        by_category.setdefault(idx % CATEGORIES, []).append(idx)
+    catalog = _Catalog.build(items)
 
     for user_idx in range(users):
-        user_id = f"u_{user_idx:06d}"
         affinity = rng.randrange(CATEGORIES)
         device = rng.choice(DEVICES)
         surface = rng.choice(SURFACES)
         locale = rng.choice(LOCALES)
+        user = _User(user_idx, affinity, surface, {"locale": locale, "device": device})
 
         n_events = max(1, int(rng.gauss(events_per_user, events_per_user * 0.3)))
         offsets = sorted(rng.uniform(0, days * 86_400) for _ in range(n_events))
-
         for seq, offset in enumerate(offsets):
-            ts = start + timedelta(seconds=offset)
-            request_id = f"req_{user_idx:06d}_{seq:04d}"
-
-            if rng.random() < 0.70:
-                pool = by_category[affinity]
-                target = rng.choices(pool, weights=[weights[i] for i in pool], k=1)[0]
-            else:
-                target = rng.choices(range(items), weights=weights, k=1)[0]
-            target_id = item_ids[target]
-
-            block = min(rng.randint(8, 12), items)
-            position = rng.randint(1, block)
-            distractors: set[int] = set()
-            while len(distractors) < block - 1:
-                cand = rng.choices(range(items), weights=weights, k=1)[0]
-                if cand != target:
-                    distractors.add(cand)
-
-            slot = 0
-            for cand in distractors:
-                slot += 1
-                if slot == position:
-                    slot += 1
-                yield _impression(
-                    request_id, user_id, item_ids[cand], slot, surface, locale, device, ts
-                )
-            yield _impression(request_id, user_id, target_id, position, surface, locale, device, ts)
-
-            view_ts = ts + timedelta(seconds=rng.uniform(2, 30))
-            yield _interaction(
-                f"evt_{user_idx:06d}_{seq:04d}_view",
-                "view",
-                user_id,
-                target_id,
-                surface,
-                locale,
-                device,
-                view_ts,
-            )
-
-            if rng.random() < 0.08:
-                yield _interaction(
-                    f"evt_{user_idx:06d}_{seq:04d}_cart",
-                    "add_to_cart",
-                    user_id,
-                    target_id,
-                    surface,
-                    locale,
-                    device,
-                    view_ts + timedelta(seconds=rng.uniform(5, 120)),
-                )
-            if rng.random() < 0.03:
-                yield _interaction(
-                    f"evt_{user_idx:06d}_{seq:04d}_txn",
-                    "transaction",
-                    user_id,
-                    target_id,
-                    surface,
-                    locale,
-                    device,
-                    view_ts + timedelta(seconds=rng.uniform(60, 3_600)),
-                )
-
-
-def _impression(
-    request_id: str,
-    user_id: str,
-    item_id: str,
-    position: int,
-    surface: str,
-    locale: str,
-    device: str,
-    ts: datetime,
-) -> dict[str, Any]:
-    """Build one impression event in canonical form."""
-    return {
-        "schema_version": 2,
-        "event_id": f"evt_imp_{request_id}_{position:03d}",
-        "event_type": "impression",
-        "request_id": request_id,
-        "user_id": user_id,
-        "item_id": item_id,
-        "position": position,
-        "surface": surface,
-        "model_version": "popularity-0.1.0",
-        "context": {"locale": locale, "device": device},
-        "ts": _iso(ts),
-    }
-
-
-def _interaction(
-    event_id: str,
-    event_type: str,
-    user_id: str,
-    item_id: str,
-    surface: str,
-    locale: str,
-    device: str,
-    ts: datetime,
-) -> dict[str, Any]:
-    """Build one view, add-to-cart or transaction event in canonical form."""
-    return {
-        "schema_version": 2,
-        "event_id": event_id,
-        "event_type": event_type,
-        "user_id": user_id,
-        "item_id": item_id,
-        "surface": surface,
-        "context": {"locale": locale, "device": device},
-        "ts": _iso(ts),
-    }
+            yield from _request_events(rng, catalog, user, seq, start + timedelta(seconds=offset))
 
 
 def write_jsonl(events: Iterator[dict[str, Any]], out: Path) -> Counter:

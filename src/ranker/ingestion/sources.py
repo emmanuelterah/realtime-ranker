@@ -51,6 +51,7 @@ class FileSource:
 
     def poll(self, max_messages: int, timeout_s: float = 0.0) -> list[Message]:
         """Read up to ``max_messages`` non-blank lines; set ``exhausted`` at EOF."""
+        del timeout_s
         out: list[Message] = []
         while len(out) < max_messages:
             raw = self._fh.readline()
@@ -65,7 +66,7 @@ class FileSource:
 
     def commit(self, messages: list[Message]) -> None:
         """No-op."""
-        return None
+        del messages
 
     def close(self) -> None:
         """Close the file."""

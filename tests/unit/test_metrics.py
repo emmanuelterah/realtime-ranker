@@ -1,3 +1,5 @@
+"""Tests for the ranking metrics."""
+
 from __future__ import annotations
 
 import math

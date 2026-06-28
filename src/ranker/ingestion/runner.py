@@ -76,6 +76,7 @@ class IngestionRunner:
 
         def handler(signum: int, frame: FrameType | None) -> None:
             """Request a stop."""
+            del signum, frame
             self.request_stop()
 
         signal.signal(signal.SIGINT, handler)

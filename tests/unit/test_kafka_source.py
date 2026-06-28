@@ -1,3 +1,5 @@
+"""Tests for the Kafka source with a fake consumer."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -56,6 +58,7 @@ class FakeConsumer:
 
     def subscribe(self, topics: list[str], on_assign: Any = None) -> None:
         """Remember the assignment callback."""
+        del topics
         self.on_assign = on_assign
 
     def assign(self, partitions: list[TP]) -> None:
@@ -64,6 +67,7 @@ class FakeConsumer:
 
     def consume(self, num_messages: int, timeout: float) -> list[FakeMsg]:
         """Return the next canned batch, or nothing."""
+        del num_messages, timeout
         return self.batches.pop(0) if self.batches else []
 
     def commit(self, offsets: list[TP], asynchronous: bool) -> None:

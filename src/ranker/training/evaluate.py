@@ -110,6 +110,7 @@ def evaluate_split(
     models: list[Model],
     split: str,
     cutoff: datetime,
+    *,
     cfg: EvalConfig,
     catalog_size: int,
     categories: dict[str, str] | None,
@@ -151,8 +152,9 @@ def check_gates(results: dict[str, Any], cfg: EvalConfig) -> list[dict[str, Any]
     for g in cfg.gates:
         models = results[g.split]["segments"][g.segment]["models"]
         value = models[g.model][g.metric]
-        best = max(g.baselines, key=lambda b: models[b][g.metric])
-        base = models[best][g.metric]
+        baseline_values = {b: models[b][g.metric] for b in g.baselines}
+        best = max(baseline_values, key=baseline_values.__getitem__)
+        base = baseline_values[best]
         lift = (value / base - 1.0) if base else float("inf")
         out.append(
             {
@@ -171,17 +173,20 @@ def check_gates(results: dict[str, Any], cfg: EvalConfig) -> list[dict[str, Any]
     return out
 
 
+def _git_output(*args: str) -> str:
+    """Stripped stdout of one git command."""
+    return subprocess.run(
+        ["git", *args], capture_output=True, text=True, check=True, timeout=5
+    ).stdout.strip()
+
+
 def _git() -> dict[str, Any]:
     """Current commit sha and dirty flag, or ``unknown`` outside a git checkout."""
-
-    def run(*args: str) -> str:
-        """Run one git command and return its stripped stdout."""
-        return subprocess.run(
-            ["git", *args], capture_output=True, text=True, check=True, timeout=5
-        ).stdout.strip()
-
     try:
-        return {"sha": run("rev-parse", "HEAD"), "dirty": bool(run("status", "--porcelain"))}
+        return {
+            "sha": _git_output("rev-parse", "HEAD"),
+            "dirty": bool(_git_output("status", "--porcelain")),
+        }
     except (OSError, subprocess.SubprocessError):
         return {"sha": "unknown", "dirty": None}
 
@@ -203,10 +208,16 @@ def run(snapshot_dir: Path, cfg: EvalConfig, catalog_path: Path | None = None) -
     models = build_models(cfg, catalog, categories)
     b = dataset.boundaries
     results = {
-        "val": evaluate_split(dataset, models, "val", b.val_start, cfg, len(catalog), categories),
-        "test": evaluate_split(
-            dataset, models, "test", b.test_start, cfg, len(catalog), categories
-        ),
+        split: evaluate_split(
+            dataset,
+            models,
+            split,
+            cutoff,
+            cfg=cfg,
+            catalog_size=len(catalog),
+            categories=categories,
+        )
+        for split, cutoff in (("val", b.val_start), ("test", b.test_start))
     }
 
     return {

@@ -23,11 +23,13 @@ class NoFallback:
 
     def rank(self, request: EvalRequest, k: int) -> list[str]:
         """Record use and return nothing."""
+        del request, k
         self.used = True
         return []
 
     def score(self, request: EvalRequest, items: list[str]) -> list[float]:
         """Record use and return zeros."""
+        del request
         self.used = True
         return [0.0] * len(items)
 

@@ -17,8 +17,8 @@ from ranker.training.dataset import build_dataset
 CFG = EvalConfig()
 
 
-@pytest.fixture(scope="module")
-def synthetic_snapshot(tmp_path_factory: pytest.TempPathFactory) -> Path:
+@pytest.fixture(name="synthetic_snapshot", scope="module")
+def fixture_synthetic_snapshot(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A snapshot of synthetic data shared by the leakage tests."""
     events = list(generate(users=60, items=50, days=12, events_per_user=8, seed=5))
     return snapshot_from_events(tmp_path_factory.mktemp("leak"), events)

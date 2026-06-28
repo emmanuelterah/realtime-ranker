@@ -16,8 +16,8 @@ from ranker.training.evaluate import main, reproducible_part, run
 pytestmark = pytest.mark.slow
 
 
-@pytest.fixture(scope="module")
-def events() -> list[dict]:
+@pytest.fixture(name="events", scope="module")
+def fixture_events() -> list[dict]:
     """A synthetic event stream large enough for every split to be populated."""
     return list(generate(users=120, items=80, days=14, events_per_user=10, seed=3))
 

@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import random
 from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import torch
@@ -43,27 +45,29 @@ class Examples:
 class TwoTowerNet(nn.Module):
     """User and item towers sharing the item-id embedding."""
 
-    def __init__(
-        self,
-        cfg: TwoTowerConfig,
-        n_items: int,
-        n_categories: int,
-        n_surfaces: int,
-        n_locales: int,
-        n_devices: int,
-    ) -> None:
+    def __init__(self, cfg: TwoTowerConfig, vocabs: Vocabs) -> None:
         """Create embeddings and MLPs sized from the vocabularies."""
         super().__init__()
-        self.item_emb = nn.Embedding(n_items, cfg.id_dim, padding_idx=UNKNOWN)
-        self.category_emb = nn.Embedding(n_categories, cfg.id_dim)
-        self.surface_emb = nn.Embedding(n_surfaces, cfg.context_dim)
-        self.locale_emb = nn.Embedding(n_locales, cfg.context_dim)
-        self.device_emb = nn.Embedding(n_devices, cfg.context_dim)
+        self.item_emb = nn.Embedding(len(vocabs.items), cfg.id_dim, padding_idx=UNKNOWN)
+        self.category_emb = nn.Embedding(len(vocabs.categories), cfg.id_dim)
+        self.surface_emb = nn.Embedding(len(vocabs.surfaces), cfg.context_dim)
+        self.locale_emb = nn.Embedding(len(vocabs.locales), cfg.context_dim)
+        self.device_emb = nn.Embedding(len(vocabs.devices), cfg.context_dim)
         self.item_mlp = nn.Sequential(
             nn.Linear(2 * cfg.id_dim, cfg.hidden), nn.ReLU(), nn.Linear(cfg.hidden, cfg.dim)
         )
         self.user_l1 = nn.Linear(cfg.id_dim + 3 * cfg.context_dim + 1, cfg.hidden)
         self.user_l2 = nn.Linear(cfg.hidden, cfg.dim)
+
+    def forward(
+        self,
+        history: torch.Tensor,
+        surface: torch.Tensor,
+        locale: torch.Tensor,
+        device: torch.Tensor,
+    ) -> torch.Tensor:
+        """User vectors; the module's default call."""
+        return self.users(history, surface, locale, device)
 
     def items(self, tokens: torch.Tensor, categories: torch.Tensor) -> torch.Tensor:
         """Unit item vectors."""
@@ -110,6 +114,13 @@ class TwoTowerNet(nn.Module):
             w2=a(self.user_l2.weight.T),
             b2=a(self.user_l2.bias),
         )
+
+
+class ItemInputs(NamedTuple):
+    """Item-tower inputs for every row of the item table."""
+
+    tokens: torch.Tensor
+    categories: torch.Tensor
 
 
 @dataclass
@@ -204,29 +215,96 @@ def _item_inputs(
 
 
 def _mine_hard_negatives(
-    net: TwoTowerNet,
-    ex: Examples,
-    tokens: torch.Tensor,
-    cats: torch.Tensor,
-    cfg: TwoTowerConfig,
-    rng: random.Random,
+    net: TwoTowerNet, ex: Examples, items: ItemInputs, cfg: TwoTowerConfig, rng: random.Random
 ) -> np.ndarray:
     """One hard negative per example: a top-ranked item that is neither target nor history."""
     with torch.no_grad():
-        items = net.items(tokens, cats).numpy()
+        item_vectors = net.items(items.tokens, items.categories).numpy()
         users = net.users(
             torch.from_numpy(ex.history),
             torch.from_numpy(ex.surface),
             torch.from_numpy(ex.locale),
             torch.from_numpy(ex.device),
         ).numpy()
-    index = build_hnsw(items, cfg.hnsw_m, cfg.hnsw_ef_construction)
+    index = build_hnsw(item_vectors, cfg.hnsw_m, cfg.hnsw_ef_construction)
     _, found = index.search(np.ascontiguousarray(users), cfg.hard_negative_pool)
     out = np.empty(len(ex), dtype=np.int64)
     for n in range(len(ex)):
         options = [int(j) for j in found[n] if j >= 0 and j != ex.target[n] and j not in ex.seen[n]]
-        out[n] = options[rng.randrange(len(options))] if options else rng.randrange(items.shape[0])
+        out[n] = (
+            options[rng.randrange(len(options))]
+            if options
+            else rng.randrange(item_vectors.shape[0])
+        )
     return out
+
+
+@contextmanager
+def _deterministic(threads: int) -> Iterator[None]:
+    """Run torch single-config and deterministic, restoring the previous settings after."""
+    prev_threads = torch.get_num_threads()
+    prev_det = torch.are_deterministic_algorithms_enabled()
+    torch.set_num_threads(threads)
+    torch.use_deterministic_algorithms(True)
+    try:
+        yield
+    finally:
+        torch.set_num_threads(prev_threads)
+        torch.use_deterministic_algorithms(prev_det)
+
+
+class _Trainer:
+    """Optimisation state for one training run."""
+
+    def __init__(
+        self, net: TwoTowerNet, ex: Examples, items: ItemInputs, cfg: TwoTowerConfig
+    ) -> None:
+        """Prepare tensors, the optimiser and the logQ correction."""
+        self.net = net
+        self.ex = ex
+        self.items = items
+        self.cfg = cfg
+        self.opt = torch.optim.Adam(
+            net.parameters(), lr=cfg.learning_rate, weight_decay=cfg.weight_decay
+        )
+        freq = np.bincount(ex.target, minlength=len(items.tokens)).astype(np.float64)
+        self.log_q = torch.from_numpy(np.log(np.maximum(freq, 1.0) / max(len(ex), 1))).float()
+        self.columns = [
+            torch.from_numpy(a) for a in (ex.history, ex.surface, ex.locale, ex.device, ex.target)
+        ]
+
+    def batch_loss(self, idx: torch.Tensor, hard: torch.Tensor | None) -> torch.Tensor:
+        """Sampled-softmax loss for the examples at ``idx``."""
+        cfg, tokens, cats = self.cfg, self.items.tokens, self.items.categories
+        history, surface, locale, device, target = (c[idx] for c in self.columns)
+        users = self.net.users(history, surface, locale, device)
+        positives = self.net.items(tokens[target], cats[target])
+        logits = users @ positives.T / cfg.temperature - self.log_q[target].unsqueeze(0)
+        same = (target.unsqueeze(0) == target.unsqueeze(1)) & ~torch.eye(
+            len(target), dtype=torch.bool
+        )
+        logits = logits.masked_fill(same, float("-inf"))
+        if hard is not None:
+            negatives = hard[idx]
+            vectors = self.net.items(tokens[negatives], cats[negatives])
+            hard_logit = (users * vectors).sum(-1, keepdim=True) / cfg.temperature
+            logits = torch.cat([logits, hard_logit - self.log_q[negatives].unsqueeze(1)], dim=1)
+        return F.cross_entropy(logits, torch.arange(len(target)))
+
+    def epoch(self, order: torch.Tensor, hard: torch.Tensor | None) -> float:
+        """One pass over the examples in ``order``; returns the mean batch loss."""
+        total, batches = 0.0, 0
+        for start in range(0, len(self.ex), self.cfg.batch_size):
+            idx = order[start : start + self.cfg.batch_size]
+            if idx.numel() < 2:
+                continue
+            loss = self.batch_loss(idx, hard)
+            self.opt.zero_grad()
+            loss.backward()
+            self.opt.step()
+            total += float(loss.detach())
+            batches += 1
+        return round(total / max(batches, 1), 6)
 
 
 def train(
@@ -237,75 +315,27 @@ def train(
 ) -> TrainResult:
     """Train on time-sorted positive ``events``; ``item_ids`` is the item table to embed."""
     vocabs = build_vocabs(events, categories)
-    catalog_row = {i: n for n, i in enumerate(item_ids)}
-    ex, finals = build_examples(events, vocabs, catalog_row, cfg.history_len)
+    ex, finals = build_examples(
+        events, vocabs, {i: n for n, i in enumerate(item_ids)}, cfg.history_len
+    )
     tok_np, cat_np = _item_inputs(item_ids, vocabs, categories)
+    items = ItemInputs(torch.from_numpy(tok_np), torch.from_numpy(cat_np))
 
-    prev_threads = torch.get_num_threads()
-    prev_det = torch.are_deterministic_algorithms_enabled()
-    torch.set_num_threads(cfg.threads)
-    torch.use_deterministic_algorithms(True)
-    try:
+    with _deterministic(cfg.threads):
         torch.manual_seed(cfg.seed)
         rng = random.Random(cfg.seed)
-        net = TwoTowerNet(
-            cfg,
-            len(vocabs.items),
-            len(vocabs.categories),
-            len(vocabs.surfaces),
-            len(vocabs.locales),
-            len(vocabs.devices),
-        )
-        opt = torch.optim.Adam(
-            net.parameters(), lr=cfg.learning_rate, weight_decay=cfg.weight_decay
-        )
-        tokens, cats = torch.from_numpy(tok_np), torch.from_numpy(cat_np)
-
-        freq = np.bincount(ex.target, minlength=len(item_ids)).astype(np.float64)
-        log_q = torch.from_numpy(np.log(np.maximum(freq, 1.0) / max(len(ex), 1))).float()
-        tensors = [
-            torch.from_numpy(a) for a in (ex.history, ex.surface, ex.locale, ex.device, ex.target)
-        ]
-
-        losses: list[float] = []
+        trainer = _Trainer(TwoTowerNet(cfg, vocabs), ex, items, cfg)
         gen = torch.Generator().manual_seed(cfg.seed)
+        losses: list[float] = []
         for epoch in range(cfg.epochs):
             hard = (
-                torch.from_numpy(_mine_hard_negatives(net, ex, tokens, cats, cfg, rng))
+                torch.from_numpy(_mine_hard_negatives(trainer.net, ex, items, cfg, rng))
                 if epoch >= cfg.hard_negative_start_epoch and len(ex)
                 else None
             )
-            order = torch.randperm(len(ex), generator=gen)
-            total, batches = 0.0, 0
-            for start in range(0, len(ex), cfg.batch_size):
-                idx = order[start : start + cfg.batch_size]
-                if idx.numel() < 2:
-                    continue
-                h, s, lo, d, t = (x[idx] for x in tensors)
-                u = net.users(h, s, lo, d)
-                v = net.items(tokens[t], cats[t])
-                logits = u @ v.T / cfg.temperature - log_q[t].unsqueeze(0)
-                dup = (t.unsqueeze(0) == t.unsqueeze(1)) & ~torch.eye(len(t), dtype=torch.bool)
-                logits = logits.masked_fill(dup, float("-inf"))
-                if hard is not None:
-                    hn = hard[idx]
-                    vh = net.items(tokens[hn], cats[hn])
-                    hard_logit = (u * vh).sum(-1, keepdim=True) / cfg.temperature - log_q[
-                        hn
-                    ].unsqueeze(1)
-                    logits = torch.cat([logits, hard_logit], dim=1)
-                loss = F.cross_entropy(logits, torch.arange(len(t)))
-                opt.zero_grad()
-                loss.backward()
-                opt.step()
-                total += float(loss.detach())
-                batches += 1
-            losses.append(round(total / max(batches, 1), 6))
-    finally:
-        torch.set_num_threads(prev_threads)
-        torch.use_deterministic_algorithms(prev_det)
+            losses.append(trainer.epoch(torch.randperm(len(ex), generator=gen), hard))
 
-    return TrainResult(net, vocabs, item_ids, tok_np, cat_np, finals, losses)
+    return TrainResult(trainer.net, vocabs, item_ids, tok_np, cat_np, finals, losses)
 
 
 def to_artifact(

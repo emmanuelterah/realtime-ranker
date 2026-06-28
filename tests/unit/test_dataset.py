@@ -1,3 +1,5 @@
+"""Tests for label attribution, maturity and the cold-start holdout."""
+
 from __future__ import annotations
 
 from pathlib import Path

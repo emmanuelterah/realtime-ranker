@@ -12,6 +12,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 import redis.asyncio as aioredis
+from redis.exceptions import RedisError
 
 from ranker.common.config import Settings
 from ranker.common.logging import get_logger
@@ -168,7 +169,7 @@ class RedisCache:
             return None
         try:
             result = await asyncio.wait_for(coro_factory(), timeout=self._timeout)
-        except Exception as exc:
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             self.breaker.record_failure()
             CACHE_ERRORS.labels(op, type(exc).__name__).inc()
             get_logger().warning(
@@ -220,7 +221,7 @@ def build_cache(settings: Settings) -> ResultCache:
                     reset_after_s=settings.breaker_reset_s,
                 ),
             )
-        except Exception as exc:
+        except (ValueError, RedisError) as exc:
             get_logger().warning(
                 "redis client could not be created, using memory cache",
                 extra={"fields": {"error": repr(exc)}},

@@ -1,3 +1,5 @@
+"""Tests for payload validation and deduplication."""
+
 from __future__ import annotations
 
 import json

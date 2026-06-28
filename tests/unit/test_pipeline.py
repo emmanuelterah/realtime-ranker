@@ -1,3 +1,5 @@
+"""Tests for the ranking pipeline and its fallback reasons."""
+
 from __future__ import annotations
 
 from ranker.common.schemas import RequestContext
@@ -75,7 +77,7 @@ def test_short_list_and_empty() -> None:
     assert _run(short, "home", "en-US", 3).fallback_reason == REASON_SHORT_LIST
     empty = _pipeline()
     result = _run(empty, "home", "en-US", 3)
-    assert result.items == []
+    assert not result.items
     assert result.fallback_reason == REASON_EMPTY
 
 
@@ -99,6 +101,7 @@ class FakeRetriever:
 
     def retrieve(self, user_id: str, context: RequestContext, n: int):  # type: ignore[no-untyped-def]
         """Canned hits, truncated to ``n``."""
+        del context
         if self.fail:
             raise RuntimeError("index down")
         found = self.hits.get(user_id)

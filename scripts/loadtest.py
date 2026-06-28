@@ -10,6 +10,7 @@ import asyncio
 import random
 import sys
 import time
+from dataclasses import dataclass
 
 import httpx
 
@@ -24,6 +25,18 @@ def percentile(values: list[float], p: float) -> float:
     ordered = sorted(values)
     idx = min(len(ordered) - 1, int(round((p / 100.0) * (len(ordered) - 1))))
     return ordered[idx]
+
+
+@dataclass
+class Results:
+    """Raw outcomes of one load-test run."""
+
+    total: int
+    wall: float
+    errors: int
+    statuses: dict[int, int]
+    latencies: list[float]
+    service: list[float]
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -76,29 +89,30 @@ async def run(args: argparse.Namespace) -> int:
                     statuses[response.status_code] = statuses.get(response.status_code, 0) + 1
                     if response.status_code != 200:
                         errors += 1
-                except Exception:
+                except httpx.HTTPError:
                     errors += 1
 
         await asyncio.gather(*(one(i) for i in range(total)))
         wall = time.perf_counter() - t0
 
-    completed = len(latencies)
-    error_rate = errors / total if total else 1.0
-    p50 = percentile(latencies, 50)
-    p95 = percentile(latencies, 95)
-    p99 = percentile(latencies, 99)
+    return report(args, Results(total, wall, errors, statuses, latencies, service))
 
-    print(f"requests      {total}")
-    print(f"completed     {completed}")
-    print(f"errors        {errors} ({error_rate:.2%})")
-    print(f"statuses      {dict(sorted(statuses.items()))}")
-    print(f"throughput    {total / wall:.1f} rps")
+
+def report(args: argparse.Namespace, r: Results) -> int:
+    """Print the results and the verdict; return 0 on pass, 1 on fail."""
+    error_rate = r.errors / r.total if r.total else 1.0
+    p50, p95, p99 = (percentile(r.latencies, q) for q in (50, 95, 99))
+    print(f"requests      {r.total}")
+    print(f"completed     {len(r.latencies)}")
+    print(f"errors        {r.errors} ({error_rate:.2%})")
+    print(f"statuses      {dict(sorted(r.statuses.items()))}")
+    print(f"throughput    {r.total / r.wall:.1f} rps")
     print(f"latency ms    p50={p50:.2f}  p95={p95:.2f}  p99={p99:.2f}")
-    if latencies:
-        print(f"              min={min(latencies):.2f}  max={max(latencies):.2f}")
+    if r.latencies:
+        print(f"              min={min(r.latencies):.2f}  max={max(r.latencies):.2f}")
         print(
-            f"service ms    p50={percentile(service, 50):.2f}  "
-            f"p95={percentile(service, 95):.2f}  p99={percentile(service, 99):.2f}"
+            f"service ms    p50={percentile(r.service, 50):.2f}  "
+            f"p95={percentile(r.service, 95):.2f}  p99={percentile(r.service, 99):.2f}"
         )
 
     failures = []
@@ -106,7 +120,6 @@ async def run(args: argparse.Namespace) -> int:
         failures.append(f"p99 {p99:.2f}ms > {args.p99}ms")
     if error_rate > args.max_error_rate:
         failures.append(f"error rate {error_rate:.2%} > {args.max_error_rate:.2%}")
-
     if failures:
         print("verdict       FAIL: " + "; ".join(failures))
         return 1

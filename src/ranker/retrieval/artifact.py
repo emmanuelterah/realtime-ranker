@@ -9,7 +9,6 @@ Every file's SHA-256 is in the manifest; a mismatch refuses the load.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -21,6 +20,7 @@ from typing import Any
 import faiss
 import numpy as np
 
+from ranker.common.hashing import sha256_file
 from ranker.retrieval.tower import UserTower, UserTowerWeights, Vocab
 
 LATEST = "LATEST"
@@ -29,15 +29,6 @@ MANIFEST = "manifest.json"
 
 class ArtifactError(RuntimeError):
     """The artifact is missing, incomplete or fails its checksums."""
-
-
-def sha256_file(path: Path) -> str:
-    """SHA-256 of a file."""
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def build_hnsw(vectors: np.ndarray, m: int, ef_construction: int) -> faiss.IndexHNSWFlat:

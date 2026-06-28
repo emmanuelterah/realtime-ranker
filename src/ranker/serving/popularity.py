@@ -42,6 +42,7 @@ class PopularityStore:
 
     def __init__(
         self,
+        *,
         global_table: Table | None = None,
         by_surface: dict[str, Table] | None = None,
         by_locale: dict[str, Table] | None = None,

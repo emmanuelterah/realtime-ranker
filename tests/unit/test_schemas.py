@@ -1,3 +1,5 @@
+"""Tests for the event and API schemas."""
+
 from __future__ import annotations
 
 import pytest

@@ -12,7 +12,36 @@ from datetime import UTC, datetime
 from logging.handlers import QueueHandler, QueueListener
 from typing import Any
 
-_listener: QueueListener | None = None
+
+class _Writer:
+    """Holds the background listener so it can be replaced and stopped."""
+
+    def __init__(self) -> None:
+        """Start with no listener."""
+        self.listener: QueueListener | None = None
+
+    def start(
+        self, records: queue.SimpleQueue[logging.LogRecord], handler: logging.Handler
+    ) -> None:
+        """Replace any running listener with one draining ``records`` into ``handler``."""
+        self.stop()
+        self.listener = QueueListener(records, handler, respect_handler_level=False)
+        self.listener.start()
+
+    def stop(self) -> None:
+        """Flush and stop the listener, if running."""
+        if self.listener is not None:
+            self.listener.stop()
+            self.listener = None
+
+    def flush(self) -> None:
+        """Write out every queued record, keeping the listener running."""
+        if self.listener is not None:
+            self.listener.stop()
+            self.listener.start()
+
+
+_WRITER = _Writer()
 
 
 class JsonFormatter(logging.Formatter):
@@ -45,24 +74,12 @@ class _EnqueueHandler(QueueHandler):
         return record
 
 
-def _stop_listener() -> None:
-    """Flush and stop the background log writer, if running."""
-    global _listener
-    if _listener is not None:
-        _listener.stop()
-        _listener = None
-
-
 def configure_logging(level: str = "INFO") -> logging.Logger:
     """Route all logging, uvicorn's included, through a queue to a JSON writer on stdout."""
-    global _listener
-    _stop_listener()
-
     stream = logging.StreamHandler(sys.stdout)
     stream.setFormatter(JsonFormatter())
     records: queue.SimpleQueue[logging.LogRecord] = queue.SimpleQueue()
-    _listener = QueueListener(records, stream, respect_handler_level=False)
-    _listener.start()
+    _WRITER.start(records, stream)
 
     root = logging.getLogger()
     root.handlers.clear()
@@ -78,10 +95,8 @@ def configure_logging(level: str = "INFO") -> logging.Logger:
 
 
 def flush_logging() -> None:
-    """Write out every queued record. Restarts the writer afterwards."""
-    if _listener is not None:
-        _listener.stop()
-        _listener.start()
+    """Write out every queued record."""
+    _WRITER.flush()
 
 
 def get_logger(name: str = "ranker") -> logging.Logger:
@@ -89,4 +104,4 @@ def get_logger(name: str = "ranker") -> logging.Logger:
     return logging.getLogger(name)
 
 
-atexit.register(_stop_listener)
+atexit.register(_WRITER.stop)

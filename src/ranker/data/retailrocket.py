@@ -15,6 +15,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ranker.data.events import distractor_slots, impression_event, interaction_event
+
 EVENT_MAP = {
     "view": "view",
     "addtocart": "add_to_cart",
@@ -25,11 +27,6 @@ EVENT_MAP = {
 def _parse_ts(millis: str) -> datetime:
     """Convert a RetailRocket millisecond epoch string to a UTC datetime."""
     return datetime.fromtimestamp(int(millis) / 1000.0, tz=UTC)
-
-
-def _iso(ts: datetime) -> str:
-    """Format a UTC datetime as ISO 8601 with a ``Z`` suffix."""
-    return ts.isoformat().replace("+00:00", "Z")
 
 
 def read_raw(path: Path, limit: int | None = None) -> Iterator[dict[str, str]]:
@@ -93,50 +90,31 @@ def convert(
                 if cand != row["itemid"]:
                     distractors.add(cand)
 
-            slot = 0
             # Sorted for determinism across PYTHONHASHSEED.
-            for cand in sorted(distractors):
-                slot += 1
-                if slot == position:
-                    slot += 1
-                yield _impression(request_id, user_id, f"i_{cand}", slot, surface, context, ts)
-            yield _impression(request_id, user_id, item_id, position, surface, context, ts)
+            shown = [
+                (f"i_{c}", slot) for c, slot in distractor_slots(sorted(distractors), position)
+            ]
+            for shown_id, slot in [*shown, (item_id, position)]:
+                yield impression_event(
+                    event_id=f"evt_rr_imp_{request_id}_{slot:03d}",
+                    request_id=request_id,
+                    user_id=user_id,
+                    item_id=shown_id,
+                    position=slot,
+                    surface=surface,
+                    context=context,
+                    ts=ts,
+                )
 
-        yield {
-            "schema_version": 2,
-            "event_id": f"evt_rr_{idx:09d}",
-            "event_type": event_type,
-            "user_id": user_id,
-            "item_id": item_id,
-            "surface": surface,
-            "context": context,
-            "ts": _iso(ts),
-        }
-
-
-def _impression(
-    request_id: str,
-    user_id: str,
-    item_id: str,
-    position: int,
-    surface: str,
-    context: dict[str, str],
-    ts: datetime,
-) -> dict[str, Any]:
-    """Build one synthetic impression event in canonical form."""
-    return {
-        "schema_version": 2,
-        "event_id": f"evt_rr_imp_{request_id}_{position:03d}",
-        "event_type": "impression",
-        "request_id": request_id,
-        "user_id": user_id,
-        "item_id": item_id,
-        "position": position,
-        "surface": surface,
-        "model_version": "popularity-0.1.0",
-        "context": context,
-        "ts": _iso(ts),
-    }
+        yield interaction_event(
+            event_id=f"evt_rr_{idx:09d}",
+            event_type=event_type,
+            user_id=user_id,
+            item_id=item_id,
+            surface=surface,
+            context=context,
+            ts=ts,
+        )
 
 
 def write(events: Iterator[dict[str, Any]], out: Path) -> Counter:

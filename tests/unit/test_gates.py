@@ -15,7 +15,9 @@ def _results(model: float, a: float, b: float) -> dict:
 def test_gate_compares_against_the_best_baseline() -> None:
     """Lift is relative to the strongest baseline."""
     cfg = EvalConfig(gates=(Gate("m", "recall@100", ("a", "b"), 0.10),))
-    [gate] = check_gates(_results(0.88, 0.70, 0.80), cfg)
+    gates = check_gates(_results(0.88, 0.70, 0.80), cfg)
+    assert len(gates) == 1
+    gate = gates[0]
     assert gate["baseline"] == "b"
     assert gate["lift"] == 0.1
     assert gate["passed"]
