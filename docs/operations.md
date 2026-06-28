@@ -33,7 +33,7 @@ once `/readyz` returns 200.
 |---|---|---|
 | core | FastAPI, uvicorn, pydantic, redis, prometheus-client, NumPy, faiss-cpu | everywhere, including the image |
 | `dev` | pytest, ruff, mypy, pylint, httpx | development, CI |
-| `offline` | pyarrow, DuckDB, confluent-kafka | development, CI, data jobs |
+| `offline` | pyarrow, DuckDB, confluent-kafka, tzdata (Windows has no system time-zone database) | development, CI, data jobs |
 | `train` | PyTorch | development, CI, training jobs |
 
 The Dockerfile runs `uv sync --frozen --no-default-groups`, so the image gets
