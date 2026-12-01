@@ -14,7 +14,8 @@ from ranker.serving.pipeline import RankingPipeline
 from ranker.serving.popularity import PopularityStore
 from ranker.training.als import AlsModel
 from ranker.training.config import EvalConfig
-from ranker.training.dataset import EvalRequest
+from ranker.training.dataset import Dataset, EvalRequest
+from ranker.training.ranker import RankerModel
 from ranker.training.two_tower import TwoTowerModel
 
 _EPOCH = datetime(2000, 1, 1)
@@ -127,12 +128,16 @@ def _tables(raw: dict[str, list[dict[str, Any]]]) -> dict[str, list[tuple[str, f
 
 
 def build_models(
-    cfg: EvalConfig, catalog: list[str], categories: dict[str, str] | None = None
+    cfg: EvalConfig,
+    catalog: list[str],
+    categories: dict[str, str] | None = None,
+    dataset: Dataset | None = None,
 ) -> list[Model]:
     """Instantiate the models named in the config, in order.
 
-    ``als`` and ``two_tower`` fall back to context popularity for requests
-    without usable history.
+    ``als``, ``two_tower`` and ``ranker`` fall back to context popularity for
+    requests without usable history. ``ranker`` needs ``dataset`` for its
+    training window.
     """
     factories: dict[str, Callable[[], Model]] = {
         "random": lambda: RandomModel(catalog, cfg.evaluation.seed),
@@ -143,6 +148,10 @@ def build_models(
             cfg.two_tower, catalog, categories or {}, PopularityModel(cfg, use_context=True)
         ),
     }
+    if dataset is not None:
+        factories["ranker"] = lambda: RankerModel(
+            cfg, catalog, categories or {}, dataset, PopularityModel(cfg, use_context=True)
+        )
     unknown = [m for m in cfg.models if m not in factories]
     if unknown:
         raise SystemExit(f"unknown models in config: {unknown}")
