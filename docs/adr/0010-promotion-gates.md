@@ -35,3 +35,13 @@ two-tower model to beat both popularity and ALS by at least 10%.
   comparing only against the weakest.
 - Gates run on the test split. Tuning against them repeatedly would overfit
   the test period; tuning belongs on validation.
+
+## Amendment: absolute gates and lift intervals
+
+Calibration error has no baseline to beat, so a gate may instead set a
+ceiling (`max_value`). Relative gates now also report a paired bootstrap
+interval for the lift, resampling requests with both models' values kept
+together. The pass rule is still the point estimate against `min_lift`; the
+interval shows how much the decision depends on which requests landed in
+test. The ranking config uses both kinds; see
+[ADR 0012](0012-lambdamart-ranker.md).

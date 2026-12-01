@@ -18,3 +18,4 @@ things change, so the reasoning stays visible.
 | [0009](0009-faiss-hnsw.md) | faiss HNSW for nearest-neighbour search | Accepted |
 | [0010](0010-promotion-gates.md) | Promotion gates in configuration | Accepted |
 | [0011](0011-queued-request-logging.md) | Request logging off the request path | Accepted |
+| [0012](0012-lambdamart-ranker.md) | A calibrated LambdaMART ranker over retrieval candidates | Accepted |
