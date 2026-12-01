@@ -1,6 +1,6 @@
 .PHONY: help setup data popularity serve test test-fast lint type loadtest docker-up docker-down deploy \
 	ingest snapshot contracts evaluate pipeline kafka-produce kafka-ingest test-kafka \
-	evaluate-retrieval retrieval
+	evaluate-retrieval retrieval evaluate-ranking ranker
 
 help:
 	@echo "setup       - create venv and install deps (uv sync)"
@@ -23,6 +23,8 @@ help:
 	@echo "pipeline    - all of the above, from freshly generated data"
 	@echo "evaluate-retrieval - ALS and two-tower vs popularity, with Recall@100 gates"
 	@echo "retrieval   - train two-tower on the latest snapshot -> artifacts/retrieval"
+	@echo "evaluate-ranking - LambdaMART ranker vs two-tower, with NDCG@10 and ECE gates"
+	@echo "ranker      - train the ranker over artifacts/retrieval -> artifacts/ranker"
 	@echo "kafka-produce / kafka-ingest - the same ingestion through Redpanda"
 	@echo "test-kafka  - Kafka integration test (needs: docker compose up -d redpanda)"
 
@@ -89,6 +91,14 @@ evaluate-retrieval:
 retrieval:
 	uv run python -m ranker.training.build_retrieval --root data/offline \
 		--config configs/retrieval.yaml --out artifacts/retrieval
+
+evaluate-ranking:
+	uv run python -m ranker.training.evaluate --root data/offline \
+		--config configs/ranking.yaml --out reports/ranking --check
+
+ranker: retrieval
+	uv run python -m ranker.training.build_ranker --root data/offline \
+		--config configs/ranking.yaml --retrieval artifacts/retrieval --out artifacts/ranker
 
 kafka-produce:
 	uv run python -m ranker.ingestion produce --input data/events.jsonl

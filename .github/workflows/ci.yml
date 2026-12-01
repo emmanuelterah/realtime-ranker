@@ -84,8 +84,17 @@ jobs:
           uv run python -m ranker.training.evaluate --root data/offline \
             --config configs/retrieval.yaml --out reports/ci_retrieval --check
 
+      # Fails if the ranker misses its NDCG@10 lift over two-tower or its ECE ceiling.
+      - name: Ranking evaluation and gates
+        run: |
+          uv run python -m ranker.training.evaluate --root data/offline \
+            --config configs/ranking.yaml --out reports/ci_ranking --check
+
       - name: Build and verify the retrieval artifact
         run: uv run python -m ranker.training.build_retrieval
+
+      - name: Build and verify the ranker artifact
+        run: uv run python -m ranker.training.build_ranker
 
       - uses: actions/upload-artifact@v4
         with:
