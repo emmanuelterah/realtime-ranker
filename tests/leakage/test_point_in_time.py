@@ -5,11 +5,13 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from helpers import impression, outcome, snapshot_from_events
 from ranker.data.build_popularity import LeakageError, build_from_events
 from ranker.data.synthetic import generate
+from ranker.training import ranker as ranker_training
 from ranker.training.baselines import PopularityModel
 from ranker.training.config import EvalConfig, SplitConfig
 from ranker.training.dataset import build_dataset
@@ -161,3 +163,47 @@ def test_retrieval_training_sees_no_future_or_cold_users(synthetic_snapshot: Pat
     events = ds.fit_events(cutoff)
     assert all(e["ts"] < cutoff for e in events)
     assert not {e["user_id"] for e in events} & ds.cold_users
+
+
+def test_ranker_request_and_impression_windows(synthetic_snapshot: Path) -> None:
+    """Ranker request and impression queries respect their bounds and the holdout."""
+    ds = build_dataset(synthetic_snapshot, CFG)
+    start, end = ds.boundaries.val_start - timedelta(days=2), ds.boundaries.val_start
+    reqs = ds.requests_between(start, end)
+    assert reqs
+    assert all(start <= r.ts < end and not r.cold_user for r in reqs)
+    impressions = ds.impressions_before(end)
+    assert impressions and all(ts < end for _, ts in impressions)
+    assert len(ds.impressions_before(end, include_cold=True)) > len(impressions)
+
+
+def test_ranker_training_is_point_in_time(
+    synthetic_snapshot: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ranker labels settle before the cutoff; candidates and features predate the window."""
+    ds = build_dataset(synthetic_snapshot, CFG)
+    as_of = ds.boundaries.test_start
+    seen: dict[str, object] = {}
+
+    def fake_fit(_self, events, cutoff):  # type: ignore[no-untyped-def]
+        """Record what the candidate model is fitted on."""
+        seen["fit_cutoff"], seen["fit_max"] = cutoff, max(e["ts"] for e in events)
+
+    def fake_rows(requests, _retriever, state, *_):  # type: ignore[no-untyped-def]
+        """Record requests and state; return one dummy group."""
+        seen.setdefault("requests", []).extend(requests)  # type: ignore[union-attr]
+        seen["state_as_of"] = state.as_of
+        return ranker_training.GroupedRows(np.zeros((1, 1)), np.zeros(1), [1])
+
+    monkeypatch.setattr(ranker_training.TwoTowerModel, "fit", fake_fit)
+    monkeypatch.setattr(ranker_training.GroupedRows, "build", staticmethod(fake_rows))
+    monkeypatch.setattr(ranker_training, "train_ranker", lambda *a: "trained")
+    model = ranker_training.RankerModel(CFG, [], {}, ds, PopularityModel(CFG, use_context=True))
+    assert model.fit_ranker(ds.fit_events(as_of), as_of) == "trained"
+
+    window_start = seen["fit_cutoff"]
+    settled = as_of - timedelta(hours=CFG.labels.window_hours)
+    assert seen["fit_max"] < window_start < as_of
+    assert seen["state_as_of"] == window_start.timestamp()
+    requests = seen["requests"]
+    assert requests and all(window_start <= r.ts < settled for r in requests)

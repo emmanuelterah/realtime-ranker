@@ -11,10 +11,12 @@ import platform
 import subprocess
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ranker.data.catalog import load_categories
 from ranker.offline.snapshot import resolve_snapshot, verify_snapshot
 from ranker.training.baselines import Model, build_models
 from ranker.training.config import EvalConfig
@@ -22,9 +24,11 @@ from ranker.training.dataset import Dataset, EvalRequest, build_dataset
 from ranker.training.metrics import (
     bootstrap_ci,
     category_entropy,
+    expected_calibration_error,
     hit_rate_at_k,
     mrr,
     ndcg_at_k,
+    paired_lift_ci,
     recall_at_k,
 )
 
@@ -52,6 +56,43 @@ def _rerank(model: Model | None, request: EvalRequest) -> list[str]:
     return [request.slate[i] for i in order]
 
 
+@dataclass
+class _Calibration:
+    """Predicted probabilities and binary outcomes, over all candidates and each top 10."""
+
+    probs: list[float] = field(default_factory=list)
+    outcomes: list[int] = field(default_factory=list)
+    probs_top: list[float] = field(default_factory=list)
+    outcomes_top: list[int] = field(default_factory=list)
+
+    def add(self, probs: list[float], outcomes: list[int]) -> None:
+        """Add one request's candidates, best first."""
+        self.probs += probs
+        self.outcomes += outcomes
+        self.probs_top += probs[:10]
+        self.outcomes_top += outcomes[:10]
+
+    def summary(self) -> dict[str, float]:
+        """ECE overall and at 10, mean prediction and positive rate; empty without data."""
+        if not self.probs:
+            return {}
+        return {
+            "ece": _r(expected_calibration_error(self.probs, self.outcomes)),
+            "ece@10": _r(expected_calibration_error(self.probs_top, self.outcomes_top)),
+            "mean_predicted": _r(_mean(self.probs)),
+            "positive_rate": _r(_mean([float(y) for y in self.outcomes])),
+        }
+
+
+def _ranking_metrics(ranked: list[str], gains: dict[str, int], ks: list[int]) -> dict[str, float]:
+    """Recall at each k, NDCG@10, hit rate@10 and MRR for one request."""
+    out = {f"recall@{k}": recall_at_k(ranked, gains, k) for k in ks}
+    out["ndcg@10"] = ndcg_at_k(ranked, gains, 10)
+    out["hit_rate@10"] = hit_rate_at_k(ranked, gains, 10)
+    out["mrr"] = mrr(ranked, gains)
+    return out
+
+
 def score_requests(
     model: Model | None,
     requests: list[EvalRequest],
@@ -68,6 +109,8 @@ def score_requests(
     entropy: list[float] = []
     exact_rank = getattr(model, "exact_rank", None)
     ann: list[float] = []
+    calibration_pairs = getattr(model, "calibration_pairs", None)
+    calibration = _Calibration()
 
     for req in requests:
         gains = req.gains
@@ -78,12 +121,11 @@ def score_requests(
         if model is None:
             continue
         ranked = model.rank(req, max_k)
-        for k in ks:
-            per_req.setdefault(f"recall@{k}", []).append(recall_at_k(ranked, gains, k))
-        per_req.setdefault("ndcg@10", []).append(ndcg_at_k(ranked, gains, 10))
-        per_req.setdefault("hit_rate@10", []).append(hit_rate_at_k(ranked, gains, 10))
-        per_req.setdefault("mrr", []).append(mrr(ranked, gains))
+        for name, value in _ranking_metrics(ranked, gains, ks).items():
+            per_req.setdefault(name, []).append(value)
         shown.update(ranked[:10])
+        if calibration_pairs is not None:
+            calibration.add(*calibration_pairs(req))
         if exact_rank is not None and len(ann) < ANN_SAMPLE:
             exact = exact_rank(req, max_k)
             if exact:
@@ -98,10 +140,22 @@ def score_requests(
             out[f"{name}_ci95"] = [_r(lo), _r(hi)]
     if ann:
         out[f"ann_recall@{max_k}"] = _r(_mean(ann))
+    out.update(calibration.summary())
+    out["_per_request"] = per_req
     if model is not None:
         out["coverage@10"] = _r(len(shown) / catalog_size) if catalog_size else 0.0
         if categories:
             out["diversity@10"] = _r(_mean(entropy))
+    return out
+
+
+def _diagnostics(models: list[Model]) -> dict[str, Any]:
+    """Training diagnostics from the models that report them."""
+    out = {}
+    for model in models:
+        report = getattr(model, "diagnostics", None)
+        if callable(report):
+            out[model.name] = report()
     return out
 
 
@@ -129,8 +183,11 @@ def evaluate_split(
     result: dict[str, Any] = {
         "fit_cutoff": cutoff.isoformat(),
         "fit_events": len(events),
+        "diagnostics": _diagnostics(models),
         "segments": {},
     }
+    per_request: dict[str, dict[str, dict[str, list[float]]]] = {s: {} for s in segments}
+    result["_per_request"] = per_request
     for segment, reqs in segments.items():
         with_history = sum(1 for r in reqs if r.history)
         block: dict[str, Any] = {
@@ -141,35 +198,56 @@ def evaluate_split(
         candidates: list[Model | None] = [None, *models]
         for candidate in candidates:
             name = LOGGED if candidate is None else candidate.name
-            block["models"][name] = score_requests(candidate, reqs, cfg, catalog_size, categories)
+            scored = score_requests(candidate, reqs, cfg, catalog_size, categories)
+            per_request[segment][name] = scored.pop("_per_request")
+            block["models"][name] = scored
         result["segments"][segment] = block
     return result
 
 
 def check_gates(results: dict[str, Any], cfg: EvalConfig) -> list[dict[str, Any]]:
-    """Evaluate each configured gate against the results."""
+    """Evaluate each configured gate against the results.
+
+    Relative gates also report a paired bootstrap interval for the lift when
+    per-request values are available.
+    """
     out = []
     for g in cfg.gates:
-        models = results[g.split]["segments"][g.segment]["models"]
+        split = results[g.split]
+        models = split["segments"][g.segment]["models"]
         value = models[g.model][g.metric]
+        entry: dict[str, Any] = {
+            "model": g.model,
+            "metric": g.metric,
+            "split": g.split,
+            "segment": g.segment,
+            "value": _r(value),
+        }
+        if g.max_value is not None:
+            entry.update(max_value=g.max_value, passed=value <= g.max_value + 1e-12)
+            out.append(entry)
+            continue
         baseline_values = {b: models[b][g.metric] for b in g.baselines}
         best = max(baseline_values, key=baseline_values.__getitem__)
         base = baseline_values[best]
         lift = (value / base - 1.0) if base else float("inf")
-        out.append(
-            {
-                "model": g.model,
-                "metric": g.metric,
-                "split": g.split,
-                "segment": g.segment,
-                "value": _r(value),
-                "baseline": best,
-                "baseline_value": _r(base),
-                "lift": _r(lift),
-                "min_lift": g.min_lift,
-                "passed": lift >= g.min_lift - 1e-9,
-            }
+        entry.update(
+            baseline=best,
+            baseline_value=_r(base),
+            lift=_r(lift),
+            min_lift=g.min_lift,
+            passed=lift >= g.min_lift - 1e-9,
         )
+        per = split.get("_per_request", {}).get(g.segment, {})
+        if g.metric in per.get(g.model, {}) and g.metric in per.get(best, {}):
+            lo, hi = paired_lift_ci(
+                per[g.model][g.metric],
+                per[best][g.metric],
+                samples=cfg.evaluation.bootstrap_samples,
+                seed=cfg.evaluation.seed,
+            )
+            entry["lift_ci95"] = [_r(lo), _r(hi)]
+        out.append(entry)
     return out
 
 
@@ -196,18 +274,11 @@ def run(snapshot_dir: Path, cfg: EvalConfig, catalog_path: Path | None = None) -
     manifest = verify_snapshot(snapshot_dir)
     dataset = build_dataset(snapshot_dir, cfg)
 
-    categories: dict[str, str] | None = None
-    if catalog_path is not None and catalog_path.exists():
-        raw = json.loads(catalog_path.read_text(encoding="utf-8"))
-        categories = {
-            str(k): str(v.get("category_id"))
-            for k, v in raw.items()
-            if isinstance(v, dict) and v.get("category_id") is not None
-        }
+    categories = (load_categories(catalog_path) if catalog_path else {}) or None
     catalog = dataset.catalog()
-    models = build_models(cfg, catalog, categories)
+    models = build_models(cfg, catalog, categories, dataset)
     b = dataset.boundaries
-    results = {
+    results: dict[str, Any] = {
         split: evaluate_split(
             dataset,
             models,
@@ -219,6 +290,9 @@ def run(snapshot_dir: Path, cfg: EvalConfig, catalog_path: Path | None = None) -
         )
         for split, cutoff in (("val", b.val_start), ("test", b.test_start))
     }
+    gates = check_gates(results, cfg)
+    for res in results.values():
+        res.pop("_per_request", None)
 
     return {
         "report_version": REPORT_VERSION,
@@ -231,8 +305,8 @@ def run(snapshot_dir: Path, cfg: EvalConfig, catalog_path: Path | None = None) -
         "config_hash": cfg.hash,
         "config": cfg.to_dict(),
         "dataset": {**dataset.stats, "boundaries": b.to_dict(), "catalog_size": len(catalog)},
+        "gates": gates,
         "results": results,
-        "gates": check_gates(results, cfg),
         "provenance": {
             "generated_at": datetime.now(UTC).isoformat(),
             "git": _git(),
@@ -246,6 +320,52 @@ def run(snapshot_dir: Path, cfg: EvalConfig, catalog_path: Path | None = None) -
 def reproducible_part(report: dict[str, Any]) -> dict[str, Any]:
     """The report without ``provenance``."""
     return {k: v for k, v in report.items() if k != "provenance"}
+
+
+def _gate_row(g: dict[str, Any]) -> str:
+    """One markdown table row for a gate result."""
+    result = "PASS" if g["passed"] else "FAIL"
+    where = f"{g['split']} / {g['segment']}"
+    if "max_value" in g:
+        return (
+            f"| {g['model']} | {g['metric']} | {where} | {g['value']:.4f} | – | – "
+            f"| ≤ {g['max_value']:.4f} | {result} |"
+        )
+    ci = g.get("lift_ci95")
+    lift = f"{g['lift']:+.1%}" + (f" [{ci[0]:+.1%}, {ci[1]:+.1%}]" if ci else "")
+    return (
+        f"| {g['model']} | {g['metric']} | {where} | {g['value']:.4f} | "
+        f"{g['baseline']} ({g['baseline_value']:.4f}) | {lift} | {g['min_lift']:+.1%} | {result} |"
+    )
+
+
+def _diagnostics_lines(report: dict[str, Any]) -> list[str]:
+    """Markdown for model diagnostics on the test split: calibration and feature importance."""
+    test = report["results"]["test"]
+    lines: list[str] = []
+    for name, diag in test.get("diagnostics", {}).items():
+        if not diag:
+            continue
+        m = test["segments"]["all"]["models"].get(name, {})
+        lines += [
+            f"## {name} diagnostics (test fit)",
+            "",
+            f"- Trained on {diag['train_groups']:,} requests, early-stopped on "
+            f"{diag['valid_groups']:,} at iteration {diag['best_iteration']} "
+            f"(validation NDCG@10 {diag['valid_ndcg@10']:.4f}).",
+        ]
+        if "ece" in m:
+            lines.append(
+                f"- Calibration: ECE {m['ece']:.4f} over all candidates, "
+                f"{m['ece@10']:.4f} over each top 10; mean predicted "
+                f"{m['mean_predicted']:.4f} against a positive rate of {m['positive_rate']:.4f}."
+            )
+        gain, shap = diag["importance_gain"], diag["mean_abs_shap"]
+        top = [f for f, _ in sorted(gain.items(), key=lambda kv: (-kv[1], kv[0]))[:10]]
+        lines += ["", "| feature | gain | mean abs SHAP |", "|---|---:|---:|"]
+        lines += [f"| {f} | {gain[f]:,.1f} | {shap[f]:.4f} |" for f in top]
+        lines.append("")
+    return lines
 
 
 def to_markdown(report: dict[str, Any]) -> str:
@@ -303,17 +423,14 @@ def to_markdown(report: dict[str, Any]) -> str:
         lines += [
             "## Gates",
             "",
-            "| model | metric | split / segment | value | best baseline | lift | required "
-            "| result |",
+            "| model | metric | split / segment | value | compared with | lift (95% CI) "
+            "| required | result |",
             "|---|---|---|---:|---|---:|---:|---|",
         ]
         for g in report["gates"]:
-            lines.append(
-                f"| {g['model']} | {g['metric']} | {g['split']} / {g['segment']} | "
-                f"{g['value']:.4f} | {g['baseline']} ({g['baseline_value']:.4f}) | "
-                f"{g['lift']:+.1%} | {g['min_lift']:+.1%} | {'PASS' if g['passed'] else 'FAIL'} |"
-            )
+            lines.append(_gate_row(g))
         lines.append("")
+    lines += _diagnostics_lines(report)
     lines += [
         "`logged_order` is the slate in the order it was shown. Models with history "
         "fall back to context popularity for requests without it.",

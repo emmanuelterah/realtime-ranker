@@ -35,3 +35,24 @@ def test_gates_parse_from_yaml_dict() -> None:
         {"gates": [{"model": "m", "metric": "recall@100", "baselines": ["a"], "min_lift": 0.1}]}
     )
     assert cfg.gates == (Gate("m", "recall@100", ("a",), 0.1),)
+
+
+def test_absolute_gate_passes_under_the_ceiling() -> None:
+    """A ``max_value`` gate compares the value itself, not a lift."""
+    models = {"m": {"ece": 0.03}}
+    results = {"test": {"segments": {"all": {"models": models}}}}
+    cfg = EvalConfig(gates=(Gate("m", "ece", max_value=0.05),))
+    gate = check_gates(results, cfg)[0]
+    assert gate["passed"] and gate["max_value"] == 0.05 and "lift" not in gate
+    models["m"]["ece"] = 0.06
+    assert not check_gates(results, cfg)[0]["passed"]
+
+
+def test_relative_gate_reports_paired_interval() -> None:
+    """With per-request values, a relative gate carries a lift interval."""
+    results = _results(0.9, 0.8, 0.0)
+    per = {"m": {"recall@100": [1.0, 0.8, 0.9] * 30}, "a": {"recall@100": [0.8, 0.8, 0.8] * 30}}
+    results["test"]["_per_request"] = {"all": per}
+    gate = check_gates(results, EvalConfig(gates=(Gate("m", "recall@100", ("a",), 0.05),)))[0]
+    lo, hi = gate["lift_ci95"]
+    assert lo <= gate["lift"] <= hi
