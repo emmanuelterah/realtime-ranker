@@ -261,3 +261,47 @@ def test_corrupt_artifact_is_refused(
         body = broken.post("/v1/recommend", json={"user_id": "u_000001", "k": 3}).json()
         assert body["model_version"] == "test-model"
         assert {i["source"] for i in body["items"]} == {"popularity"}
+
+
+def test_ranker_reorders_retrieval_candidates(
+    settings: Settings, retrieval_dir: Path, ranker_dir: Path
+) -> None:
+    """With a matching ranker, known users are served ranker order with calibrated scores."""
+    with _client(settings, retrieval_dir=retrieval_dir, ranker_dir=ranker_dir) as tt:
+        model = tt.get("/v1/model").json()
+        assert model["ranker"]["version"] == "ranker-test"
+        body = tt.post("/v1/recommend", json={"user_id": "u_000001", "k": 5}).json()
+        assert body["model_version"] == "ranker-test"
+        assert body["fallback_used"] is False
+        assert {i["source"] for i in body["items"]} == {"ranker"}
+        assert all(0.0 <= i["score"] <= 1.0 for i in body["items"])
+
+
+def test_corrupt_ranker_serves_retrieval_order(
+    settings: Settings, retrieval_dir: Path, ranker_dir: Path, tmp_path: Path
+) -> None:
+    """A ranker that fails its checksum is not loaded; retrieval order is served."""
+    copy = tmp_path / "ranker"
+    shutil.copytree(ranker_dir, copy)
+    version = (copy / "LATEST").read_text().strip()
+    (copy / version / "calibration.npz").write_bytes(b"broken")
+    with _client(settings, retrieval_dir=retrieval_dir, ranker_dir=copy) as tt:
+        assert tt.get("/v1/model").json()["ranker"] is None
+        body = tt.post("/v1/recommend", json={"user_id": "u_000001", "k": 5}).json()
+        assert body["model_version"] == "two_tower-test"
+        assert {i["source"] for i in body["items"]} == {"two_tower"}
+
+
+def test_tight_budget_skips_the_ranker(
+    settings: Settings, retrieval_dir: Path, ranker_dir: Path
+) -> None:
+    """When the remaining budget is below the ranker's, retrieval order is served uncached."""
+    overrides = {
+        "retrieval_dir": retrieval_dir,
+        "ranker_dir": ranker_dir,
+        "ranker_budget_ms": 10**6,
+    }
+    with _client(settings, **overrides) as tt:
+        body = tt.post("/v1/recommend", json={"user_id": "u_000001", "k": 5}).json()
+        assert body["fallback_reason"] == "ranker_skipped"
+        assert {i["source"] for i in body["items"]} == {"two_tower"}

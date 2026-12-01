@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 
 from ranker.common.logging import get_logger
 from ranker.common.schemas import RankedItem, RequestContext
+from ranker.ranking.features import RequestFeatures
+from ranker.ranking.model import RankerArtifact
 from ranker.retrieval.retriever import Retriever
 from ranker.serving.popularity import PopularityStore
 
@@ -20,8 +23,11 @@ REASON_PIPELINE_ERROR = "pipeline_error"
 REASON_DEADLINE = "deadline_exceeded"
 REASON_NO_HISTORY = "no_history"
 REASON_RETRIEVAL_ERROR = "retrieval_error"
+REASON_RANKER_ERROR = "ranker_error"
+REASON_RANKER_SKIPPED = "ranker_skipped"
 
 RETRIEVAL_BUCKET = "two_tower"
+RANKER_BUCKET = "ranker"
 
 _TIER_REASON = {1: REASON_SURFACE_ONLY, 2: REASON_LOCALE_ONLY, 3: REASON_GLOBAL}
 
@@ -34,6 +40,7 @@ class Candidate:
     score: float
     source: str
     tier: int = 0
+    position: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,12 +81,22 @@ class RankingPipeline:
         model_version: str,
         retriever: Retriever | None = None,
         candidates: int = 100,
+        ranker: RankerArtifact | None = None,
     ) -> None:
-        """Serve from ``retriever`` when given, else from ``store``; ``store`` is the fallback."""
+        """Serve from ``retriever`` (re-ranked by ``ranker`` if given), else from ``store``."""
         self._store = store
         self._retriever = retriever
         self._candidates = candidates
-        self.model_version = retriever.version if retriever else model_version
+        self._ranker = ranker if retriever else None
+        if self._ranker:
+            self.model_version = self._ranker.version
+        else:
+            self.model_version = retriever.version if retriever else model_version
+
+    @property
+    def ranker(self) -> RankerArtifact | None:
+        """The loaded ranker, if any."""
+        return self._ranker
 
     @property
     def retriever(self) -> Retriever | None:
@@ -107,11 +124,17 @@ class RankingPipeline:
         k: int,
         exclude: list[str] | None = None,
         user_id: str | None = None,
+        *,
+        allow_ranking: bool = True,
+        now: datetime | None = None,
     ) -> RecommendResult:
         """Rank up to ``k`` items for ``user_id`` in ``context``, skipping ``exclude``.
 
         With a retriever, users without stored history get popularity with
         ``no_history``, and retrieval errors get popularity with ``retrieval_error``.
+        With a ranker, candidates are re-ordered unless ``allow_ranking`` is false
+        (``ranker_skipped``) or the ranker raises (``ranker_error``); either way
+        retrieval order is served.
         """
         excluded = exclude or []
         if self._retriever is None or user_id is None:
@@ -129,11 +152,14 @@ class RankingPipeline:
             )
 
         skip = set(excluded)
-        candidates = [
-            Candidate(item, (score + 1.0) / 2.0, RETRIEVAL_BUCKET, 0)
-            for item, score in hits
+        retrieved = [
+            (item, score, rank)
+            for rank, (item, score) in enumerate(hits, start=1)
             if item not in skip
         ]
+        candidates, bucket, forced = self._order(
+            user_id, context, retrieved, allow_ranking, now or datetime.now(UTC)
+        )
         if len(candidates) < k:
             fill, _ = self._store.recommend(
                 context.surface,
@@ -144,8 +170,46 @@ class RankingPipeline:
             candidates += [Candidate(i.item_id, i.score, "popularity", 1 + i.tier) for i in fill]
         ranked = self._rank(candidates, k)
         return RecommendResult(
-            ranked, RETRIEVAL_BUCKET, fallback_reason(candidates, k), len(candidates)
+            ranked, bucket, forced or fallback_reason(candidates, k), len(candidates)
         )
+
+    def _order(
+        self,
+        user_id: str,
+        context: RequestContext,
+        retrieved: list[tuple[str, float, int]],
+        allow_ranking: bool,
+        now: datetime,
+    ) -> tuple[list[Candidate], str, str | None]:
+        """Candidates in serving order, the bucket name, and a forced fallback reason if any."""
+        by_retrieval = [
+            Candidate(item, (score + 1.0) / 2.0, RETRIEVAL_BUCKET, 0)
+            for item, score, _ in retrieved
+        ]
+        if self._ranker is None or self._retriever is None or not retrieved:
+            return by_retrieval, RETRIEVAL_BUCKET, None
+        if not allow_ranking:
+            return by_retrieval, RETRIEVAL_BUCKET, REASON_RANKER_SKIPPED
+        try:
+            request = RequestFeatures(
+                user_id=user_id,
+                surface=context.surface,
+                locale=context.locale,
+                device=context.device,
+                ts=now,
+                history=tuple(self._retriever.history_items(user_id)),
+            )
+            raw = self._ranker.raw_scores(request, retrieved)
+            probs = self._ranker.calibrator(raw)
+        except Exception:  # pylint: disable=broad-exception-caught
+            get_logger().exception("ranker failed; serving retrieval order")
+            return by_retrieval, RETRIEVAL_BUCKET, REASON_RANKER_ERROR
+        order = sorted(range(len(retrieved)), key=lambda i: (-raw[i], i))
+        ranked = [
+            Candidate(retrieved[i][0], float(probs[i]), RANKER_BUCKET, 0, position)
+            for position, i in enumerate(order, start=1)
+        ]
+        return ranked, RANKER_BUCKET, None
 
     def _popularity(self, context: RequestContext, k: int, exclude: list[str]) -> RecommendResult:
         """Popularity ranking for ``context``."""
@@ -174,8 +238,8 @@ class RankingPipeline:
         return [Candidate(i.item_id, i.score, "popularity", i.tier) for i in items], bucket
 
     def _rank(self, candidates: list[Candidate], k: int) -> list[RankedItem]:
-        """Order by tier then score, keep ``k``, and clamp scores into [0, 1]."""
-        ordered = sorted(candidates, key=lambda c: (c.tier, -c.score, c.item_id))[:k]
+        """Order by tier, ranker position, then score; keep ``k``; clamp scores into [0, 1]."""
+        ordered = sorted(candidates, key=lambda c: (c.tier, c.position, -c.score, c.item_id))[:k]
         return [
             RankedItem(
                 item_id=c.item_id,

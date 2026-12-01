@@ -21,6 +21,8 @@ from ranker.common.metrics import (
     RECOMMEND_LATENCY,
 )
 from ranker.common.schemas import RankedItem, RecommendRequest, RecommendResponse
+from ranker.ranking import model as ranking_model
+from ranker.ranking.model import RankerArtifact, RankerArtifactError
 from ranker.retrieval.artifact import ArtifactError, load, resolve
 from ranker.retrieval.retriever import Retriever
 from ranker.serving.cache import ResultCache, build_cache
@@ -28,6 +30,8 @@ from ranker.serving.middleware import ObserveMiddleware
 from ranker.serving.pipeline import (
     REASON_DEADLINE,
     REASON_PIPELINE_ERROR,
+    REASON_RANKER_ERROR,
+    REASON_RANKER_SKIPPED,
     REASON_RETRIEVAL_ERROR,
     RankingPipeline,
     RecommendResult,
@@ -36,7 +40,15 @@ from ranker.serving.popularity import PopularityStore
 
 RECOMMEND_PATH = "/v1/recommend"
 # Degraded results that must not be cached, so the next request retries ranking.
-FALLBACK_NOT_CACHED = frozenset({REASON_DEADLINE, REASON_PIPELINE_ERROR, REASON_RETRIEVAL_ERROR})
+FALLBACK_NOT_CACHED = frozenset(
+    {
+        REASON_DEADLINE,
+        REASON_PIPELINE_ERROR,
+        REASON_RETRIEVAL_ERROR,
+        REASON_RANKER_ERROR,
+        REASON_RANKER_SKIPPED,
+    }
+)
 
 
 def _cache_key(req: RecommendRequest, model_version: str) -> str:
@@ -83,8 +95,13 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     cfg: Settings = application.state.settings
     store = PopularityStore.load(cfg.popularity_path, allow_missing=cfg.allow_missing_artifact)
     cache = build_cache(cfg)
+    retriever = load_retriever(cfg)
     application.state.pipeline = RankingPipeline(
-        store, cfg.model_version, load_retriever(cfg), cfg.retrieval_candidates
+        store,
+        cfg.model_version,
+        retriever,
+        cfg.retrieval_candidates,
+        load_ranker(cfg, retriever),
     )
     application.state.cache = cache
     application.state.started_at = time.time()
@@ -108,6 +125,25 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         await cache.close()
+
+
+def load_ranker(cfg: Settings, retriever: Retriever | None) -> RankerArtifact | None:
+    """Load the ranker named by ``LATEST`` if it matches ``retriever``; ``None`` otherwise."""
+    if retriever is None or not (cfg.ranker_dir / "LATEST").exists():
+        get_logger().info("no ranker artifact; serving retrieval order")
+        return None
+    try:
+        ranker = ranking_model.load(
+            ranking_model.resolve(cfg.ranker_dir), retrieval_version=retriever.version
+        )
+    except (RankerArtifactError, OSError, ValueError, KeyError) as exc:
+        get_logger().error(
+            "ranker artifact rejected; serving retrieval order",
+            extra={"fields": {"path": str(cfg.ranker_dir), "error": str(exc)}},
+        )
+        return None
+    get_logger().info("ranker artifact loaded", extra={"fields": {"version": ranker.version}})
+    return ranker
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -153,11 +189,25 @@ async def metrics() -> Response:
 async def model_info(request: Request) -> dict[str, Any]:
     """Which model and artifacts are serving, plus the cache backend in use."""
     pipeline: RankingPipeline = request.app.state.pipeline
-    retrieval = None
+    retrieval = ranker = None
     if pipeline.retriever:
         manifest = pipeline.retriever.artifact.manifest
-        keys = ("version", "items", "users", "dim", "snapshot_id", "config_hash")
-        retrieval = {k: manifest.get(k) for k in keys}
+        retrieval = {
+            k: manifest.get(k)
+            for k in ("version", "items", "users", "dim", "snapshot_id", "config_hash")
+        }
+    if pipeline.ranker:
+        manifest = pipeline.ranker.manifest
+        ranker = {
+            k: manifest.get(k)
+            for k in (
+                "version",
+                "retrieval_version",
+                "snapshot_id",
+                "config_hash",
+                "best_iteration",
+            )
+        }
     return {
         "model_version": pipeline.model_version,
         "artifact_version": pipeline.artifact_version,
@@ -165,6 +215,7 @@ async def model_info(request: Request) -> dict[str, Any]:
         "meta": pipeline.artifact_meta,
         "cache_backend": request.app.state.cache.backend,
         "retrieval": retrieval,
+        "ranker": ranker,
     }
 
 
@@ -189,13 +240,25 @@ def _to_cache(result: RecommendResult) -> dict[str, Any]:
 
 
 def _rank(
-    pipeline: RankingPipeline, req: RecommendRequest, deadline: float, request_id: str
+    pipeline: RankingPipeline, req: RecommendRequest, deadline: float, request: Request
 ) -> RecommendResult:
-    """Pipeline result, or global popularity if the deadline has passed or the pipeline raises."""
-    if time.perf_counter() >= deadline:
+    """Pipeline result, or global popularity if the deadline has passed or the pipeline raises.
+
+    The ranker runs only if at least ``ranker_budget_ms`` of the budget remains.
+    """
+    remaining_ms = (deadline - time.perf_counter()) * 1000
+    if remaining_ms <= 0:
         return pipeline.global_fallback(req.k, req.exclude_items, REASON_DEADLINE)
+    cfg: Settings = request.app.state.settings
+    request_id = request.state.request_id
     try:
-        return pipeline.recommend(req.context, req.k, req.exclude_items, req.user_id)
+        return pipeline.recommend(
+            req.context,
+            req.k,
+            req.exclude_items,
+            req.user_id,
+            allow_ranking=remaining_ms >= cfg.ranker_budget_ms,
+        )
     except Exception:  # pylint: disable=broad-exception-caught
         get_logger().exception(
             "pipeline failed; serving global popularity",
@@ -226,7 +289,7 @@ async def recommend(
     if cached is not None:
         result = _from_cache(cached)
     else:
-        result = _rank(pipeline, req, deadline, request.state.request_id)
+        result = _rank(pipeline, req, deadline, request)
         if result.fallback_reason not in FALLBACK_NOT_CACHED and time.perf_counter() < deadline:
             await cache.set(key, _to_cache(result))
 

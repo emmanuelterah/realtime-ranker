@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     retrieval_ef_search: int = 128
     retrieval_history_len: int = 20
 
+    # Ranker artifact root (with a LATEST pointer). Missing means retrieval order.
+    ranker_dir: Path = Path("artifacts/ranker")
+    # Ranking is skipped when less than this much of the request budget remains.
+    ranker_budget_ms: int = 15
+
     # Per-request budget; past it, ranking is skipped for global popularity.
     request_timeout_ms: int = 50
     # Concurrent /v1/recommend requests before new ones get a 429.
