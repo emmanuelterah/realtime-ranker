@@ -10,7 +10,7 @@ shedding, logging, and how I measured latency.
 | Method | Path | Purpose |
 |---|---|---|
 | `POST` | `/v1/recommend` | Ranked recommendations |
-| `GET` | `/v1/model` | Versions of the serving model, popularity artifact and retrieval artifact |
+| `GET` | `/v1/model` | Versions of the serving model and the popularity, retrieval and ranker artifacts |
 | `GET` | `/healthz` | Liveness: `200` whenever the process can answer HTTP |
 | `GET` | `/readyz` | Readiness: `503` until a popularity artifact is loaded |
 | `GET` | `/metrics` | Prometheus exposition |
@@ -36,19 +36,20 @@ default surface.
 ```json
 {
   "request_id": "req_6f1c…",
-  "model_version": "two_tower-72ec1719-cf6e3d0d",
+  "model_version": "ranker-72ec1719-327e660f",
   "items": [
-    { "item_id": "i_000008", "score": 0.7549, "rank": 1, "source": "two_tower" }
+    { "item_id": "i_000008", "score": 0.36413, "rank": 1, "source": "ranker" }
   ],
   "fallback_used": false,
   "fallback_reason": null,
-  "latency_ms": 0.917
+  "latency_ms": 6.151
 }
 ```
 
-Scores are always in [0, 1]. For retrieval they are `(cosine + 1) / 2`; for
-popularity they are decayed counts normalised so the top item in a bucket
-scores 1.0. Scores from different sources are not comparable, which is why
+Scores are always in [0, 1]. From the ranker they are calibrated
+probabilities that the user acts on the item; for retrieval order they are
+`(cosine + 1) / 2`; for popularity they are decayed counts normalised so the
+top item in a bucket scores 1.0. Scores from different sources are not comparable, which is why
 the pipeline orders by tier before score.
 
 ### Headers
@@ -58,14 +59,15 @@ the pipeline orders by tier before score.
 | `X-Request-ID` | always | The client's id if it is safe, otherwise a generated one |
 | `X-Latency-Ms` | always | Server time from arrival to the start of the response |
 | `X-Cache` | recommend | `hit` or `miss` |
-| `X-Bucket` | recommend | Where the first item came from: `two_tower`, `surface_locale:…`, `surface:…`, `locale:…`, `global` |
+| `X-Bucket` | recommend | Where the first item came from: `ranker`, `two_tower`, `surface_locale:…`, `surface:…`, `locale:…`, `global` |
 | `X-Fallback` | when degraded | The fallback reason |
 | `Retry-After` | on 429 | Seconds to wait (always 1) |
 
 ## The pipeline
 
-`RankingPipeline` (`ranker/serving/pipeline.py`) has two sources: an optional
-`Retriever` and a mandatory `PopularityStore`. Popularity loads from a small
+`RankingPipeline` (`ranker/serving/pipeline.py`) has two sources, an optional
+`Retriever` and a mandatory `PopularityStore`, and an optional ranker that
+re-orders what the retriever returns. Popularity loads from a small
 JSON artifact and cannot fail at request time, which is why it is always the
 floor.
 
@@ -73,11 +75,19 @@ floor.
 user has stored history?
   ├─ yes ─► user tower (NumPy) ─► HNSW search, 100 + |exclude| candidates
   │           ├─ drop excluded items
+  │           ├─ ranker loaded and ≥ 15 ms left? LambdaMART order, calibrated scores
+  │           │    ├─ not enough time ─► retrieval order        → ranker_skipped
+  │           │    └─ ranker raised ──► retrieval order        → ranker_error
   │           ├─ fewer than k left? top up from popularity  → topped_up
-  │           └─ rank by tier, then score
+  │           └─ rank by tier, then ranker position, then score
   ├─ no ──► popularity for the context                       → no_history
   └─ retriever raised ─► popularity for the context          → retrieval_error
 ```
+
+The ranker, its features and its artifact are described in the
+[ranking guide](ranking.md). The ranker is loaded only if its manifest names
+the retrieval version that is loaded, so it never re-orders candidates from a
+model it was not trained on.
 
 Exclusions are applied after retrieval rather than inside the index search.
 Filtering inside HNSW would need per-request index state, and fetching
@@ -102,10 +112,12 @@ on its own.
 | `empty` | yes | Nothing could be returned |
 | `no_history` | yes | Retrieval is loaded but the user has no stored history |
 | `retrieval_error` | no | The retriever raised |
+| `ranker_skipped` | no | Less than `RANKER_RANKER_BUDGET_MS` of the budget was left, so retrieval order was served |
+| `ranker_error` | no | The ranker raised; retrieval order was served |
 | `pipeline_error` | no | The pipeline raised; global popularity was served |
 | `deadline_exceeded` | no | The budget was spent before ranking started |
 
-Every reason increments `ranker_fallback_total{reason}`. The three
+Every reason increments `ranker_fallback_total{reason}`. The five
 emergency reasons are never cached, so a transient failure costs one request
 rather than five minutes of cached degradation.
 
@@ -142,9 +154,14 @@ middleware sees the request, so time spent queued counts against it. If the
 budget is gone after the cache lookup, the handler serves global popularity
 with `deadline_exceeded` and skips both ranking and the cache write.
 
-The check cannot interrupt a ranking call that has already started; Python
-offers no safe way to cancel synchronous CPU work. In practice ranking takes
-about a millisecond, so the deadline matters when the process is saturated and
+There is a second, softer threshold. If some budget is left but less than
+`RANKER_RANKER_BUDGET_MS` (default 15), retrieval still runs but the ranker
+does not, and the response says `ranker_skipped`. Retrieval order is a much
+better answer than global popularity, and it costs well under a millisecond.
+
+Neither check can interrupt a ranking call that has already started; Python
+offers no safe way to cancel synchronous CPU work. In practice retrieval and
+the ranker together take one to two milliseconds, so the deadline matters when the process is saturated and
 requests queue, which is exactly when skipping ranking helps.
 
 ## Load shedding
@@ -200,8 +217,13 @@ than about the service.
 | Configuration | p50 | p99 |
 |---|---:|---:|
 | Popularity only, cache on (3 runs) | 3.0–3.1 ms | 8.1–10.6 ms |
-| Two-tower retrieval, cache off (2 runs) | 4.5–4.7 ms | 9.5–9.7 ms |
-| Retrieval plus ranking step only | 0.66 ms | 1.2 ms |
+| Two-tower retrieval, cache off (2 runs) | 4.6 ms | 9.1–11.3 ms |
+| Retrieval plus LambdaMART ranker, cache off (3 runs) | 5.2–5.4 ms | 11.0–13.6 ms |
+| Ranking step only, retrieval order | 0.65 ms | 1.3 ms |
+| Ranking step only, with the ranker | 1.6 ms | 3.1 ms |
+
+The ranker rows were measured after the ranker was added, in the same session
+as the retrieval-only row above them, so the two are directly comparable.
 
 One worker on one core saturates at about 330 requests per second. Beyond that
 latency climbs into seconds, because the queue grows faster than it drains.
@@ -217,6 +239,8 @@ The fix is more workers or replicas; the HPA in `deploy/k8s` scales on CPU.
 | `RANKER_RETRIEVAL_CANDIDATES` | `100` | Candidates fetched from the index |
 | `RANKER_RETRIEVAL_EF_SEARCH` | `128` | HNSW search breadth |
 | `RANKER_RETRIEVAL_HISTORY_LEN` | `20` | History items fed to the user tower |
+| `RANKER_RANKER_DIR` | `artifacts/ranker` | Ranker artifact root with a `LATEST` pointer |
+| `RANKER_RANKER_BUDGET_MS` | `15` | Minimum budget left for the ranker to run; below it, retrieval order is served |
 | `RANKER_REDIS_URL` | empty | Empty means in-memory cache |
 | `RANKER_CACHE_TTL_S` | `300` | Cache entry lifetime |
 | `RANKER_REDIS_TIMEOUT_MS` | `10` | Per-call Redis timeout |
@@ -225,4 +249,4 @@ The fix is more workers or replicas; the HPA in `deploy/k8s` scales on CPU.
 | `RANKER_REQUEST_TIMEOUT_MS` | `50` | Request budget |
 | `RANKER_MAX_INFLIGHT` | `256` | Concurrent recommend requests before 429 |
 | `RANKER_LOG_USER_SALT` | `ranker` | Salt for `user_hash`; set from a secret in production |
-| `RANKER_MODEL_VERSION` | `popularity-0.1.0` | Version reported when no retrieval artifact is loaded |
+| `RANKER_MODEL_VERSION` | `popularity-0.1.0` | Version reported when neither a retrieval nor a ranker artifact is loaded |

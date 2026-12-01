@@ -31,13 +31,14 @@ once `/readyz` returns 200.
 
 | Group | Contents | Installed in |
 |---|---|---|
-| core | FastAPI, uvicorn, pydantic, redis, prometheus-client, NumPy, faiss-cpu | everywhere, including the image |
+| core | FastAPI, uvicorn, pydantic, redis, prometheus-client, NumPy, faiss-cpu, LightGBM | everywhere, including the image |
 | `dev` | pytest, ruff, mypy, pylint, httpx | development, CI |
 | `offline` | pyarrow, DuckDB, confluent-kafka, tzdata (Windows has no system time-zone database) | development, CI, data jobs |
-| `train` | PyTorch | development, CI, training jobs |
+| `train` | PyTorch, scikit-learn | development, CI, training jobs |
 
 The Dockerfile runs `uv sync --frozen --no-default-groups`, so the image gets
-only the core group. On Linux, PyTorch from PyPI is the CUDA build, about
+only the core group, and the runtime stage installs `libgomp1`, the OpenMP
+library LightGBM links against. On Linux, PyTorch from PyPI is the CUDA build, about
 3 GB; it runs on CPU, and it never reaches the image.
 
 ## Make targets
@@ -56,6 +57,8 @@ only the core group. On Linux, PyTorch from PyPI is the CUDA build, about
 | `pipeline` | `data` through `evaluate` |
 | `evaluate-retrieval` | ALS and two-tower evaluation with gates |
 | `retrieval` | Build the two-tower artifact |
+| `evaluate-ranking` | Ranker evaluation with NDCG@10 and ECE gates |
+| `ranker` | Build the retrieval artifact, then the ranker artifact over it |
 | `kafka-produce`, `kafka-ingest`, `test-kafka` | The Kafka path |
 | `docker-up`, `docker-down` | Local stack |
 | `deploy` | `kubectl apply -k deploy/k8s` |
@@ -79,6 +82,7 @@ only the core group. On Linux, PyTorch from PyPI is the CUDA build, about
 
 Route templates rather than raw paths keep label cardinality bounded. The
 signals I would alert on first: fallback rate above 10% of responses, any
+`ranker_error` at all (the ranker should never raise), any
 sustained `ranker_shed_total` growth, the breaker gauge at 2, and p99 above
 the 50 ms budget.
 
@@ -96,7 +100,7 @@ background thread. The per-request `recommend` line is described in the
 | Job | Checks |
 |---|---|
 | `test` | ruff, pylint, the code-rule checker, mypy, the full test suite, then a smoke test that builds an artifact, starts the API and calls it |
-| `data-pipeline` | Ingest, snapshot, contracts, baseline evaluation with `--check`, retrieval evaluation with gates and `--check`, and an artifact build with the parity check; reports uploaded |
+| `data-pipeline` | Ingest, snapshot, contracts, baseline evaluation with `--check`, retrieval and ranking evaluations with gates and `--check`, the retrieval artifact build with its parity check, and the ranker artifact build with its reload check; reports uploaded |
 | `kafka` | Starts Redpanda and runs the Kafka integration test |
 | `image` | Builds the Docker image, starts it, and checks `/readyz` and a recommendation |
 
@@ -111,6 +115,9 @@ function without a docstring and on any import that is not at module level.
 | Retrieval artifact missing | Serves popularity for everyone | `/v1/model` shows `retrieval: null`; log line at startup |
 | Retrieval artifact corrupt | Refuses it, serves popularity | Error log naming the file; `retrieval: null` |
 | Retriever raises | Popularity for that request, not cached | `fallback_reason=retrieval_error` |
+| Ranker artifact missing, corrupt, or built for another retrieval version | Refuses it, serves retrieval order | Error log naming the reason; `/v1/model` shows `ranker: null` |
+| Ranker raises | Retrieval order for that request, not cached | `fallback_reason=ranker_error` |
+| Little budget left after retrieval | Retrieval order, not cached | `fallback_reason=ranker_skipped` |
 | Ranking raises | Global popularity, not cached | `fallback_reason=pipeline_error` |
 | Process saturated | Requests over budget skip ranking; above 256 in flight get 429 | `deadline_exceeded`, `ranker_shed_total` |
 | Popularity artifact missing | Unready (503), or refuses to start if required | `/readyz` reason |

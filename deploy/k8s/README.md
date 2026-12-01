@@ -47,14 +47,15 @@ privilege escalation and all Linux capabilities dropped. `/tmp` is an
 ### 1. Build and push
 
 ```bash
-make retrieval                   # optional: bake in the two-tower artifact
+make ranker                      # optional: bake in the two-tower and ranker artifacts
 docker build -t ghcr.io/<you>/realtime-ranker:0.1.0 .
 docker push ghcr.io/<you>/realtime-ranker:0.1.0
 ```
 
 Set the image name and tag in `kustomization.yaml`. The image contains
 whatever is in `artifacts/` at build time: always the popularity artifact, and
-the retrieval artifact if you built one. It contains no training libraries.
+the retrieval and ranker artifacts if you built them. It contains no training
+libraries; LightGBM is the one model library it carries, for the ranker.
 
 ### 2. Create the secret
 
@@ -87,12 +88,12 @@ curl -s -X POST localhost:8080/v1/recommend \
   -d '{"user_id": "u_000001", "k": 5}'
 ```
 
-`/v1/model` shows which retrieval artifact, if any, each pod loaded.
+`/v1/model` shows which retrieval and ranker artifacts, if any, each pod loaded.
 
 ## Configuration
 
 `configmap.yaml` sets the model version, log level, cache TTL, request budget
-(50 ms), in-flight limit (256) and artifact paths, and requires the popularity
+(50 ms), ranker budget (15 ms), in-flight limit (256) and artifact paths, and requires the popularity
 artifact (`RANKER_ALLOW_MISSING_ARTIFACT=false`), so a broken image fails its
 rollout instead of serving nothing. The full list of settings is in the
 [serving guide](../../docs/serving.md#configuration).

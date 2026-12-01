@@ -65,7 +65,14 @@ changes to the rest of the data.
 
 Models see history through one function: `Dataset.fit_events(cutoff)`. It
 returns positive interactions strictly before `cutoff`, without cold-start
-users. Every model, from popularity to two-tower, is fitted through it.
+users. Every model, from popularity to the ranker, is fitted through it.
+
+The ranker needs more than that, because one of its inputs is another model.
+It learns from requests in a window before the cutoff, ending one label window
+early so every training label has settled, and it sees candidates and
+features computed before that window starts. The
+[ranking guide](ranking.md#training-without-leakage) explains why and shows
+the timeline.
 
 The popularity builder adds a second line of defence: `build_from_events`
 raises `LeakageError` if it receives any event at or after its as-of instant,
@@ -91,6 +98,12 @@ The tests in `tests/leakage` check each rule directly:
 | `test_labels_ignore_outcomes_before_the_impression` | An earlier outcome labels a later impression |
 | `test_request_history_is_strictly_before_the_request` | A history item was first seen at or after the request |
 | `test_retrieval_training_sees_no_future_or_cold_users` | Retrieval training gets future events or held-out users |
+| `test_ranker_request_and_impression_windows` | Ranker request or impression queries cross their time bounds or include held-out users |
+| `test_ranker_training_is_point_in_time` | Ranker training requests reach into the label window, or its candidate model or feature state sees events from inside its training window |
+
+`tests/unit/test_ranking_features.py` adds the same guarantee for ranker
+features: the feature state refuses events at or after its instant, and later
+events cannot change a feature row.
 
 ## Protocol
 
@@ -125,9 +138,18 @@ is the reference.
 | Coverage@10 | Distinct items appearing in any top 10, divided by catalog size |
 | Diversity@10 | Mean Shannon entropy (bits) of the category mix in each top 10 |
 | ANN Recall@100 | Overlap between the index's top 100 and the exact top 100, over the first 1,000 requests |
+| ECE | Expected calibration error: candidates are put in ten equal-width probability bins, and the gaps between mean predicted probability and observed positive rate are averaged, weighted by bin size |
+| ECE@10 | The same over each request's top 10 only |
 
 NDCG@10 and rerank NDCG@10 carry a 95% percentile bootstrap interval (200
-resamples of requests, fixed seed). The intervals are what tell you whether
+resamples of requests, fixed seed).
+
+ECE is reported for models that produce probabilities, which today is the
+ranker. With a positive rate around 1%, most candidates have a probability
+near zero and no outcome, which keeps the overall ECE small almost
+regardless of the model. ECE@10 looks only where probabilities are large
+enough to matter, so it is the one I read first. The report also gives the
+mean predicted probability next to the observed positive rate. The intervals are what tell you whether
 two models differ or just landed differently on 800 requests.
 
 Every model with history falls back to context popularity for a request
@@ -149,7 +171,21 @@ gates:
 ```
 
 The lift is `value / best_baseline − 1`, computed on the test split, all
-requests. The evaluation CLI writes the report and then exits with status 1 if
+requests. The report shows a 95% paired bootstrap interval for it: requests
+are resampled with both models' values kept together, which is much tighter
+than comparing two independent intervals because most of the variation
+between requests affects both models alike.
+
+A gate can instead set a ceiling with `max_value`, for metrics like ECE that
+have no baseline to beat:
+
+```yaml
+gates:
+  - model: ranker
+    metric: ece
+    max_value: 0.05
+```
+ The evaluation CLI writes the report and then exits with status 1 if
 any gate fails, so CI blocks a regression without anyone reading a table.
 `--no-gates` reports without failing.
 
@@ -161,6 +197,13 @@ The current gates in `configs/retrieval.yaml`:
 | Two-tower Recall@100 at least 10% above popularity | +13.6% |
 | Two-tower Recall@100 at least 10% above ALS | +11.3% |
 
+And in `configs/ranking.yaml`:
+
+| Gate | Result on synthetic data |
+|---|---|
+| Ranker NDCG@10 at least 5% above two-tower order | +12.0% [+8.6%, +15.4%] |
+| Ranker ECE at most 0.05 | 0.0017 |
+
 ## Reproducibility
 
 A report has two parts. Everything except `provenance` is a pure function of
@@ -171,7 +214,9 @@ dataset statistics, split boundaries, every metric and every gate.
 `--check` runs the whole evaluation twice and fails unless the reproducible
 parts are identical. That covers DuckDB query order, bootstrap seeds, random
 baselines (seeded per request id, so order does not matter), ALS
-initialisation and two-tower training. Two-tower training is deterministic
+initialisation, two-tower training and the ranker. LightGBM runs on one
+thread with `deterministic=true` and row-wise histograms, so it builds the
+same trees every time. Two-tower training is deterministic
 because it runs with fixed seeds, `torch.use_deterministic_algorithms`, a
 fixed thread count, and a single-threaded HNSW build for hard-negative mining.
 
@@ -183,5 +228,6 @@ changes on every run, and CI uploads it as an artifact instead.
 ```bash
 make evaluate              # baselines, configs/baseline.yaml -> reports/baseline.md
 make evaluate-retrieval    # ALS and two-tower, configs/retrieval.yaml -> reports/retrieval.md
+make evaluate-ranking      # ranker vs two-tower order, configs/ranking.yaml -> reports/ranking.md
 uv run python -m ranker.training.evaluate --config configs/retrieval.yaml --no-gates
 ```

@@ -5,8 +5,9 @@ it returns a ranked list of items in a few milliseconds, and it learns from the
 impressions and interactions it logs.
 
 I built it end to end: event ingestion, an offline store, leakage-safe
-evaluation, two-tower retrieval with an HNSW index, and a serving layer that
-degrades gracefully when any dependency fails. The model is a small part of
+evaluation, two-tower retrieval with an HNSW index, a calibrated LambdaMART
+ranker over the retrieved candidates, and a serving layer that degrades
+gracefully when any dependency fails. The model is a small part of
 the work. Most of the effort went into the parts that decide whether a
 recommender can be trusted in production: correct labels, reproducible
 metrics, explicit fallbacks, and a latency budget that holds under load.
@@ -31,8 +32,9 @@ artifact whose checksums do not match.
 |---|---|
 | Serving | FastAPI service with a retrieve-then-rank pipeline, a per-request deadline, load shedding (429), a Redis result cache behind a circuit breaker, structured request logs and Prometheus metrics |
 | Retrieval | Two-tower model trained in PyTorch, served from NumPy and a faiss HNSW index; implicit ALS as a collaborative baseline; popularity as the fallback for users without history |
+| Ranking | LightGBM LambdaMART over the 100 retrieved candidates with 24 point-in-time features and isotonic calibration; retrieval order as the fallback |
 | Data | Ingestion from JSONL files or Kafka (at-least-once), validation with stable rejection codes and dead letters, a date-partitioned Parquet store, content-addressed snapshots and data contracts |
-| Evaluation | Labels from an ASOF join of outcomes to impressions, time-based splits with a cold-start holdout, retrieval and re-ranking metrics with bootstrap intervals, promotion gates, and a reproducibility check |
+| Evaluation | Labels from an ASOF join of outcomes to impressions, time-based splits with a cold-start holdout, retrieval and ranking metrics with bootstrap intervals, calibration error, promotion gates with paired lift intervals, and a reproducibility check |
 
 ## Results
 
@@ -53,6 +55,20 @@ Two-tower improves Recall@100 by 13.6% over the best popularity baseline and
 11.3% over ALS. Across three training seeds it scored 0.910, 0.917 and 0.913.
 The HNSW index returns 99.9% of the exact top 100.
 
+**Ranking quality**, same test split. Full report:
+[`reports/ranking.md`](reports/ranking.md).
+
+| Order | NDCG@10 (95% CI) | Recall@10 | MRR |
+|---|---|---:|---:|
+| Two-tower | 0.445 [0.419, 0.474] | 0.618 | 0.403 |
+| LambdaMART ranker | 0.498 [0.468, 0.525] | 0.682 | 0.451 |
+
+The ranker lifts NDCG@10 by 12.0%, with a paired bootstrap interval of
+[+8.6%, +15.4%]; across seeds the lift ranged from 10.0% to 12.1%. Trained on
+shuffled labels it collapses to 0.02, so the gain comes from the labels and
+not from a leaking feature. Calibrated probabilities have an expected
+calibration error of 0.017 over each top 10.
+
 **Serving latency**, one uvicorn worker pinned to one core, the load generator
 pinned to another, 200 requests per second open-loop for 20 seconds, request
 logging on:
@@ -60,8 +76,9 @@ logging on:
 | Configuration | p99 |
 |---|---:|
 | Popularity only, result cache on | 8.1–10.6 ms |
-| Two-tower retrieval, result cache off | 9.5–9.7 ms |
-| Retrieval plus ranking step alone | 1.2 ms |
+| Two-tower retrieval, result cache off | 9.1–11.3 ms |
+| Retrieval plus LambdaMART ranker, result cache off | 11.0–13.6 ms |
+| Ranker step alone (retrieval, features, prediction) | 3.1 ms |
 
 With Redis unreachable the circuit breaker opens after five failures and
 the service keeps answering with no errors; see [Serving](docs/serving.md).
@@ -89,7 +106,9 @@ To run the full data and retrieval path and serve the two-tower model:
 make pipeline                # ingest -> snapshot -> contracts -> baseline evaluation
 make evaluate-retrieval      # ALS and two-tower vs popularity; fails if a gate fails
 make retrieval               # train on the latest snapshot -> artifacts/retrieval
-make serve                   # now serves two-tower candidates for known users
+make evaluate-ranking        # LambdaMART vs two-tower order; fails if a gate fails
+make ranker                  # train the ranker over artifacts/retrieval -> artifacts/ranker
+make serve                   # now serves ranked two-tower candidates for known users
 ```
 
 On Linux, `uv sync` installs PyTorch from PyPI, which is the CUDA build (about
@@ -104,6 +123,7 @@ On Linux, `uv sync` installs PyTorch from PyPI, which is the CUDA build (about
 | [Data pipeline](docs/data-pipeline.md) | Event schema, ingestion guarantees, offline store, snapshots, contracts |
 | [Evaluation](docs/evaluation.md) | Labels, splits, leakage controls, metrics, gates, reproducibility |
 | [Retrieval](docs/retrieval.md) | ALS, the two-tower model, hard negatives, the artifact format and HNSW serving |
+| [Ranking](docs/ranking.md) | The LambdaMART ranker, its features, the leakage-safe training window, calibration and serving |
 | [Operations](docs/operations.md) | Configuration, metrics, CI, local stack, failure handling |
 | [Decision records](docs/adr/README.md) | Each significant choice, the alternatives I rejected, and the consequences |
 | [Kubernetes](deploy/k8s/README.md) | Deploying the service to a cluster |
@@ -116,8 +136,9 @@ src/ranker/
   data/        synthetic generator, RetailRocket converter, popularity builder
   ingestion/   validation, file and Kafka sources, runner, dead letters, contracts
   offline/     Parquet store, content-addressed snapshots
-  training/    labels and splits, baselines, ALS, two-tower, metrics, evaluation
+  training/    labels and splits, baselines, ALS, two-tower, ranker training, metrics, evaluation
   retrieval/   user-tower inference, HNSW index, artifact loading (no PyTorch)
+  ranking/     ranker features, feature state, artifact loading and scoring
   serving/     API, middleware, pipeline, popularity store, cache
 configs/       evaluation and training configs, hashed into every report
 reports/       committed evaluation reports
@@ -133,12 +154,12 @@ Every class and function, and every non-empty module, has a docstring, and
 imports live at module level only. `scripts/check_code_rules.py` and ruff
 (`PLC0415`) enforce both in CI, and pylint runs clean with the settings in
 `pyproject.toml`. Arguments an interface requires but an implementation does
-not use are released with `del`. The three places that deliberately catch
-every exception (the fail-open Redis call, the pipeline's retrieval fallback
-and the handler's last-resort fallback) carry an explicit pylint pragma.
-Nothing under `ranker.serving`, `ranker.retrieval` or `ranker.common` imports
-training or offline packages, which keeps PyTorch, DuckDB and pyarrow out of
-the serving image.
+not use are released with `del`. The four places that deliberately catch
+every exception (the fail-open Redis call, the pipeline's retrieval and
+ranker fallbacks, and the handler's last-resort fallback) carry an explicit pylint pragma.
+Nothing under `ranker.serving`, `ranker.retrieval`, `ranker.ranking` or
+`ranker.common` imports training or offline packages, which keeps PyTorch,
+scikit-learn, DuckDB and pyarrow out of the serving image.
 
 ## History
 

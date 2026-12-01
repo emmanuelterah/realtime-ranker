@@ -42,7 +42,7 @@ addresses it, and a test that fails if the mechanism breaks.
 
 | Requirement | How it is met |
 |---|---|
-| Rank items for a user and context | `POST /v1/recommend`; two-tower retrieval for users with history, popularity otherwise |
+| Rank items for a user and context | `POST /v1/recommend`; two-tower retrieval re-ordered by a LambdaMART ranker for users with history, popularity otherwise |
 | Never return an error when a degraded answer is possible | Fallback ladder in the pipeline; global popularity as the last rung |
 | Report every degradation | `fallback_reason` in the body, `X-Fallback` header, `ranker_fallback_total{reason}` |
 | Log every response for offline analysis | One JSON line per request with a hashed user id, items and scores, and stage timings |
@@ -56,7 +56,7 @@ addresses it, and a test that fails if the mechanism breaks.
 
 | Property | Target | Status |
 |---|---|---|
-| Latency | p99 < 50 ms per request; < 20 ms in the measured setup | 8–11 ms p99 at 200 RPS on one core |
+| Latency | p99 < 50 ms per request; < 20 ms in the measured setup | 11–14 ms p99 with retrieval and ranker at 200 RPS on one core |
 | Degradation | Redis down must not raise latency or errors | Breaker opens after 5 failures; 0 errors, p99 8.4 ms |
 | Determinism | Same snapshot and config give the same report | `--check` runs evaluation twice and compares |
 | Serving footprint | No training libraries in the image | Enforced by package boundaries and a separate dependency group |
@@ -76,6 +76,8 @@ addresses it, and a test that fails if the mechanism breaks.
                          │   RankingPipeline ─┬─ Retriever (two-tower)    │
                          │                    │    user tower (NumPy)     │
                          │                    │    HNSW index (faiss)     │
+                         │                    ├─ Ranker (LambdaMART)      │
+                         │                    │    features, calibration  │
                          │                    └─ PopularityStore          │
                          │   request log (queued, background writer)      │
                          └───────────────────────────────────────────────┘
@@ -84,7 +86,7 @@ addresses it, and a test that fails if the mechanism breaks.
                ├─► validate ─► dedupe ─► offline store ─► snapshot ─┬─► contracts
  Kafka ────────┘      │                  (Parquet, dt=)   (sha256)   │
                       └─► dead letters                               ├─► labels + splits ─► evaluation ─► gates
-                                                                     └─► training ─► retrieval artifact ─► serving
+                                                                     └─► training ─► retrieval + ranker artifacts ─► serving
 ```
 
 The online path and the offline path share exactly two things: the event
@@ -98,9 +100,10 @@ Everything else is separate code with separate dependencies.
 | `ranker.common` | Schemas, settings, logging, metrics | none |
 | `ranker.serving` | API, middleware, pipeline, cache, popularity store | FastAPI, redis |
 | `ranker.retrieval` | User-tower inference, HNSW search, artifact loading | NumPy, faiss |
+| `ranker.ranking` | Ranker features, feature state, artifact loading and scoring | NumPy, LightGBM |
 | `ranker.ingestion` | Validation, sources, runner, dead letters, contracts | confluent-kafka, DuckDB |
 | `ranker.offline` | Parquet store, snapshots | pyarrow, DuckDB |
-| `ranker.training` | Labels, splits, models, evaluation, artifact building | PyTorch, DuckDB |
+| `ranker.training` | Labels, splits, models, evaluation, artifact building | PyTorch, LightGBM, scikit-learn, DuckDB |
 
 Serving never imports `ingestion`, `offline` or `training`. That boundary is
 what lets the Docker image install only the core dependencies and keeps
@@ -121,7 +124,10 @@ two-tower model.
    `deadline_exceeded`. This is the cheapest way to shed work under load.
 4. **Pipeline.** For a user with stored history, the retriever embeds the
    history and context and searches the HNSW index for 100 candidates.
-   Exclusions apply after retrieval, and a short list is topped up from
+   Exclusions apply after retrieval. If at least 15 ms of the budget is
+   left, the LambdaMART ranker re-orders the candidates and returns calibrated
+   probabilities; otherwise, or if it raises, retrieval order is served with
+   `ranker_skipped` or `ranker_error`. A short list is topped up from
    popularity. A user without history gets contextual popularity with
    `no_history`. A retrieval exception gets popularity with `retrieval_error`.
 5. **Cache write.** Only non-emergency results are cached, so a transient
@@ -154,11 +160,12 @@ reasons and the latency methodology.
    models on a named metric and fail the run if a required lift is missing.
 7. **Build and serve.** The two-tower model is trained on the whole snapshot,
    exported, checked for parity, written with per-file checksums, and loaded
-   by the API.
+   by the API. The ranker is then trained on the same snapshot, bound to that
+   retrieval version, checked for an exact reload, and loaded alongside it.
 
 The [data pipeline guide](data-pipeline.md) and the
 [evaluation guide](evaluation.md) cover steps 1–6; the
-[retrieval guide](retrieval.md) covers step 7.
+[retrieval](retrieval.md) and [ranking](ranking.md) guides cover step 7.
 
 ## 6. Domain model
 
@@ -195,15 +202,16 @@ the consequences.
 | faiss HNSW for nearest-neighbour search | [ADR 0009](adr/0009-faiss-hnsw.md) |
 | Promotion gates in configuration | [ADR 0010](adr/0010-promotion-gates.md) |
 | Request logging off the request path | [ADR 0011](adr/0011-queued-request-logging.md) |
+| A calibrated LambdaMART ranker over retrieval candidates | [ADR 0012](adr/0012-lambdamart-ranker.md) |
 
 ## 8. Testing
 
 | Layer | What it guarantees | Location |
 |---|---|---|
-| Unit | Metric formulas, breaker transitions, validation codes, ALS solves, artifact checksums | `tests/unit` |
-| Integration | The API contract, fallback reporting, 429 shedding, deadlines, retrieval serving, the end-to-end data pipeline | `tests/integration` |
-| Point in time | No fit sees an event at or after its cutoff; labels and request history never use the future; held-out users never reach training | `tests/leakage` |
-| Parity | The NumPy user tower matches PyTorch within 1e-5 | `tests/unit/test_two_tower.py`, and again at every artifact build |
+| Unit | Metric formulas, calibration error, breaker transitions, validation codes, ALS solves, ranker features, ranker training determinism, artifact checksums and version binding | `tests/unit` |
+| Integration | The API contract, fallback reporting, 429 shedding, deadlines, retrieval and ranker serving, a corrupt ranker, the end-to-end data pipeline | `tests/integration` |
+| Point in time | No fit or feature state sees an event at or after its cutoff; labels and request history never use the future; ranker training labels settle before the cutoff and its candidates and features predate its requests; held-out users never reach training | `tests/leakage` |
+| Parity | The NumPy user tower matches PyTorch within 1e-5; the serving ranker orders and scores exactly as the artifact does offline | `tests/unit/test_two_tower.py`, `tests/unit/test_pipeline_ranker.py`, and again at every artifact build |
 | Reproducibility | Same input, same snapshot hash; same snapshot and config, same report | `tests/integration/test_data_pipeline.py`, `evaluate --check` |
 | Kafka | Produce, consume, resume and replay against a real broker without loss or duplicates | `tests/integration/test_kafka.py` (needs Redpanda) |
 | Load | p50, p95 and p99 at a fixed arrival rate | `scripts/loadtest.py` |
@@ -227,9 +235,9 @@ evaluation harness were shaped so each can be added without changing the API.
 
 | Piece | Purpose |
 |---|---|
-| Learned ranker | A LightGBM LambdaMART model that re-orders the 100 retrieved candidates using user, item, cross and context features, with calibrated scores |
-| Online feature store | Redis-backed user features updated from the event stream, so history is current rather than as of the last artifact build |
+| Online feature store | Redis-backed user and item features updated from the event stream, so history and the ranker's features are current rather than as of the last artifact build |
 | Feature parity tests | Assert that online and offline features agree for the same entity and timestamp |
+| Diversity control | A category constraint or re-ranking pass on the ranker's output, which narrows the top-10 category mix |
 | Drift and freshness monitoring | PSI on key features, score distribution checks, feature freshness alerts, dashboards |
 | Release safety | Shadow traffic, staged canary, automated rollback on guardrail breach, A/B analysis with a pre-registered primary metric |
 | Model hot reload | Swapping artifacts in a running process with an atomic pointer, keeping the previous version on failure |
