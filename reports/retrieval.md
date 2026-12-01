@@ -1,7 +1,7 @@
 # Evaluation report
 
 - Snapshot `72ec17199eae1dcc` (62,925 events, 2026-05-01 to 2026-05-31)
-- Config `cf6e3d0d4f54fcb6`
+- Config `b731bf2ce44434e6`
 - Label maturity 96.3%, attribution rate 100.0%, catalog 400 items, 24 cold-start users held out
 
 ## val / all
@@ -58,10 +58,10 @@
 
 ## Gates
 
-| model | metric | split / segment | value | best baseline | lift | required | result |
+| model | metric | split / segment | value | compared with | lift (95% CI) | required | result |
 |---|---|---|---:|---|---:|---:|---|
-| als | recall@100 | test / all | 0.8116 | global_popularity (0.7955) | +2.0% | +0.0% | PASS |
-| two_tower | recall@100 | test / all | 0.9033 | global_popularity (0.7955) | +13.6% | +10.0% | PASS |
-| two_tower | recall@100 | test / all | 0.9033 | als (0.8116) | +11.3% | +10.0% | PASS |
+| als | recall@100 | test / all | 0.8116 | global_popularity (0.7955) | +2.0% [-1.2%, +5.8%] | +0.0% | PASS |
+| two_tower | recall@100 | test / all | 0.9033 | global_popularity (0.7955) | +13.6% [+9.7%, +17.2%] | +10.0% | PASS |
+| two_tower | recall@100 | test / all | 0.9033 | als (0.8116) | +11.3% [+7.9%, +14.4%] | +10.0% | PASS |
 
 `logged_order` is the slate in the order it was shown. Models with history fall back to context popularity for requests without it.
