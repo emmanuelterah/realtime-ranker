@@ -10,7 +10,6 @@ Every file's SHA-256 is in the manifest; a mismatch refuses the load.
 from __future__ import annotations
 
 import json
-import os
 import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
@@ -20,11 +19,9 @@ from typing import Any
 import faiss
 import numpy as np
 
+from ranker.common.artifacts import LATEST, MANIFEST, latest, publish
 from ranker.common.hashing import sha256_file
 from ranker.retrieval.tower import UserTower, UserTowerWeights, Vocab
-
-LATEST = "LATEST"
-MANIFEST = "manifest.json"
 
 
 class ArtifactError(RuntimeError):
@@ -117,31 +114,26 @@ class RetrievalArtifact:
             offsets=self.histories.offsets,
             items=self.histories.items,
         )
-        files = sorted(p.name for p in tmp.iterdir())
-        manifest = {
-            **self.manifest,
-            "version": self.version,
-            "items": len(self.item_ids),
-            "users": len(self.histories.users),
-            "dim": int(self.item_vectors.shape[1]),
-            "files": {name: sha256_file(tmp / name) for name in files},
-        }
-        (tmp / MANIFEST).write_text(
-            json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8"
+        self.manifest = publish(
+            tmp,
+            root,
+            self.version,
+            {
+                **self.manifest,
+                "items": len(self.item_ids),
+                "users": len(self.histories.users),
+                "dim": int(self.item_vectors.shape[1]),
+            },
         )
-        shutil.rmtree(directory, ignore_errors=True)
-        os.replace(tmp, directory)
-        (root / LATEST).write_text(self.version + "\n", encoding="utf-8")
-        self.manifest = manifest
         return directory
 
 
 def resolve(root: Path) -> Path:
     """The artifact directory named by ``root/LATEST``."""
-    pointer = root / LATEST
-    if not pointer.exists():
+    directory = latest(root)
+    if directory is None:
         raise ArtifactError(f"no {LATEST} under {root}")
-    return root / pointer.read_text(encoding="utf-8").strip()
+    return directory
 
 
 def load(directory: Path, ef_search: int = 128) -> RetrievalArtifact:
