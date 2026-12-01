@@ -6,12 +6,16 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from ranker.common.config import Settings
 from ranker.data.build_popularity import build, iter_events
 from ranker.data.synthetic import generate, write_jsonl
-from ranker.training.config import TwoTowerConfig
+from ranker.ranking.features import FEATURE_NAMES, FeatureState
+from ranker.ranking.model import RankerArtifact
+from ranker.training.config import RankerConfig, TwoTowerConfig
+from ranker.training.ranker import GroupedRows, build_codes, train_ranker
 from ranker.training.two_tower import to_artifact, train
 
 
@@ -37,7 +41,7 @@ def fixture_artifact_path(events_path: Path, tmp_path_factory: pytest.TempPathFa
 
 @pytest.fixture(name="settings")
 def fixture_settings(artifact_path: Path, tmp_path: Path) -> Settings:
-    """Service settings pointing at the test artifact, with Redis and retrieval disabled."""
+    """Service settings pointing at the test artifact; Redis, retrieval and ranker off."""
     return Settings(
         _env_file=None,
         popularity_path=artifact_path,
@@ -45,19 +49,58 @@ def fixture_settings(artifact_path: Path, tmp_path: Path) -> Settings:
         model_version="test-model",
         allow_missing_artifact=False,
         retrieval_dir=tmp_path / "no-retrieval",
+        ranker_dir=tmp_path / "no-ranker",
     )
+
+
+def _positive_events(events_path: Path) -> list[dict]:
+    """Non-impression events from ``events_path`` with parsed timestamps, oldest first."""
+    events = [e for e in iter_events(events_path) if e["event_type"] != "impression"]
+    for e in events:
+        e["ts"] = datetime.fromisoformat(e["ts"])
+    events.sort(key=lambda e: (e["ts"], e["event_id"]))
+    return events
 
 
 @pytest.fixture(name="retrieval_dir", scope="session")
 def fixture_retrieval_dir(events_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A small two-tower artifact trained on ``events_path``."""
-    events = [e for e in iter_events(events_path) if e["event_type"] != "impression"]
-    for e in events:
-        e["ts"] = datetime.fromisoformat(e["ts"])
-    events.sort(key=lambda e: (e["ts"], e["event_id"]))
+    events = _positive_events(events_path)
     catalog = sorted({e["item_id"] for e in iter_events(events_path)})
     cfg = TwoTowerConfig(epochs=2, hard_negative_start_epoch=1, dim=16, id_dim=8, hidden=32)
     result = train(events, catalog, {}, cfg)
     root = tmp_path_factory.mktemp("retrieval")
     to_artifact(result, cfg, "two_tower-test", {"snapshot_id": "test"}).save(root)
+    return root
+
+
+def _rows(rng: np.random.Generator, groups: int, size: int) -> GroupedRows:
+    """Random feature rows where the label follows ``-retrieval_rank``."""
+    x = rng.normal(size=(groups * size, len(FEATURE_NAMES)))
+    rank = FEATURE_NAMES.index("retrieval_rank")
+    x[:, rank] = np.tile(np.arange(1, size + 1), groups)
+    for col in ("item_category", "surface", "locale", "device"):
+        x[:, FEATURE_NAMES.index(col)] = rng.integers(0, 3, size=groups * size)
+    y = (x[:, rank] <= 2).astype(np.float64) * rng.integers(1, 4, size=groups * size)
+    return GroupedRows(x, y, [size] * groups)
+
+
+@pytest.fixture(name="ranker_dir", scope="session")
+def fixture_ranker_dir(events_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A small ranker artifact over ``retrieval_dir`` that prefers top retrieval ranks."""
+    events = _positive_events(events_path)
+    as_of = events[-1]["ts"].replace(microsecond=0) + (events[-1]["ts"] - events[0]["ts"]) / 100
+    rng = np.random.default_rng(3)
+    cfg = RankerConfig(n_estimators=30, min_data_in_leaf=5, early_stopping_rounds=10)
+    trained = train_ranker(_rows(rng, 60, 10), _rows(rng, 20, 10), cfg)
+    root = tmp_path_factory.mktemp("ranker")
+    RankerArtifact(
+        version="ranker-test",
+        booster=trained.booster,
+        calibrator=trained.calibrator,
+        state=FeatureState.build(events, [], as_of),
+        codes=build_codes(events, {}),
+        categories={},
+        manifest={"retrieval_version": "two_tower-test", "snapshot_id": "test"},
+    ).save(root)
     return root

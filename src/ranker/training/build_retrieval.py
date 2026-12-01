@@ -6,16 +6,16 @@ python -m ranker.training.build_retrieval --root data/offline --config configs/r
 from __future__ import annotations
 
 import argparse
-import json
 from datetime import timedelta
 from pathlib import Path
 
 import numpy as np
 import torch
 
+from ranker.data.catalog import load_categories
 from ranker.offline.snapshot import resolve_snapshot, verify_snapshot
 from ranker.retrieval.artifact import RetrievalArtifact, load
-from ranker.training.config import EvalConfig
+from ranker.training.config import EvalConfig, fingerprint
 from ranker.training.dataset import build_dataset
 from ranker.training.two_tower import TrainResult, to_artifact, train
 
@@ -62,12 +62,7 @@ def main(argv: list[str] | None = None) -> None:
     end = dataset.con.sql("SELECT max(ts) FROM ev").fetchall()[0][0]
     events = dataset.fit_events(end + timedelta(microseconds=1), include_cold=True)
 
-    categories: dict[str, str] = {}
-    if args.catalog.exists():
-        raw = json.loads(args.catalog.read_text(encoding="utf-8"))
-        categories = {
-            str(k): str(v.get("category_id")) for k, v in raw.items() if isinstance(v, dict)
-        }
+    categories = load_categories(args.catalog)
 
     result = train(events, dataset.catalog(), categories, cfg.two_tower)
     version = f"two_tower-{manifest.snapshot_id[:8]}-{cfg.hash[:8]}"
@@ -78,6 +73,7 @@ def main(argv: list[str] | None = None) -> None:
         {
             "snapshot_id": manifest.snapshot_id,
             "config_hash": cfg.hash,
+            "two_tower_hash": fingerprint(cfg.two_tower),
             "trained_through": end.isoformat(),
             "training_events": len(events),
         },
