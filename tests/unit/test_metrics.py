@@ -51,3 +51,22 @@ def test_bootstrap_is_deterministic_and_brackets_the_mean() -> None:
     a = m.bootstrap_ci(values, samples=200, seed=1)
     assert a == m.bootstrap_ci(values, samples=200, seed=1)
     assert a[0] < 0.5 < a[1]
+
+
+def test_ece_is_zero_when_calibrated_and_large_when_not() -> None:
+    """ECE measures the gap between predicted and observed rates per bin."""
+    assert m.expected_calibration_error([0.25] * 4, [1, 0, 0, 0]) == pytest.approx(0.0)
+    assert m.expected_calibration_error([0.9] * 10, [0] * 10) == pytest.approx(0.9)
+    assert m.expected_calibration_error([], []) == 0.0
+    assert m.expected_calibration_error([1.0], [1]) == pytest.approx(0.0)
+
+
+def test_paired_lift_ci_brackets_the_lift() -> None:
+    """The interval contains the observed lift and is reproducible."""
+    model = [1.2, 0.0, 0.6, 1.1, 0.9, 1.3] * 20
+    base = [1.0, 0.0, 0.5, 1.0, 1.0, 1.0] * 20
+    lo, hi = m.paired_lift_ci(model, base, samples=500, seed=1)
+    lift = sum(model) / sum(base) - 1.0
+    assert lo <= lift <= hi
+    assert (lo, hi) == m.paired_lift_ci(model, base, samples=500, seed=1)
+    assert m.paired_lift_ci([], [], samples=10, seed=1) == (0.0, 0.0)

@@ -69,3 +69,41 @@ def bootstrap_ci(
     lo = estimates[int((alpha / 2) * (samples - 1))]
     hi = estimates[int((1 - alpha / 2) * (samples - 1))]
     return (lo, hi)
+
+
+def expected_calibration_error(
+    probs: Sequence[float], labels: Sequence[int], bins: int = 10
+) -> float:
+    """ECE: sum over equal-width probability bins of (bin share) x |mean label - mean prob|."""
+    if not probs:
+        return 0.0
+    totals = [[0, 0.0, 0.0] for _ in range(bins)]
+    for p, y in zip(probs, labels, strict=True):
+        b = min(int(p * bins), bins - 1)
+        totals[b][0] += 1
+        totals[b][1] += p
+        totals[b][2] += y
+    n = len(probs)
+    return sum(c / n * abs(sy / c - sp / c) for c, sp, sy in totals if c)
+
+
+def paired_lift_ci(
+    model: Sequence[float],
+    baseline: Sequence[float],
+    *,
+    samples: int,
+    seed: int,
+    alpha: float = 0.05,
+) -> tuple[float, float]:
+    """Bootstrap interval of ``mean(model) / mean(baseline) - 1`` over paired requests."""
+    n = len(model)
+    if n == 0 or n != len(baseline) or samples <= 0:
+        return (0.0, 0.0)
+    rng = random.Random(seed)
+    lifts = []
+    for _ in range(samples):
+        idx = [rng.randrange(n) for _ in range(n)]
+        base = sum(baseline[i] for i in idx)
+        lifts.append(sum(model[i] for i in idx) / base - 1.0 if base else 0.0)
+    lifts.sort()
+    return (lifts[int((alpha / 2) * (samples - 1))], lifts[int((1 - alpha / 2) * (samples - 1))])
