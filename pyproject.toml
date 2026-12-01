@@ -14,6 +14,7 @@ dependencies = [
     "prometheus-client>=0.21",
     "numpy>=2.0",
     "faiss-cpu>=1.9",
+    "lightgbm>=4.5",
 ]
 
 [dependency-groups]
@@ -37,6 +38,7 @@ offline = [
 # Model training. Not installed in the serving image.
 train = [
     "torch>=2.5",
+    "scikit-learn>=1.5",
 ]
 
 [tool.uv]
