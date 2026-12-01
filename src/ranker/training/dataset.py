@@ -108,6 +108,35 @@ class Dataset:
         ``history`` holds the user's positive interactions strictly before the
         request, most recent first.
         """
+        return self._requests("split = $split", {"split": split}, history_len)
+
+    def requests_between(
+        self, start: datetime, end: datetime, history_len: int = 20
+    ) -> list[EvalRequest]:
+        """Non-holdout requests with ``start <= ts < end``, oldest first, with history."""
+        return self._requests(
+            "ts >= $start AND ts < $end AND NOT cold_user",
+            {"start": start, "end": end},
+            history_len,
+        )
+
+    def impressions_before(
+        self, cutoff: datetime, *, include_cold: bool = False
+    ) -> list[tuple[str, datetime]]:
+        """(item_id, ts) of impressions before ``cutoff``; holdout users excluded unless asked."""
+        rows = self.con.sql(
+            """
+            SELECT item_id, ts FROM ev
+            WHERE event_type = 'impression' AND ts < $cutoff
+              AND ($include_cold OR user_id NOT IN (SELECT user_id FROM cold_users))
+            ORDER BY ts, event_id
+            """,
+            params={"cutoff": cutoff, "include_cold": include_cold},
+        ).fetchall()
+        return [(r[0], r[1]) for r in rows]
+
+    def _requests(self, where: str, params: dict[str, Any], history_len: int) -> list[EvalRequest]:
+        """Requests from ``labels`` matching ``where``, with history."""
         rows = self.con.sql(
             f"""
             WITH req AS (
@@ -117,7 +146,7 @@ class Dataset:
                        list(label ORDER BY position, item_id) AS labels,
                        bool_or(cold_user) AS cold_user
                 FROM labels
-                WHERE split = $split
+                WHERE {where}
                 GROUP BY request_id, user_id, surface, locale
             ),
             prior AS (
@@ -137,7 +166,7 @@ class Dataset:
             FROM req LEFT JOIN hist USING (request_id)
             ORDER BY ts, request_id
             """,
-            params={"split": split, "history_len": history_len},
+            params={**params, "history_len": history_len},
         ).fetchall()
         return [EvalRequest(*row) for row in rows]
 

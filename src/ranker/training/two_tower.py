@@ -394,6 +394,14 @@ class TwoTowerModel:
             return None
         return tower.forward(history, request.surface, request.locale, request.device)
 
+    def candidates(self, request: EvalRequest, n: int) -> list[tuple[str, float]] | None:
+        """Top ``n`` (item, cosine) from the HNSW index; ``None`` without usable history."""
+        vec = self._vector(request)
+        if vec is None or self.artifact is None:
+            return None
+        items, scores = self.artifact.search(vec, n)
+        return list(zip(items, scores, strict=True))
+
     def rank(self, request: EvalRequest, k: int) -> list[str]:
         """Top ``k`` items from the HNSW index."""
         vec = self._vector(request)

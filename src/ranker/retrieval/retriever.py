@@ -19,6 +19,11 @@ class Retriever:
         """Artifact version."""
         return self.artifact.version
 
+    def history_items(self, user_id: str) -> list[str]:
+        """The user's stored history as item ids, most recent first."""
+        tokens = self.artifact.tower.items.tokens
+        return [tokens[i - 1] for i in self.artifact.histories.get(user_id) or [] if i > 0]
+
     def retrieve(
         self, user_id: str, context: RequestContext, n: int
     ) -> list[tuple[str, float]] | None:

@@ -11,6 +11,12 @@ from typing import Any
 import yaml
 
 
+def fingerprint(section: Any) -> str:
+    """First 16 hex chars of the SHA-256 of a config dataclass's canonical JSON form."""
+    canonical = json.dumps(asdict(section), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
 @dataclass(frozen=True)
 class LabelConfig:
     """Attribution window and grades."""
@@ -84,15 +90,38 @@ class TwoTowerConfig:
 
 
 @dataclass(frozen=True)
+class RankerConfig:
+    """LambdaMART ranker over two-tower candidates."""
+
+    candidates: int = 100
+    train_window_fraction: float = 0.3
+    early_stopping_fraction: float = 0.2
+    num_leaves: int = 31
+    learning_rate: float = 0.03
+    n_estimators: int = 400
+    early_stopping_rounds: int = 50
+    min_data_in_leaf: int = 50
+    feature_fraction: float = 0.9
+    lambda_l2: float = 1.0
+    lambdarank_truncation_level: int = 20
+    seed: int = 13
+
+
+@dataclass(frozen=True)
 class Gate:
-    """``model`` must beat the best of ``baselines`` on ``metric`` by ``min_lift`` (relative)."""
+    """A promotion condition on one metric.
+
+    Relative: ``model`` must beat the best of ``baselines`` by ``min_lift``.
+    Absolute: with ``max_value`` set, the metric must not exceed it.
+    """
 
     model: str
     metric: str
-    baselines: tuple[str, ...]
-    min_lift: float
+    baselines: tuple[str, ...] = ()
+    min_lift: float = 0.0
     split: str = "test"
     segment: str = "all"
+    max_value: float | None = None
 
 
 @dataclass(frozen=True)
@@ -105,6 +134,7 @@ class EvalConfig:
     evaluation: EvaluationConfig = field(default_factory=EvaluationConfig)
     als: AlsConfig = field(default_factory=AlsConfig)
     two_tower: TwoTowerConfig = field(default_factory=TwoTowerConfig)
+    ranker: RankerConfig = field(default_factory=RankerConfig)
     models: tuple[str, ...] = ("random", "global_popularity", "context_popularity")
     gates: tuple[Gate, ...] = ()
 
@@ -131,9 +161,11 @@ class EvalConfig:
             evaluation=EvaluationConfig(**ev),
             als=AlsConfig(**raw.get("als", {})),
             two_tower=TwoTowerConfig(**raw.get("two_tower", {})),
+            ranker=RankerConfig(**raw.get("ranker", {})),
             models=tuple(raw.get("models", cls.models)),
             gates=tuple(
-                Gate(**{**g, "baselines": tuple(g["baselines"])}) for g in raw.get("gates", [])
+                Gate(**{**g, "baselines": tuple(g.get("baselines", ()))})
+                for g in raw.get("gates", [])
             ),
         )
 
@@ -149,5 +181,4 @@ class EvalConfig:
     @property
     def hash(self) -> str:
         """First 16 hex chars of the SHA-256 of the canonical JSON form."""
-        canonical = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+        return fingerprint(self)
