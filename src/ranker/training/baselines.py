@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import random
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Protocol
 
@@ -135,9 +136,10 @@ def build_models(
 ) -> list[Model]:
     """Instantiate the models named in the config, in order.
 
-    ``als``, ``two_tower`` and ``ranker`` fall back to context popularity for
-    requests without usable history. ``ranker`` needs ``dataset`` for its
-    training window.
+    ``als``, ``two_tower`` and the rankers fall back to context popularity for
+    requests without usable history. The rankers need ``dataset`` for their
+    training window; ``ranker_frozen`` uses frozen features whatever the config
+    says.
     """
     factories: dict[str, Callable[[], Model]] = {
         "random": lambda: RandomModel(catalog, cfg.evaluation.seed),
@@ -149,8 +151,17 @@ def build_models(
         ),
     }
     if dataset is not None:
+        frozen = replace(cfg, ranker=replace(cfg.ranker, features="frozen"))
         factories["ranker"] = lambda: RankerModel(
             cfg, catalog, categories or {}, dataset, PopularityModel(cfg, use_context=True)
+        )
+        factories["ranker_frozen"] = lambda: RankerModel(
+            frozen,
+            catalog,
+            categories or {},
+            dataset,
+            PopularityModel(cfg, use_context=True),
+            name="ranker_frozen",
         )
     unknown = [m for m in cfg.models if m not in factories]
     if unknown:

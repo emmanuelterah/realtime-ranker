@@ -76,18 +76,21 @@ class Dataset:
     cold_users: frozenset[str]
     stats: dict[str, Any] = field(default_factory=dict)
 
-    def fit_events(self, cutoff: datetime, *, include_cold: bool = False) -> list[dict[str, Any]]:
-        """Positive interactions before ``cutoff``; cold-start users excluded unless asked."""
+    def fit_events(
+        self, cutoff: datetime, *, include_cold: bool = False, impressions: bool = False
+    ) -> list[dict[str, Any]]:
+        """Positive interactions (and impressions if asked) before ``cutoff``, oldest first;
+        cold-start users excluded unless asked."""
         rows = self.con.sql(
             f"""
             SELECT event_id, event_type, user_id, item_id, ts, surface, locale, device
             FROM ev
-            WHERE event_type IN {OUTCOME_TYPES}
+            WHERE (event_type IN {OUTCOME_TYPES} OR ($impressions AND event_type = 'impression'))
               AND ts < $cutoff
               AND ($include_cold OR user_id NOT IN (SELECT user_id FROM cold_users))
             ORDER BY ts, event_id
             """,
-            params={"cutoff": cutoff, "include_cold": include_cold},
+            params={"cutoff": cutoff, "include_cold": include_cold, "impressions": impressions},
         ).fetchall()
         return [
             {
@@ -169,6 +172,10 @@ class Dataset:
             params={**params, "history_len": history_len},
         ).fetchall()
         return [EvalRequest(*row) for row in rows]
+
+    def last_event(self) -> datetime:
+        """Timestamp of the snapshot's latest event."""
+        return self.con.sql("SELECT max(ts) FROM ev").fetchall()[0][0]
 
     def catalog(self) -> list[str]:
         """Every item id in the snapshot, sorted."""

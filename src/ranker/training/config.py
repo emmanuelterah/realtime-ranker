@@ -89,6 +89,9 @@ class TwoTowerConfig:
     seed: int = 11
 
 
+FEATURE_MODES = ("frozen", "point_in_time")
+
+
 @dataclass(frozen=True)
 class RankerConfig:
     """LambdaMART ranker over two-tower candidates."""
@@ -105,6 +108,14 @@ class RankerConfig:
     lambda_l2: float = 1.0
     lambdarank_truncation_level: int = 20
     seed: int = 13
+    # "frozen": aggregates from a state built at the cutoff. "point_in_time": aggregates
+    # and history as the online store holds them at each request.
+    features: str = "frozen"
+
+    def __post_init__(self) -> None:
+        """Reject an unknown feature mode."""
+        if self.features not in FEATURE_MODES:
+            raise ValueError(f"ranker.features must be one of {FEATURE_MODES}")
 
 
 @dataclass(frozen=True)
