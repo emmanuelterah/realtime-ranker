@@ -7,7 +7,8 @@ from typing import Any
 
 import pytest
 
-from ranker.serving.cache import BreakerState, CircuitBreaker, MemoryCache, RedisCache
+from ranker.common.breaker import BreakerState, CircuitBreaker
+from ranker.serving.cache import MemoryCache, RedisCache
 
 
 class FakeClock:
