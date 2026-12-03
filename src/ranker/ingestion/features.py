@@ -1,0 +1,199 @@
+"""Feature writer: keeps the online feature store current from the event stream.
+
+python -m ranker.ingestion.features --redis-url redis://localhost:6379/0 --bootstrap file
+python -m ranker.ingestion.features --redis-url redis://localhost:6379/0 kafka
+
+``--bootstrap`` first loads every event in the latest snapshot. The stream then
+adds newer events; events seen in both are dropped by the store's dedupe.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import redis.asyncio as aioredis
+
+from ranker.common.config import Settings
+from ranker.common.logging import configure_logging, get_logger
+from ranker.ingestion.sources import FileSource, KafkaSource, Source
+from ranker.ingestion.validate import Rejection, Validator
+from ranker.offline.snapshot import resolve_snapshot, verify_snapshot
+from ranker.online.redis_store import RedisFeatureStore
+
+BATCH = 2_000
+
+
+@dataclass
+class WriterStats:
+    """Counters for one writer run."""
+
+    received: int = 0
+    applied: int = 0
+    duplicates: int = 0
+    rejected: int = 0
+
+
+def snapshot_events(snapshot_dir: Path, batch: int = BATCH) -> Iterator[list[dict[str, Any]]]:
+    """Every event in a verified snapshot, oldest first, in batches."""
+    verify_snapshot(snapshot_dir)
+    con = duckdb.connect()
+    con.execute("SET TimeZone = 'UTC'")
+    cursor = con.execute(
+        f"""
+        SELECT event_id, event_type, user_id, item_id, ts, surface, locale, device
+        FROM read_parquet('{snapshot_dir / "events.parquet"}')
+        ORDER BY ts, event_id
+        """
+    )
+    while rows := cursor.fetchmany(batch):
+        yield [
+            {
+                "event_id": r[0],
+                "event_type": r[1],
+                "user_id": r[2],
+                "item_id": r[3],
+                "ts": r[4],
+                "surface": r[5],
+                "context": {k: v for k, v in (("locale", r[6]), ("device", r[7])) if v},
+            }
+            for r in rows
+        ]
+
+
+async def bootstrap(store: RedisFeatureStore, snapshot_dir: Path) -> WriterStats:
+    """Load a snapshot into the store, setting its reference instant from the first event."""
+    stats = WriterStats()
+    for events in snapshot_events(snapshot_dir):
+        if store.ref is None:
+            await store.init_ref(events[0]["ts"])
+        applied = await store.apply_many(events)
+        stats.received += len(events)
+        stats.applied += applied
+        stats.duplicates += len(events) - applied
+    return stats
+
+
+class FeatureWriter:
+    """Moves validated events from a source into the online store, committing after each
+    batch."""
+
+    def __init__(
+        self,
+        source: Source,
+        store: RedisFeatureStore,
+        validator: Validator,
+        *,
+        batch_size: int = BATCH,
+        poll_timeout_s: float = 1.0,
+    ) -> None:
+        """Write batches of up to ``batch_size`` messages."""
+        self._source = source
+        self._store = store
+        self._validator = validator
+        self._batch_size = batch_size
+        self._poll_timeout = poll_timeout_s
+        self.stats = WriterStats()
+
+    async def run(self, *, idle_timeout_s: float | None = None) -> WriterStats:
+        """Consume until the source is exhausted or idle for ``idle_timeout_s``."""
+        last_message = time.monotonic()
+        try:
+            while True:
+                messages = await asyncio.to_thread(
+                    self._source.poll, self._batch_size, self._poll_timeout
+                )
+                if messages:
+                    last_message = time.monotonic()
+                    await self._write(messages)
+                    self._source.commit(messages)
+                quiet_s = time.monotonic() - last_message
+                idle = idle_timeout_s is not None and quiet_s >= idle_timeout_s
+                if self._source.exhausted or idle:
+                    break
+        finally:
+            self._source.close()
+        get_logger().info("feature writer finished", extra={"fields": self.stats.__dict__})
+        return self.stats
+
+    async def _write(self, messages: list[Any]) -> None:
+        """Validate a batch and apply the valid events."""
+        events = []
+        for message in messages:
+            result = self._validator.parse(message.value)
+            if isinstance(result, Rejection):
+                self.stats.rejected += 1
+                continue
+            events.append(result.model_dump())
+        self.stats.received += len(messages)
+        if not events:
+            return
+        if self._store.ref is None:
+            await self._store.init_ref(min(e["ts"] for e in events))
+        applied = await self._store.apply_many(events)
+        self.stats.applied += applied
+        self.stats.duplicates += len(events) - applied
+
+
+def build_parser(cfg: Settings) -> argparse.ArgumentParser:
+    """Argument parser with ``file`` and ``kafka`` subcommands."""
+    parser = argparse.ArgumentParser(prog="python -m ranker.ingestion.features")
+    parser.add_argument("--redis-url", default=cfg.features_redis_url or "redis://localhost:6379/0")
+    parser.add_argument("--prefix", default=cfg.features_prefix)
+    parser.add_argument("--history-len", type=int, default=cfg.retrieval_history_len)
+    parser.add_argument("--bootstrap", action="store_true", help="load the latest snapshot first")
+    parser.add_argument("--root", type=Path, default=cfg.offline_root)
+    parser.add_argument("--snapshot", default=None)
+    sub = parser.add_subparsers(dest="mode", required=True)
+    f = sub.add_parser("file", help="read a JSONL file")
+    f.add_argument("--input", type=Path, default=Path("data/events.jsonl"))
+    k = sub.add_parser("kafka", help="consume from Kafka/Redpanda")
+    k.add_argument("--bootstrap-servers", default=cfg.kafka_bootstrap)
+    k.add_argument("--topic", default=cfg.kafka_topic)
+    k.add_argument("--group", default="ranker-features")
+    k.add_argument("--from-beginning", action="store_true")
+    k.add_argument("--idle-timeout", type=float, default=None)
+    return parser
+
+
+async def run(args: argparse.Namespace) -> WriterStats:
+    """Bootstrap if asked, then write the stream."""
+    client = aioredis.from_url(args.redis_url)
+    store = RedisFeatureStore(client, prefix=args.prefix, history_len=args.history_len)
+    try:
+        await store.load_ref()
+        if args.bootstrap:
+            loaded = await bootstrap(store, resolve_snapshot(args.root, args.snapshot))
+            print(f"bootstrap: {loaded.applied} applied, {loaded.duplicates} already present")
+        source: Source
+        if args.mode == "file":
+            source = FileSource(args.input)
+        else:
+            start = "beginning" if args.from_beginning else None
+            source = KafkaSource.connect(args.bootstrap_servers, args.topic, args.group, start)
+        idle = getattr(args, "idle_timeout", None)
+        return await FeatureWriter(source, store, Validator()).run(idle_timeout_s=idle)
+    finally:
+        await client.aclose()
+
+
+def main() -> None:
+    """CLI entry point."""
+    cfg = Settings()
+    args = build_parser(cfg).parse_args()
+    configure_logging(cfg.log_level)
+    stats = asyncio.run(run(args))
+    print(
+        f"stream: {stats.applied} applied, {stats.duplicates} duplicates, "
+        f"{stats.rejected} rejected of {stats.received}"
+    )
+
+
+if __name__ == "__main__":
+    main()
