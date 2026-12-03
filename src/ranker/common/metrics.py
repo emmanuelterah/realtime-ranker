@@ -71,3 +71,20 @@ INGEST_LAG = Histogram(
     "Ingestion time minus event time (contract: p99 < 60 s for live traffic)",
     buckets=(0.5, 1, 5, 15, 30, 60, 300, 3600, 86_400, float("inf")),
 )
+
+FEATURE_ERRORS = Counter(
+    "ranker_feature_errors_total",
+    "Online feature store reads that failed or were skipped by the breaker",
+    ["op", "reason"],
+)
+
+FEATURE_SOURCE = Counter(
+    "ranker_feature_source_total",
+    "Ranked requests by where their user features came from (online or artifact)",
+    ["source"],
+)
+
+FEATURE_STATE_AGE = Gauge(
+    "ranker_feature_state_age_seconds",
+    "Seconds since the item features in use were read from the online store",
+)
