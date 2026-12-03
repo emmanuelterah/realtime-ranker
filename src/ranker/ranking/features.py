@@ -1,8 +1,9 @@
 """Ranker features.
 
-Every feature is a function of three things: a ``FeatureState`` frozen at a
-cutoff, the request (its history, context and time), and one candidate with its
-retrieval score and rank. Training, offline evaluation and serving all call
+Every feature is a function of three things: a ``FeatureView`` of item and user
+aggregates (a ``FeatureState`` frozen at a cutoff, or the online store), the
+request (its history, context and time), and one candidate with its retrieval
+score and rank. Training, offline evaluation and serving all call
 ``feature_matrix`` with these inputs, so there is one implementation.
 """
 
@@ -13,7 +14,7 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple, Protocol
 
 import numpy as np
 
@@ -60,6 +61,35 @@ def _epoch(ts: datetime) -> float:
 def _decay(age_s: float, half_life_days: float) -> float:
     """Weight of an event ``age_s`` seconds old under exponential decay."""
     return 0.5 ** (max(age_s, 0.0) / (half_life_days * DAY_S))
+
+
+class ItemStats(NamedTuple):
+    """Decayed item aggregates at one instant; ``first_seen`` is epoch seconds."""
+
+    pop_1d: float
+    pop_7d: float
+    pop_30d: float
+    views_7d: float
+    carts_30d: float
+    views_30d: float
+    impressions_7d: float
+    first_seen: float
+
+
+class FeatureView(Protocol):
+    """Item and user aggregates that ``feature_matrix`` reads."""
+
+    def item(self, item_id: str) -> ItemStats | None:
+        """Aggregates for ``item_id``; ``None`` if it has no events."""
+
+    def surface_pop(self, surface: str | None, item_id: str) -> float:
+        """Decayed 7-day positives for the item on ``surface``."""
+
+    def locale_pop(self, locale: str | None, item_id: str) -> float:
+        """Decayed 7-day positives for the item in ``locale``."""
+
+    def user(self, user_id: str) -> tuple[int, float | None]:
+        """(positive event count, last positive epoch seconds or ``None``)."""
 
 
 @dataclass
@@ -132,6 +162,34 @@ class FeatureState:
             state._add_impression(item, when)
         return state
 
+    def item(self, item_id: str) -> ItemStats | None:
+        """Aggregates for ``item_id``; ``None`` if it has no events."""
+        i = self.item_index.get(item_id)
+        if i is None:
+            return None
+        return ItemStats(
+            float(self.pos[1.0][i]),
+            float(self.pos[7.0][i]),
+            float(self.pos[30.0][i]),
+            float(self.views_7d[i]),
+            float(self.carts_30d[i]),
+            float(self.views_30d[i]),
+            float(self.impressions_7d[i]),
+            float(self.first_seen[i]),
+        )
+
+    def surface_pop(self, surface: str | None, item_id: str) -> float:
+        """Decayed 7-day positives for the item on ``surface``."""
+        return self.surface_pos_7d.get(f"{surface}|{item_id}", 0.0)
+
+    def locale_pop(self, locale: str | None, item_id: str) -> float:
+        """Decayed 7-day positives for the item in ``locale``."""
+        return self.locale_pos_7d.get(f"{locale}|{item_id}", 0.0)
+
+    def user(self, user_id: str) -> tuple[int, float | None]:
+        """(positive event count, last positive epoch seconds or ``None``)."""
+        return self.user_total.get(user_id, 0), self.user_last.get(user_id)
+
     def _age(self, ts: float, what: str) -> float:
         """Seconds from ``ts`` to the state instant. Raises ``ValueError`` if not earlier."""
         if ts >= self.as_of:
@@ -184,7 +242,7 @@ class RequestFeatures:
 
 
 def feature_matrix(
-    state: FeatureState,
+    view: FeatureView,
     codes: Codes,
     categories: dict[str, str],
     request: RequestFeatures,
@@ -199,33 +257,22 @@ def feature_matrix(
     first_pos: dict[str, int] = {}
     for n, item in enumerate(history):
         first_pos.setdefault(item, n)
-    last = state.user_last.get(request.user_id)
+    user_total, last = view.user(request.user_id)
     user_hours = (t - last) / 3600.0 if last is not None else MISSING
 
     rows = np.empty((len(candidates), len(FEATURE_NAMES)), dtype=np.float64)
     for r, (item, score, rank) in enumerate(candidates):
-        i = state.item_index.get(item)
+        stats = view.item(item)
         category = categories.get(item)
-        known = i is not None
-        views_7d = state.views_7d[i] if known else 0.0
-        impressions_7d = state.impressions_7d[i] if known else 0.0
         rows[r] = (
             score,
             rank,
-            state.pos[1.0][i] if known else 0.0,
-            state.pos[7.0][i] if known else 0.0,
-            state.pos[30.0][i] if known else 0.0,
-            impressions_7d,
-            (views_7d + 1.0) / (impressions_7d + 10.0),
-            (state.carts_30d[i] + 0.1) / (state.views_30d[i] + 1.0) if known else MISSING,
-            (t - state.first_seen[i]) / DAY_S
-            if known and math.isfinite(state.first_seen[i])
-            else MISSING,
-            state.surface_pos_7d.get(f"{request.surface}|{item}", 0.0),
-            state.locale_pos_7d.get(f"{request.locale}|{item}", 0.0),
+            *_item_columns(stats, t),
+            view.surface_pop(request.surface, item),
+            view.locale_pop(request.locale, item),
             codes.code("item_category", category),
             len(history),
-            state.user_total.get(request.user_id, 0),
+            user_total,
             user_hours,
             history_cats[category] / len(history) if history and category is not None else 0.0,
             1.0 if category is not None and category == top_category else 0.0,
@@ -238,3 +285,18 @@ def feature_matrix(
             request.ts.hour,
         )
     return rows
+
+
+def _item_columns(stats: ItemStats | None, t: float) -> tuple[float, ...]:
+    """Popularity, exposure, rate and age columns for one item at epoch ``t``."""
+    if stats is None:
+        return (0.0, 0.0, 0.0, 0.0, 1.0 / 10.0, MISSING, MISSING)
+    return (
+        stats.pop_1d,
+        stats.pop_7d,
+        stats.pop_30d,
+        stats.impressions_7d,
+        (stats.views_7d + 1.0) / (stats.impressions_7d + 10.0),
+        (stats.carts_30d + 0.1) / (stats.views_30d + 1.0),
+        (t - stats.first_seen) / DAY_S if math.isfinite(stats.first_seen) else MISSING,
+    )

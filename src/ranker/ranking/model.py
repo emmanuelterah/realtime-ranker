@@ -26,6 +26,7 @@ from ranker.ranking.features import (
     HALF_LIVES_DAYS,
     Codes,
     FeatureState,
+    FeatureView,
     RequestFeatures,
     feature_matrix,
 )
@@ -62,12 +63,16 @@ class RankerArtifact:
     manifest: dict[str, Any]
 
     def raw_scores(
-        self, request: RequestFeatures, candidates: Sequence[tuple[str, float, int]]
+        self,
+        request: RequestFeatures,
+        candidates: Sequence[tuple[str, float, int]],
+        view: FeatureView | None = None,
     ) -> np.ndarray:
-        """Uncalibrated LambdaMART scores, one per candidate."""
+        """Uncalibrated LambdaMART scores, one per candidate; features from ``view`` or the
+        artifact's own state."""
         if not candidates:
             return np.empty(0)
-        x = feature_matrix(self.state, self.codes, self.categories, request, candidates)
+        x = feature_matrix(view or self.state, self.codes, self.categories, request, candidates)
         return np.asarray(self.booster.predict(x, num_threads=1), dtype=np.float64)
 
     def score(
