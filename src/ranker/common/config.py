@@ -43,6 +43,13 @@ class Settings(BaseSettings):
     # Ranking is skipped when less than this much of the request budget remains.
     ranker_budget_ms: int = 15
 
+    # Online feature store. Empty means features and history come from the artifacts.
+    features_redis_url: str = ""
+    features_prefix: str = "feat"
+    features_timeout_ms: int = 5
+    # Seconds between reads of every item aggregate from the store.
+    features_refresh_s: float = 30.0
+
     # Per-request budget; past it, ranking is skipped for global popularity.
     request_timeout_ms: int = 50
     # Concurrent /v1/recommend requests before new ones get a 429.

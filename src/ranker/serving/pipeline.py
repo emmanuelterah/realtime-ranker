@@ -7,7 +7,8 @@ from datetime import UTC, datetime
 
 from ranker.common.logging import get_logger
 from ranker.common.schemas import RankedItem, RequestContext
-from ranker.ranking.features import RequestFeatures
+from ranker.online.store import UserFeatures, UserOverlay
+from ranker.ranking.features import FeatureState, FeatureView, RequestFeatures
 from ranker.ranking.model import RankerArtifact
 from ranker.retrieval.retriever import Retriever
 from ranker.serving.popularity import PopularityStore
@@ -88,6 +89,7 @@ class RankingPipeline:
         self._retriever = retriever
         self._candidates = candidates
         self._ranker = ranker if retriever else None
+        self._item_state: FeatureState | None = None
         if self._ranker:
             self.model_version = self._ranker.version
         else:
@@ -97,6 +99,15 @@ class RankingPipeline:
     def ranker(self) -> RankerArtifact | None:
         """The loaded ranker, if any."""
         return self._ranker
+
+    @property
+    def item_state(self) -> FeatureState | None:
+        """Item aggregates read from the online store, if any have been loaded."""
+        return self._item_state
+
+    def set_item_state(self, state: FeatureState) -> None:
+        """Use ``state`` for item features from now on."""
+        self._item_state = state
 
     @property
     def retriever(self) -> Retriever | None:
@@ -127,6 +138,7 @@ class RankingPipeline:
         *,
         allow_ranking: bool = True,
         now: datetime | None = None,
+        user: UserFeatures | None = None,
     ) -> RecommendResult:
         """Rank up to ``k`` items for ``user_id`` in ``context``, skipping ``exclude``.
 
@@ -134,13 +146,19 @@ class RankingPipeline:
         ``no_history``, and retrieval errors get popularity with ``retrieval_error``.
         With a ranker, candidates are re-ordered unless ``allow_ranking`` is false
         (``ranker_skipped``) or the ranker raises (``ranker_error``); either way
-        retrieval order is served.
+        retrieval order is served. ``user`` holds online features; without it,
+        history and user aggregates come from the artifacts.
         """
         excluded = exclude or []
         if self._retriever is None or user_id is None:
             return self._popularity(context, k, excluded)
         try:
-            hits = self._retriever.retrieve(user_id, context, self._candidates + len(excluded))
+            hits = self._retriever.retrieve(
+                user_id,
+                context,
+                self._candidates + len(excluded),
+                user.history if user else None,
+            )
         except Exception:  # pylint: disable=broad-exception-caught
             get_logger().exception("retrieval failed; serving popularity")
             return replace(
@@ -158,7 +176,7 @@ class RankingPipeline:
             if item not in skip
         ]
         candidates, bucket, forced = self._order(
-            user_id, context, retrieved, allow_ranking, now or datetime.now(UTC)
+            user_id, context, retrieved, allow_ranking, now or datetime.now(UTC), user
         )
         if len(candidates) < k:
             fill, _ = self._store.recommend(
@@ -180,6 +198,7 @@ class RankingPipeline:
         retrieved: list[tuple[str, float, int]],
         allow_ranking: bool,
         now: datetime,
+        user: UserFeatures | None,
     ) -> tuple[list[Candidate], str, str | None]:
         """Candidates in serving order, the bucket name, and a forced fallback reason if any."""
         by_retrieval = [
@@ -197,9 +216,9 @@ class RankingPipeline:
                 locale=context.locale,
                 device=context.device,
                 ts=now,
-                history=tuple(self._retriever.history_items(user_id)),
+                history=user.history if user else tuple(self._retriever.history_items(user_id)),
             )
-            raw = self._ranker.raw_scores(request, retrieved)
+            raw = self._ranker.raw_scores(request, retrieved, self._view(user_id, user))
             probs = self._ranker.calibrator(raw)
         except Exception:  # pylint: disable=broad-exception-caught
             get_logger().exception("ranker failed; serving retrieval order")
@@ -210,6 +229,14 @@ class RankingPipeline:
             for position, i in enumerate(order, start=1)
         ]
         return ranked, RANKER_BUCKET, None
+
+    def _view(self, user_id: str, user: UserFeatures | None) -> FeatureView:
+        """Item aggregates from the online store if loaded, else the artifact; user aggregates
+        from ``user`` if given, else the artifact."""
+        assert self._ranker is not None
+        frozen = self._ranker.state
+        total, last = (user.total, user.last) if user else frozen.user(user_id)
+        return UserOverlay(self._item_state or frozen, total, last)
 
     def _popularity(self, context: RequestContext, k: int, exclude: list[str]) -> RecommendResult:
         """Popularity ranking for ``context``."""

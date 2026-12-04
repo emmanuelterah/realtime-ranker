@@ -99,9 +99,9 @@ class FakeRetriever:
         self.hits = hits
         self.fail = fail
 
-    def retrieve(self, user_id: str, context: RequestContext, n: int):  # type: ignore[no-untyped-def]
+    def retrieve(self, user_id: str, context: RequestContext, n: int, history_items=None):  # type: ignore[no-untyped-def]
         """Canned hits, truncated to ``n``."""
-        del context
+        del context, history_items
         if self.fail:
             raise RuntimeError("index down")
         found = self.hits.get(user_id)
