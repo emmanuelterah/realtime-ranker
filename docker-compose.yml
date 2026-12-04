@@ -11,10 +11,13 @@ services:
       RANKER_MODEL_VERSION: popularity-0.1.0
       RANKER_LOG_LEVEL: INFO
       RANKER_ALLOW_MISSING_ARTIFACT: "false"
+      RANKER_FEATURES_REDIS_URL: redis://features-redis:6379/0
     volumes:
       - ./artifacts:/app/artifacts:ro
     depends_on:
       redis:
+        condition: service_healthy
+      features-redis:
         condition: service_healthy
     healthcheck:
       test:
@@ -44,6 +47,49 @@ services:
       interval: 5s
       timeout: 2s
       retries: 10
+
+  # The online feature store. Unlike the cache it must never evict, and it keeps an
+  # append-only log so a restart does not lose state.
+  features-redis:
+    image: redis:7.4-alpine
+    command:
+      - redis-server
+      - --maxmemory-policy
+      - noeviction
+      - --appendonly
+      - "yes"
+    ports:
+      - "6380:6379"
+    volumes:
+      - features-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 2s
+      retries: 10
+
+  # Loads the latest snapshot into the feature store, then follows the event topic.
+  feature-writer:
+    build:
+      context: .
+      target: jobs
+    command:
+      - python
+      - -m
+      - ranker.ingestion.features
+      - --redis-url
+      - redis://features-redis:6379/0
+      - --bootstrap
+      - kafka
+      - --bootstrap-servers
+      - redpanda:29092
+    volumes:
+      - ./data:/app/data:ro
+    depends_on:
+      features-redis:
+        condition: service_healthy
+      redpanda:
+        condition: service_started
 
   redpanda:
     image: redpandadata/redpanda:v24.3.6
@@ -119,6 +165,7 @@ services:
       - grafana-data:/var/lib/grafana
 
 volumes:
+  features-data:
   minio-data:
   mlflow-data:
   prometheus-data:

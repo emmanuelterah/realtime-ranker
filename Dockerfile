@@ -18,6 +18,29 @@ COPY artifacts ./artifacts
 RUN uv sync --frozen --no-default-groups
 
 
+# Stream jobs (the feature writer): core plus the offline group, no training libraries.
+# Build with --target jobs; the default target is the serving image below.
+FROM python:3.12-slim AS jobs
+
+COPY --from=ghcr.io/astral-sh/uv:0.13.0 /uv /uvx /bin/
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-default-groups --group offline --no-install-project
+COPY README.md ./
+COPY src ./src
+RUN uv sync --frozen --no-default-groups --group offline \
+    && useradd --create-home --uid 10001 app
+
+ENV PATH="/app/.venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1
+USER app
+CMD ["python", "-m", "ranker.ingestion.features", "--help"]
+
+
 FROM python:3.12-slim AS runtime
 
 # LightGBM links against the GNU OpenMP runtime.

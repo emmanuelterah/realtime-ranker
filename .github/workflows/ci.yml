@@ -12,6 +12,11 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
     steps:
       - uses: actions/checkout@v4
 
@@ -36,6 +41,8 @@ jobs:
         run: uv run mypy
 
       - name: Tests
+        env:
+          RANKER_REDIS_IT: redis://localhost:6379/15
         run: uv run pytest
 
       - name: End-to-end smoke
@@ -57,6 +64,11 @@ jobs:
   data-pipeline:
     runs-on: ubuntu-latest
     needs: test
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
     steps:
       - uses: actions/checkout@v4
 
@@ -95,6 +107,23 @@ jobs:
 
       - name: Build and verify the ranker artifact
         run: uv run python -m ranker.training.build_ranker
+
+      # Snapshot bootstrap, then the same events again as a stream: all must dedupe.
+      - name: Load the online feature store and serve from it
+        run: |
+          uv run python -m ranker.ingestion.features --redis-url redis://localhost:6379/0 \
+            --bootstrap file --input data/events.jsonl | tee /tmp/writer.txt
+          grep -q "stream: 0 applied" /tmp/writer.txt
+          uv run python -m ranker.data.build_popularity \
+            --events data/events.jsonl --out artifacts/popularity.json
+          RANKER_FEATURES_REDIS_URL=redis://localhost:6379/0 \
+            uv run uvicorn ranker.serving.app:app --host 127.0.0.1 --port 8000 &
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8000/readyz && break
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:8000/v1/model > /tmp/model.json
+          python -c "import json;f=json.load(open('/tmp/model.json'))['features'];assert f['items']>0,f;print(f)"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -153,6 +182,11 @@ jobs:
 
       - name: Build image
         run: docker build -t realtime-ranker:ci .
+
+      - name: Build the jobs image
+        run: |
+          docker build --target jobs -t realtime-ranker-jobs:ci .
+          docker run --rm realtime-ranker-jobs:ci
 
       - name: Container smoke test
         run: |
