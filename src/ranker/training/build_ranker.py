@@ -114,6 +114,7 @@ def main(argv: list[str] | None = None) -> None:
             "retrieval_version": retrieval.version,
             "trained_through": end.isoformat(),
             "best_iteration": trained.diagnostics["best_iteration"],
+            "features": cfg.ranker.features,
             "diagnostics": trained.diagnostics,
         },
     )

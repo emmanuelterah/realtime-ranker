@@ -64,11 +64,15 @@ ranker:
   lambda_l2: 1.0
   lambdarank_truncation_level: 20
   seed: 13
+  # Features as the online store serves them, replayed to each request. Chosen on
+  # the validation split over "frozen", which is evaluated alongside for comparison.
+  features: point_in_time
 
 models:
   - global_popularity
   - context_popularity
   - two_tower
+  - ranker_frozen
   - ranker
 
 # The ranker must beat retrieval order on NDCG@10 by 5%, and its probabilities
