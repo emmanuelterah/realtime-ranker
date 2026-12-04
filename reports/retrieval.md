@@ -1,7 +1,7 @@
 # Evaluation report
 
 - Snapshot `72ec17199eae1dcc` (62,925 events, 2026-05-01 to 2026-05-31)
-- Config `b731bf2ce44434e6`
+- Config `32e58c215e10646c`
 - Label maturity 96.3%, attribution rate 100.0%, catalog 400 items, 24 cold-start users held out
 
 ## val / all
