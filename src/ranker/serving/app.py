@@ -17,18 +17,22 @@ from ranker.common.logging import configure_logging, get_logger
 from ranker.common.metrics import (
     CACHE_EVENTS,
     FALLBACK_COUNT,
+    FEATURE_SOURCE,
     ITEMS_RETURNED,
     RECOMMEND_LATENCY,
 )
 from ranker.common.schemas import RankedItem, RecommendRequest, RecommendResponse
+from ranker.online.store import UserFeatures
 from ranker.ranking import model as ranking_model
 from ranker.ranking.model import RankerArtifact, RankerArtifactError
 from ranker.retrieval.artifact import ArtifactError, load, resolve
 from ranker.retrieval.retriever import Retriever
 from ranker.serving.cache import ResultCache, build_cache
 from ranker.serving.middleware import ObserveMiddleware
+from ranker.serving.online import OnlineFeatures, build_online_features
 from ranker.serving.pipeline import (
     REASON_DEADLINE,
+    REASON_NO_HISTORY,
     REASON_PIPELINE_ERROR,
     REASON_RANKER_ERROR,
     REASON_RANKER_SKIPPED,
@@ -96,13 +100,18 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     store = PopularityStore.load(cfg.popularity_path, allow_missing=cfg.allow_missing_artifact)
     cache = build_cache(cfg)
     retriever = load_retriever(cfg)
-    application.state.pipeline = RankingPipeline(
+    pipeline = RankingPipeline(
         store,
         cfg.model_version,
         retriever,
         cfg.retrieval_candidates,
         load_ranker(cfg, retriever),
     )
+    online = build_online_features(cfg, pipeline)
+    if online is not None:
+        await online.start()
+    application.state.pipeline = pipeline
+    application.state.online = online
     application.state.cache = cache
     application.state.started_at = time.time()
     if store.loaded:
@@ -125,6 +134,8 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         await cache.close()
+        if online is not None:
+            await online.close()
 
 
 def load_ranker(cfg: Settings, retriever: Retriever | None) -> RankerArtifact | None:
@@ -206,6 +217,7 @@ async def model_info(request: Request) -> dict[str, Any]:
                 "snapshot_id",
                 "config_hash",
                 "best_iteration",
+                "features",
             )
         }
     return {
@@ -216,6 +228,7 @@ async def model_info(request: Request) -> dict[str, Any]:
         "cache_backend": request.app.state.cache.backend,
         "retrieval": retrieval,
         "ranker": ranker,
+        "features": request.app.state.online.info() if request.app.state.online else None,
     }
 
 
@@ -240,7 +253,11 @@ def _to_cache(result: RecommendResult) -> dict[str, Any]:
 
 
 def _rank(
-    pipeline: RankingPipeline, req: RecommendRequest, deadline: float, request: Request
+    pipeline: RankingPipeline,
+    req: RecommendRequest,
+    deadline: float,
+    request: Request,
+    user: UserFeatures | None,
 ) -> RecommendResult:
     """Pipeline result, or global popularity if the deadline has passed or the pipeline raises.
 
@@ -258,6 +275,7 @@ def _rank(
             req.exclude_items,
             req.user_id,
             allow_ranking=remaining_ms >= cfg.ranker_budget_ms,
+            user=user,
         )
     except Exception:  # pylint: disable=broad-exception-caught
         get_logger().exception(
@@ -286,11 +304,27 @@ async def recommend(
     cache_state = "miss" if cached is None else "hit"
     CACHE_EVENTS.labels(cache_state).inc()
 
+    online: OnlineFeatures | None = request.app.state.online
+    feature_source: str | None = None
+    features_ms = 0.0
     if cached is not None:
         result = _from_cache(cached)
     else:
-        result = _rank(pipeline, req, deadline, request)
-        if result.fallback_reason not in FALLBACK_NOT_CACHED and time.perf_counter() < deadline:
+        user = None
+        if online is not None:
+            features_started = time.perf_counter()
+            user = await online.user(req.user_id)
+            features_ms = (time.perf_counter() - features_started) * 1000
+            feature_source = "online" if user else "artifact"
+            FEATURE_SOURCE.labels(feature_source).inc()
+        result = _rank(pipeline, req, deadline, request, user)
+        # With online features a user's history can appear any second, so no_history is transient.
+        transient = online is not None and result.fallback_reason == REASON_NO_HISTORY
+        if (
+            result.fallback_reason not in FALLBACK_NOT_CACHED
+            and not transient
+            and time.perf_counter() < deadline
+        ):
             await cache.set(key, _to_cache(result))
 
     elapsed_ms = (time.perf_counter() - started) * 1000
@@ -317,9 +351,11 @@ async def recommend(
                 "fallback_used": result.fallback_used,
                 "fallback_reason": result.fallback_reason,
                 "cache": cache_state,
+                "features": feature_source,
                 "items": [[i.item_id, i.score] for i in result.items],
                 "cache_ms": round(cache_ms, 3),
-                "rank_ms": round(elapsed_ms - cache_ms, 3),
+                "features_ms": round(features_ms, 3),
+                "rank_ms": round(elapsed_ms - cache_ms - features_ms, 3),
                 "latency_ms": round(elapsed_ms, 3),
             }
         },

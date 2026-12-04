@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ranker.common.config import Settings
+from ranker.online.store import UserFeatures
 from ranker.serving.app import create_app, hash_user
 
 
@@ -190,6 +191,11 @@ def test_unready_without_artifact(tmp_path: Path) -> None:
         assert unready.post("/v1/recommend", json={"user_id": "u"}).status_code == 503
 
 
+def _ranked(retrieval_dir: Path, ranker_dir: Path) -> dict[str, object]:
+    """Overrides that load retrieval and the ranker with a budget no test run can exhaust."""
+    return {"retrieval_dir": retrieval_dir, "ranker_dir": ranker_dir, "request_timeout_ms": 60_000}
+
+
 def _client(settings: Settings, **overrides: object) -> TestClient:
     """TestClient for an app built with ``settings`` updated by ``overrides``."""
     return TestClient(create_app(settings.model_copy(update=overrides)))
@@ -267,7 +273,7 @@ def test_ranker_reorders_retrieval_candidates(
     settings: Settings, retrieval_dir: Path, ranker_dir: Path
 ) -> None:
     """With a matching ranker, known users are served ranker order with calibrated scores."""
-    with _client(settings, retrieval_dir=retrieval_dir, ranker_dir=ranker_dir) as tt:
+    with _client(settings, **_ranked(retrieval_dir, ranker_dir)) as tt:
         model = tt.get("/v1/model").json()
         assert model["ranker"]["version"] == "ranker-test"
         body = tt.post("/v1/recommend", json={"user_id": "u_000001", "k": 5}).json()
@@ -305,3 +311,58 @@ def test_tight_budget_skips_the_ranker(
         body = tt.post("/v1/recommend", json={"user_id": "u_000001", "k": 5}).json()
         assert body["fallback_reason"] == "ranker_skipped"
         assert {i["source"] for i in body["items"]} == {"two_tower"}
+
+
+class FakeOnline:
+    """Online features that know one user, who is absent from the artifacts."""
+
+    def __init__(self, history: tuple[str, ...]) -> None:
+        """Serve ``history`` for ``fresh-user``."""
+        self.history = history
+
+    async def user(self, user_id: str) -> UserFeatures | None:
+        """Features for ``fresh-user`` only."""
+        return UserFeatures(self.history, 4, 1.0) if user_id == "fresh-user" else None
+
+    def info(self) -> dict[str, str]:
+        """Minimal store description."""
+        return {"backend": "fake"}
+
+
+def test_online_history_personalises_users_new_since_the_build(
+    settings: Settings, retrieval_dir: Path, ranker_dir: Path
+) -> None:
+    """A user unknown to the artifacts is ranked from online history as soon as it appears."""
+    with _client(settings, **_ranked(retrieval_dir, ranker_dir)) as tt:
+        before = tt.post("/v1/recommend", json={"user_id": "other-user", "k": 3}).json()
+        assert before["fallback_reason"] == "no_history"
+        pipeline = tt.app.state.pipeline  # type: ignore[attr-defined]
+        history = tuple(pipeline.retriever.history_items("u_000001"))
+        tt.app.state.online = FakeOnline(())  # type: ignore[attr-defined]
+        assert (
+            tt.post("/v1/recommend", json={"user_id": "fresh-user", "k": 3}).json()[
+                "fallback_reason"
+            ]
+            == "no_history"
+        )
+        tt.app.state.online = FakeOnline(history)  # type: ignore[attr-defined]
+        body = tt.post("/v1/recommend", json={"user_id": "fresh-user", "k": 3}).json()
+        assert body["fallback_used"] is False
+        assert {i["source"] for i in body["items"]} == {"ranker"}
+        assert tt.get("/v1/model").json()["features"] == {"backend": "fake"}
+
+
+def test_unreachable_feature_store_serves_artifact_features(
+    settings: Settings, retrieval_dir: Path, ranker_dir: Path
+) -> None:
+    """With the store down, startup succeeds and known users are still ranked."""
+    overrides = {
+        **_ranked(retrieval_dir, ranker_dir),
+        "features_redis_url": "redis://127.0.0.1:1/0",
+    }
+    with _client(settings, **overrides) as tt:
+        info = tt.get("/v1/model").json()["features"]
+        assert info["backend"] == "redis" and info["items"] == 0
+        body = tt.post("/v1/recommend", json={"user_id": "u_000001", "k": 3}).json()
+        assert body["fallback_used"] is False
+        assert {i["source"] for i in body["items"]} == {"ranker"}
