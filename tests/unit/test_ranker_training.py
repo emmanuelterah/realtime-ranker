@@ -11,7 +11,7 @@ from ranker.training.config import RankerConfig
 from ranker.training.dataset import EvalRequest
 from ranker.training.ranker import GroupedRows, split_by_time, train_ranker
 
-CFG = RankerConfig(n_estimators=40, min_data_in_leaf=5, early_stopping_rounds=10)
+CFG = RankerConfig(n_estimators=40, min_data_in_leaf=5)
 
 
 def _rows(seed: int, groups: int = 50, size: int = 10) -> GroupedRows:
@@ -39,7 +39,7 @@ def test_model_learns_and_reports_diagnostics() -> None:
     assert next(iter(d["importance_gain"])) == FEATURE_NAMES[0]
     assert d["valid_ndcg@10"] > 0.9
     assert d["train_groups"] == 50 and d["valid_groups"] == 50
-    assert trained.booster.current_iteration() == d["best_iteration"]
+    assert trained.booster.current_iteration() == d["trees"] == CFG.n_estimators
 
 
 def test_calibration_tracks_positive_rate() -> None:
@@ -66,3 +66,14 @@ def test_split_by_time_puts_newest_in_validation() -> None:
     assert len(train) == 8 and len(valid) == 2
     assert max(r.ts for r in train) < min(r.ts for r in valid)
     assert split_by_time([], 0.2) == ([], [])
+
+
+def test_select_and_concat_keep_groups_whole() -> None:
+    """Selecting groups returns their rows intact; concatenation appends groups."""
+    rows = GroupedRows(np.arange(12.0).reshape(6, 2), np.arange(6.0), [1, 2, 3])
+    picked = rows.select([2, 0])
+    assert picked.groups == [3, 1]
+    np.testing.assert_array_equal(picked.y, [3.0, 4.0, 5.0, 0.0])
+    both = picked.concat(rows.select([1]))
+    assert both.groups == [3, 1, 2]
+    np.testing.assert_array_equal(both.x[-2:], rows.x[1:3])

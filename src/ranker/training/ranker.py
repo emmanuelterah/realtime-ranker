@@ -156,6 +156,21 @@ class GroupedRows:
             return cls(np.empty((0, len(FEATURE_NAMES))), np.empty(0), [])
         return cls(np.vstack(xs), np.concatenate(ys), groups)
 
+    def concat(self, other: GroupedRows) -> GroupedRows:
+        """These groups followed by ``other``'s."""
+        return GroupedRows(
+            np.vstack([self.x, other.x]),
+            np.concatenate([self.y, other.y]),
+            [*self.groups, *other.groups],
+        )
+
+    def select(self, indices: Sequence[int]) -> GroupedRows:
+        """The groups at ``indices``, in that order."""
+        starts = np.concatenate([[0], np.cumsum(self.groups)])
+        rows = [np.arange(starts[i], starts[i + 1]) for i in indices]
+        index = np.concatenate(rows) if rows else np.empty(0, dtype=np.int64)
+        return GroupedRows(self.x[index], self.y[index], [self.groups[i] for i in indices])
+
 
 @dataclass
 class TrainedRanker:
@@ -166,7 +181,7 @@ class TrainedRanker:
     diagnostics: dict[str, Any]
 
 
-def _lgb_params(cfg: RankerConfig) -> dict[str, Any]:
+def lgb_params(cfg: RankerConfig) -> dict[str, Any]:
     """LightGBM parameters; single-threaded and deterministic."""
     return {
         "objective": "lambdarank",
@@ -188,33 +203,36 @@ def _lgb_params(cfg: RankerConfig) -> dict[str, Any]:
     }
 
 
-def train_ranker(train: GroupedRows, valid: GroupedRows, cfg: RankerConfig) -> TrainedRanker:
-    """Train with early stopping on ``valid``, then fit isotonic calibration on ``valid``."""
-    categorical = [FEATURE_NAMES.index(c) for c in CATEGORICAL]
+def lgb_datasets(train: GroupedRows, valid: GroupedRows) -> tuple[lgb.Dataset, lgb.Dataset]:
+    """LightGBM training and validation datasets with the ranker's features and groups."""
     dtrain = lgb.Dataset(
         train.x,
         train.y,
         group=train.groups,
         feature_name=list(FEATURE_NAMES),
-        categorical_feature=categorical,
+        categorical_feature=[FEATURE_NAMES.index(c) for c in CATEGORICAL],
         free_raw_data=False,
     )
     dvalid = lgb.Dataset(
         valid.x, valid.y, group=valid.groups, reference=dtrain, free_raw_data=False
     )
+    return dtrain, dvalid
+
+
+def train_ranker(train: GroupedRows, valid: GroupedRows, cfg: RankerConfig) -> TrainedRanker:
+    """Train ``cfg.n_estimators`` trees on ``train``, then fit isotonic calibration on
+    ``valid``."""
+    dtrain, dvalid = lgb_datasets(train, valid)
     evals: dict[str, Any] = {}
     booster = lgb.train(
-        _lgb_params(cfg),
+        lgb_params(cfg),
         dtrain,
         num_boost_round=cfg.n_estimators,
         valid_sets=[dvalid],
         valid_names=["valid"],
-        callbacks=[
-            lgb.early_stopping(cfg.early_stopping_rounds, verbose=False),
-            lgb.record_evaluation(evals),
-        ],
+        callbacks=[lgb.record_evaluation(evals)],
     )
-    raw = booster.predict(valid.x, num_iteration=booster.best_iteration, num_threads=1)
+    raw = booster.predict(valid.x, num_threads=1)
     iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip")
     iso.fit(raw, (valid.y > 0).astype(np.float64))
     calibrator = Calibrator(
@@ -222,25 +240,19 @@ def train_ranker(train: GroupedRows, valid: GroupedRows, cfg: RankerConfig) -> T
         np.asarray(iso.y_thresholds_, dtype=np.float64),
     )
     booster.free_dataset()
-    model = booster if booster.best_iteration <= 0 else _truncate(booster)
-    gain = model.feature_importance(importance_type="gain")
-    contrib = np.asarray(model.predict(valid.x, pred_contrib=True, num_threads=1))[:, :-1]
+    gain = booster.feature_importance(importance_type="gain")
+    contrib = np.asarray(booster.predict(valid.x, pred_contrib=True, num_threads=1))[:, :-1]
     shap = np.abs(contrib).mean(axis=0) if contrib.size else np.zeros(len(FEATURE_NAMES))
     order = np.argsort(-gain, kind="stable")
     diagnostics = {
         "train_groups": len(train.groups),
         "valid_groups": len(valid.groups),
-        "best_iteration": int(booster.best_iteration),
-        "valid_ndcg@10": round(float(max(evals["valid"]["ndcg@10"])), 6),
+        "trees": booster.current_iteration(),
+        "valid_ndcg@10": round(float(evals["valid"]["ndcg@10"][-1]), 6),
         "importance_gain": {FEATURE_NAMES[i]: round(float(gain[i]), 3) for i in order},
         "mean_abs_shap": {FEATURE_NAMES[i]: round(float(shap[i]), 6) for i in order},
     }
-    return TrainedRanker(model, calibrator, diagnostics)
-
-
-def _truncate(booster: lgb.Booster) -> lgb.Booster:
-    """A booster holding only the trees up to the best iteration."""
-    return lgb.Booster(model_str=booster.model_to_string(num_iteration=booster.best_iteration))
+    return TrainedRanker(booster, calibrator, diagnostics)
 
 
 def split_by_time(
@@ -298,6 +310,14 @@ class RankerModel:
 
     def fit_ranker(self, events: list[dict[str, Any]], as_of: datetime) -> TrainedRanker:
         """Train the ranker on requests in the window before ``as_of``."""
+        train_rows, valid_rows = self.training_rows(events, as_of)
+        self.trained = train_ranker(train_rows, valid_rows, self._cfg.ranker)
+        return self.trained
+
+    def training_rows(
+        self, events: list[dict[str, Any]], as_of: datetime
+    ) -> tuple[GroupedRows, GroupedRows]:
+        """Training and calibration rows for the window before ``as_of``, oldest first."""
         ds, rcfg = self._dataset, self._cfg.ranker
         b = ds.boundaries
         window_start = as_of - (b.end - b.start) * rcfg.train_window_fraction
@@ -321,7 +341,7 @@ class RankerModel:
             for r in ds.requests_between(window_start, settled, self._cfg.two_tower.history_len)
             if r.gains
         ]
-        train_reqs, valid_reqs = split_by_time(window, rcfg.early_stopping_fraction)
+        train_reqs, valid_reqs = split_by_time(window, rcfg.calibration_fraction)
         args = (candidate_model, source, self.codes, self._categories, rcfg.candidates)
         train_rows = GroupedRows.build(train_reqs, *args)
         valid_rows = GroupedRows.build(valid_reqs, *args)
@@ -330,8 +350,7 @@ class RankerModel:
                 f"too few ranker training requests in [{window_start}, {settled}): "
                 f"{len(train_rows.groups)} train, {len(valid_rows.groups)} valid"
             )
-        self.trained = train_ranker(train_rows, valid_rows, rcfg)
-        return self.trained
+        return train_rows, valid_rows
 
     def _scored(self, request: EvalRequest) -> list[tuple[str, float, float]] | None:
         """(item, raw score, calibrated probability) for each candidate, best first."""

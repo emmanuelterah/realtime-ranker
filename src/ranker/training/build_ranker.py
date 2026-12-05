@@ -113,7 +113,7 @@ def main(argv: list[str] | None = None) -> None:
             "config_hash": cfg.hash,
             "retrieval_version": retrieval.version,
             "trained_through": end.isoformat(),
-            "best_iteration": trained.diagnostics["best_iteration"],
+            "trees": trained.diagnostics["trees"],
             "features": cfg.ranker.features,
             "diagnostics": trained.diagnostics,
         },
@@ -124,7 +124,7 @@ def main(argv: list[str] | None = None) -> None:
     print(f"wrote {directory}")
     print(f"  version          {loaded.version}")
     print(f"  retrieval        {retrieval.version}")
-    print(f"  best iteration   {trained.diagnostics['best_iteration']}")
+    print(f"  trees            {trained.diagnostics['trees']}")
     print(f"  valid NDCG@10    {trained.diagnostics['valid_ndcg@10']}")
     print(f"  round trip       {worst:.1e}")
 

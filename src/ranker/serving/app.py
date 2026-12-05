@@ -216,7 +216,7 @@ async def model_info(request: Request) -> dict[str, Any]:
                 "retrieval_version",
                 "snapshot_id",
                 "config_hash",
-                "best_iteration",
+                "trees",
                 "features",
             )
         }

@@ -98,11 +98,12 @@ class RankerConfig:
 
     candidates: int = 100
     train_window_fraction: float = 0.3
-    early_stopping_fraction: float = 0.2
+    # Newest share of the training window, held out for calibration and diagnostics.
+    calibration_fraction: float = 0.2
     num_leaves: int = 31
     learning_rate: float = 0.03
-    n_estimators: int = 400
-    early_stopping_rounds: int = 50
+    # A fixed count, not early stopping; scripts/ranker_rounds.py measures the curve.
+    n_estimators: int = 80
     min_data_in_leaf: int = 50
     feature_fraction: float = 0.9
     lambda_l2: float = 1.0

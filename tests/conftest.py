@@ -91,7 +91,7 @@ def fixture_ranker_dir(events_path: Path, tmp_path_factory: pytest.TempPathFacto
     events = _positive_events(events_path)
     as_of = events[-1]["ts"].replace(microsecond=0) + (events[-1]["ts"] - events[0]["ts"]) / 100
     rng = np.random.default_rng(3)
-    cfg = RankerConfig(n_estimators=30, min_data_in_leaf=5, early_stopping_rounds=10)
+    cfg = RankerConfig(n_estimators=30, min_data_in_leaf=5)
     trained = train_ranker(_rows(rng, 60, 10), _rows(rng, 20, 10), cfg)
     root = tmp_path_factory.mktemp("ranker")
     RankerArtifact(

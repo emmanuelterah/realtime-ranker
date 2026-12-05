@@ -350,8 +350,8 @@ def _diagnostics_lines(report: dict[str, Any]) -> list[str]:
         lines += [
             f"## {name} diagnostics (test fit)",
             "",
-            f"- Trained on {diag['train_groups']:,} requests, early-stopped on "
-            f"{diag['valid_groups']:,} at iteration {diag['best_iteration']} "
+            f"- {diag['trees']} trees trained on {diag['train_groups']:,} requests; "
+            f"calibrated on the next {diag['valid_groups']:,} "
             f"(validation NDCG@10 {diag['valid_ndcg@10']:.4f}).",
         ]
         if "ece" in m:
