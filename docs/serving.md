@@ -89,6 +89,23 @@ The ranker, its features and its artifact are described in the
 the retrieval version that is loaded, so it never re-orders candidates from a
 model it was not trained on.
 
+### Online features
+
+With `RANKER_FEATURES_REDIS_URL` set, the handler reads the user's current
+history, positive count and last positive time from the online feature store
+on every cache miss, before the pipeline runs. Retrieval embeds that history
+instead of the artifact's, and the ranker uses it for its user features. Item
+aggregates come from a copy of the store that a background task refreshes
+every 30 seconds. A failed or slow read (5 ms timeout, own circuit breaker)
+falls back to artifact features for that request, and the response is not
+marked degraded: it is the same answer the service gave before the store
+existed. `ranker_feature_source_total{source}` counts which source each
+request used. [Online features](features.md) has the details.
+
+A user unknown to the artifacts gets `no_history` until their first positive
+event reaches the store. With the store enabled, those results are not cached,
+so the next request can use the new history.
+
 Exclusions are applied after retrieval rather than inside the index search.
 Filtering inside HNSW would need per-request index state, and fetching
 `100 + len(exclude)` candidates is enough to keep the list full.
@@ -110,7 +127,7 @@ on its own.
 | `surface_only` / `locale_only` / `global` | yes | Popularity had no table for the full context |
 | `short_list` | yes | Fewer than `k` items exist after exclusions |
 | `empty` | yes | Nothing could be returned |
-| `no_history` | yes | Retrieval is loaded but the user has no stored history |
+| `no_history` | yes, unless the online store is enabled | Retrieval is loaded but the user has no stored or online history |
 | `retrieval_error` | no | The retriever raised |
 | `ranker_skipped` | no | Less than `RANKER_RANKER_BUDGET_MS` of the budget was left, so retrieval order was served |
 | `ranker_error` | no | The ranker raised; retrieval order was served |
@@ -190,8 +207,9 @@ Each recommend call writes one JSON line:
 | `model_version`, `bucket` | Attribution |
 | `candidate_count`, `fallback_used`, `fallback_reason` | Pipeline behaviour |
 | `cache` | `hit` or `miss` |
+| `features` | `online` or `artifact` on a miss with the online store enabled; otherwise null |
 | `items` | `[item_id, score]` pairs in rank order |
-| `cache_ms`, `rank_ms`, `latency_ms` | Stage timings |
+| `cache_ms`, `features_ms`, `rank_ms`, `latency_ms` | Stage timings |
 
 Logging goes through a `QueueHandler`: the request thread copies the record
 onto an in-memory queue and a background thread formats and writes it.
@@ -241,6 +259,10 @@ The fix is more workers or replicas; the HPA in `deploy/k8s` scales on CPU.
 | `RANKER_RETRIEVAL_HISTORY_LEN` | `20` | History items fed to the user tower |
 | `RANKER_RANKER_DIR` | `artifacts/ranker` | Ranker artifact root with a `LATEST` pointer |
 | `RANKER_RANKER_BUDGET_MS` | `15` | Minimum budget left for the ranker to run; below it, retrieval order is served |
+| `RANKER_FEATURES_REDIS_URL` | empty | Online feature store; empty means artifact features only |
+| `RANKER_FEATURES_PREFIX` | `feat` | Key prefix in the feature store |
+| `RANKER_FEATURES_TIMEOUT_MS` | `5` | Timeout for the per-request user read |
+| `RANKER_FEATURES_REFRESH_S` | `30` | Seconds between reads of all item aggregates |
 | `RANKER_REDIS_URL` | empty | Empty means in-memory cache |
 | `RANKER_CACHE_TTL_S` | `300` | Cache entry lifetime |
 | `RANKER_REDIS_TIMEOUT_MS` | `10` | Per-call Redis timeout |

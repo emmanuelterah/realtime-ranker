@@ -15,7 +15,7 @@ calibrated into probabilities of a positive outcome.
 
 ```
 request ─► two-tower: 100 candidates (item, cosine, rank)
-        ─► features: 24 per candidate, from a frozen FeatureState + the request
+        ─► features: 24 per candidate, from item and user aggregates + the request
         ─► LambdaMART raw score ─► order
         ─► isotonic calibration ─► probability returned as the item score
 ```
@@ -60,11 +60,15 @@ codes are assigned from sorted training values starting at 1; 0 means a value
 the model never saw, so a new surface or category cannot crash scoring or be
 confused with a known one.
 
-The item and user aggregates come from a `FeatureState`: decayed counters
-built from events strictly before one instant. `FeatureState.build` raises
-`ValueError` if it receives an event at or after that instant, the same
-"loud, not filtered" rule the popularity builder follows. Request-level
-features (history, context, time) come from the request itself.
+The item and user aggregates come through a `FeatureView`. Offline, that is
+either a `FeatureState` (decayed counters built from events strictly before
+one instant) or the event stream replayed into an in-memory online store up
+to each request. In serving, it is the Redis online store, with the
+artifact's `FeatureState` as the fallback. `FeatureState.build` raises
+`ValueError` if it receives an event at or after its instant, the same "loud,
+not filtered" rule the popularity builder follows. Request-level features
+(history, context, time) come from the request, or from the online store's
+copy of the user's history. [Online features](features.md) covers the store.
 
 ## Training without leakage
 
@@ -90,19 +94,25 @@ recent window:
   is the label attribution window: a request closer to `C` than that could
   still be waiting for an outcome, and its label would be read as negative.
 - Their candidates come from a two-tower model fitted only on events before
-  `C − window`, and their features from a `FeatureState` frozen at
   `C − window`.
-- At evaluation and serving time, both the two-tower model and the feature
-  state are built at `C` and score requests after it.
+- Their features come from one of two places, set by `ranker.features`. With
+  `frozen`, they come from a `FeatureState` built at `C − window`. With
+  `point_in_time`, the config's choice, they come from replaying every event
+  before `C − 24 h` (held-out users excluded) into an online store and
+  reading it as of each request, strictly before the request time.
+- At evaluation and serving time, the two-tower model is built at `C`.
+  Features come from a state built at `C` (`frozen`), or from the store as of
+  each request (`point_in_time`, and serving with the online store).
 
-In both cases, candidates and features were computed before the requests
-they score, and the gap between them grows in the same way. The newest 20%
+Either way, candidates are computed before the requests they score, and
+features never include the request's own time or anything after it. The newest 20%
 of the training window is held back for early stopping and calibration.
 
 `tests/leakage/test_point_in_time.py::test_ranker_training_is_point_in_time`
-checks all of this: the candidate model sees no event at or after the window
-start, the feature state is frozen at the window start, and every training
-request falls inside `[C − window, C − 24 h)`.
+checks all of this for both modes: the candidate model sees no event at or
+after the window start, frozen features come from the window start, replayed
+features use no event at or after `C − 24 h` and no held-out user, and every
+training request falls inside `[C − window, C − 24 h)`.
 
 ### Settings
 
@@ -152,34 +162,40 @@ Synthetic data, test split, all requests (807). Full report:
 | Model | NDCG@10 (95% CI) | Recall@10 | MRR | Rerank NDCG@10 | Diversity@10 |
 |---|---|---:|---:|---:|---:|
 | Two-tower | 0.445 [0.419, 0.474] | 0.618 | 0.403 | 0.687 | 1.65 |
-| Ranker | 0.498 [0.468, 0.525] | 0.682 | 0.451 | 0.721 | 1.44 |
+| Ranker, frozen features | 0.498 [0.468, 0.525] | 0.682 | 0.451 | 0.721 | 1.44 |
+| Ranker, point-in-time features (gated) | 0.492 [0.463, 0.518] | 0.673 | 0.446 | 0.714 | 1.53 |
 
-The ranker improves NDCG@10 by 12.0% over the two-tower order, with a paired
-bootstrap interval of [+8.6%, +15.4%]. On cold-start users, whom neither
-model trained on, it goes from 0.351 to 0.430.
+The gated ranker improves NDCG@10 by 10.6% over the two-tower order, with a
+paired bootstrap interval of [+6.9%, +14.1%]. With frozen features the lift is
+12.0% [+8.6%, +15.4%]. The two differ by less than their seed-to-seed
+variation; [Online features](features.md#what-it-changed-in-the-results)
+compares them across seeds and scoring modes. On cold-start users, whom
+neither model trained on, NDCG@10 goes from 0.351 to 0.435.
 
-**Stability.** I retrained with three ranker seeds and three two-tower seeds.
-The lift ranged from +10.0% to +12.1%, and the lower end of every interval was
-above +6%.
+**Stability.** With frozen features I retrained with three ranker seeds and
+three two-tower seeds. The lift ranged from +10.0% to +12.1%, and the lower
+end of every interval was above +6%. With point-in-time features, three
+ranker seeds gave +10.6%, +11.7% and +12.2%.
 
 **A check that the lift is real.** I shuffled the labels within each training
 request and retrained. NDCG@10 fell to 0.02, far below the two-tower order.
 If any feature leaked the outcome, a model trained on shuffled labels could
 still exploit it; this one could not.
 
-**Calibration.** Expected calibration error is 0.0017 over all candidates and
-0.017 over each top 10. Mean predicted probability is 1.07% against a
-positive rate of 0.90%. The overall ECE is small partly because almost every
+**Calibration.** For the gated ranker, expected calibration error is 0.0010
+over all candidates and 0.015 over each top 10. Mean predicted probability is
+1.00% against a positive rate of 0.90%. The overall ECE is small partly because almost every
 candidate has a probability near zero and an outcome of zero; the top-10
 figure is the more informative one, and it is the one I would watch.
 
-**What the model uses.** `retrieval_rank`, `user_category_share` and
-`item_in_history` carry the most gain in the test fit. The ranking of
+**What the model uses.** `retrieval_rank`, `item_in_history` and
+`user_category_share` carry the most gain in the test fit. The ranking of
 features changes noticeably between the validation and test fits, which is
 what I would expect from about 1,100 training requests. On real traffic I
 would expect a larger window to make it steadier.
 
-**A cost.** Category diversity in the top 10 drops from 1.65 to 1.44 bits.
+**A cost.** Category diversity in the top 10 drops from 1.65 bits to 1.53
+(1.44 with frozen features).
 `user_category_share` pushes items from the user's dominant categories up.
 NDCG rewards that on this data; a product would probably want a diversity
 constraint or a re-ranking pass on top.
@@ -217,8 +233,11 @@ Per request, for a user with history:
    left, the ranker is skipped and retrieval order is served with
    `ranker_skipped`.
 3. Otherwise the pipeline builds the feature matrix, predicts with one
-   thread, orders by raw score and returns calibrated probabilities. If
-   anything raises, retrieval order is served with `ranker_error`.
+   thread, orders by raw score and returns calibrated probabilities. Item
+   aggregates come from the online store's last refresh and user features
+   from the per-request read, when the store is enabled; otherwise both come
+   from the artifact. If anything raises, retrieval order is served with
+   `ranker_error`.
 
 Neither fallback is cached, so the next request gets the ranker again.
 
@@ -233,19 +252,26 @@ second open-loop for 20 seconds, result cache off):
 | Two-tower retrieval only (2 runs) | 4.6 ms | 9.1–11.3 ms | 0.65 ms | 1.3 ms |
 | Retrieval plus ranker (3 runs) | 5.2–5.4 ms | 11.0–13.6 ms | 1.6 ms | 3.1 ms |
 
+These runs used artifact features. Reading the user from the online store
+adds about 0.2 ms more; see [Online features](features.md#latency).
+
 The ranker adds about one millisecond at the median. All 12,151 logged
 requests in the ranker runs were served by the ranker, with no fallbacks.
 
 ## Limitations
 
-- **Static features.** The feature state and user histories are frozen when
-  the artifacts are built. A user's clicks today do not change their features
-  until the next build. `user_hours_since_last` keeps growing between builds,
-  so it drifts further from what the model saw in training. An online feature
-  store fed from the event stream removes this; it is in "Not built yet" in
-  the [design](DESIGN.md#10-not-built-yet).
+- **Frozen fallback.** Without the online store, features and history are as
+  of the last build, and `user_hours_since_last` drifts further from training
+  as the artifact ages. On synthetic data this costs nothing measurable; on
+  real traffic it would.
 - **One small window.** The ranker trains on about 1,100 requests. That is
   enough to beat the two-tower order clearly here, but it makes feature
   importance unstable between fits.
+- **Early stopping is noisy.** With 50 rounds of patience on about 280
+  validation requests, the best iteration varies widely between fits: 33 on
+  the validation fit, 8 on the test fit, and 5 for the production artifact.
+  The lift held in each case, but a model with five trees uses few of its
+  features. A larger validation window or a minimum number of rounds would
+  make this steadier; I have not tuned either.
 - **Synthetic data.** These results show that the machinery works and that
   the protocol is leakage-safe. They do not predict the lift on real traffic.

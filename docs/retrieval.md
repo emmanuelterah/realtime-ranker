@@ -152,10 +152,11 @@ searches the index, and returns `(item_id, cosine)` pairs. A user with no
 stored history gets `None`, and the pipeline serves popularity with
 `no_history`. See the [serving guide](serving.md) for the rest of the path.
 
-The stored history is as of the last artifact build. A user who clicks
-something new will not see it reflected until the next build. Fixing that is
-the job of an online feature store, listed under "Not built yet" in the
-[design](DESIGN.md).
+The stored history is as of the last artifact build. When the online feature
+store is enabled, the pipeline passes the user's current history from Redis
+instead, so a new click changes the next retrieval and a user who arrived
+after the build is retrieved from their first positive event. See
+[Online features](features.md).
 
 ## Results
 

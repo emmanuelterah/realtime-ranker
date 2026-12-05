@@ -18,6 +18,8 @@ make loadtest            # 200 RPS for 15 s against the running API
 |---|---|---|
 | API | 8000 | — |
 | Redis 7.4 | 6379 | Result cache (`allkeys-lru`, 512 MB, no persistence) |
+| Redis 7.4 (`features-redis`) | 6380 | Online feature store (`noeviction`, append-only file) |
+| Feature writer | — | Loads the latest snapshot into the feature store, then follows the event topic |
 | Redpanda 24.3 | 19092 | Kafka-compatible event stream |
 | MinIO | 9000, 9001 | Object storage, reserved for artifacts and snapshots |
 | MLflow 2.17 | 5000 | Experiment tracking, reserved for training runs |
@@ -33,13 +35,16 @@ once `/readyz` returns 200.
 |---|---|---|
 | core | FastAPI, uvicorn, pydantic, redis, prometheus-client, NumPy, faiss-cpu, LightGBM | everywhere, including the image |
 | `dev` | pytest, ruff, mypy, pylint, httpx | development, CI |
-| `offline` | pyarrow, DuckDB, confluent-kafka, tzdata (Windows has no system time-zone database) | development, CI, data jobs |
+| `offline` | pyarrow, DuckDB, confluent-kafka, tzdata (Windows has no system time-zone database) | development, CI, data jobs, the `jobs` image |
 | `train` | PyTorch, scikit-learn | development, CI, training jobs |
 
 The Dockerfile runs `uv sync --frozen --no-default-groups`, so the image gets
 only the core group, and the runtime stage installs `libgomp1`, the OpenMP
 library LightGBM links against. On Linux, PyTorch from PyPI is the CUDA build, about
 3 GB; it runs on CPU, and it never reaches the image.
+
+A second target, `docker build --target jobs`, installs the core and offline
+groups for the feature writer, which needs DuckDB and the Kafka client.
 
 ## Make targets
 
@@ -59,6 +64,8 @@ library LightGBM links against. On Linux, PyTorch from PyPI is the CUDA build, a
 | `retrieval` | Build the two-tower artifact |
 | `evaluate-ranking` | Ranker evaluation with NDCG@10 and ECE gates |
 | `ranker` | Build the retrieval artifact, then the ranker artifact over it |
+| `features` | Load the latest snapshot and `events.jsonl` into the feature store on port 6380 |
+| `test-redis` | Feature store integration test against `features-redis` |
 | `kafka-produce`, `kafka-ingest`, `test-kafka` | The Kafka path |
 | `docker-up`, `docker-down` | Local stack |
 | `deploy` | `kubectl apply -k deploy/k8s` |
@@ -75,14 +82,18 @@ library LightGBM links against. On Linux, PyTorch from PyPI is the CUDA build, a
 | `ranker_shed_total` | counter | — | Requests rejected with 429 |
 | `ranker_cache_events_total` | counter | `result` | Cache hits and misses |
 | `ranker_cache_errors_total` | counter | `op`, `reason` | Cache failures, including calls skipped by the open breaker |
-| `ranker_cache_breaker_state` | gauge | `breaker` | 0 closed, 1 half-open, 2 open |
+| `ranker_cache_breaker_state` | gauge | `breaker` | 0 closed, 1 half-open, 2 open; `redis` for the cache, `features` for the feature store |
+| `ranker_feature_errors_total` | counter | `op`, `reason` | Feature store reads that failed or were skipped by the breaker |
+| `ranker_feature_source_total` | counter | `source` | Requests whose user features came from `online` or `artifact` |
+| `ranker_feature_state_age_seconds` | gauge | — | Age of the item aggregates in use |
 | `ranker_ingest_events_total` | counter | `result` | Accepted, duplicate, or a rejection reason |
 | `ranker_ingest_batches_total` | counter | — | Batches written and committed |
 | `ranker_ingest_lag_seconds` | histogram | — | Ingestion time minus event time |
 
 Route templates rather than raw paths keep label cardinality bounded. The
 signals I would alert on first: fallback rate above 10% of responses, any
-`ranker_error` at all (the ranker should never raise), any
+`ranker_error` at all (the ranker should never raise), the `features` breaker
+open, any
 sustained `ranker_shed_total` growth, the breaker gauge at 2, and p99 above
 the 50 ms budget.
 
@@ -99,10 +110,10 @@ background thread. The per-request `recommend` line is described in the
 
 | Job | Checks |
 |---|---|
-| `test` | ruff, pylint, the code-rule checker, mypy, the full test suite, then a smoke test that builds an artifact, starts the API and calls it |
-| `data-pipeline` | Ingest, snapshot, contracts, baseline evaluation with `--check`, retrieval and ranking evaluations with gates and `--check`, the retrieval artifact build with its parity check, and the ranker artifact build with its reload check; reports uploaded |
+| `test` | ruff, pylint, the code-rule checker, mypy, the full test suite with a Redis service for the feature store test, then a smoke test that builds an artifact, starts the API and calls it |
+| `data-pipeline` | Ingest, snapshot, contracts, baseline evaluation with `--check`, retrieval and ranking evaluations with gates and `--check`, the retrieval artifact build with its parity check, the ranker artifact build with its reload check, then a feature store bootstrap, a full replay that must apply zero events, and an API start that must load item features from it; reports uploaded |
 | `kafka` | Starts Redpanda and runs the Kafka integration test |
-| `image` | Builds the Docker image, starts it, and checks `/readyz` and a recommendation |
+| `image` | Builds the serving image, starts it, and checks `/readyz` and a recommendation; builds the `jobs` image and runs it |
 
 The code-rule checker (`scripts/check_code_rules.py`) fails on any class or
 function without a docstring and on any import that is not at module level.
@@ -117,6 +128,8 @@ function without a docstring and on any import that is not at module level.
 | Retriever raises | Popularity for that request, not cached | `fallback_reason=retrieval_error` |
 | Ranker artifact missing, corrupt, or built for another retrieval version | Refuses it, serves retrieval order | Error log naming the reason; `/v1/model` shows `ranker: null` |
 | Ranker raises | Retrieval order for that request, not cached | `fallback_reason=ranker_error` |
+| Feature store down or slow | User reads time out after 5 ms; breaker opens after 5 failures; artifact features are used; item aggregates keep their last refresh | `ranker_feature_source_total{source="artifact"}`, `ranker_feature_errors_total`, `ranker_feature_state_age_seconds` growing |
+| Feature writer stopped | Features stop moving; serving is unaffected | Nothing in the service yet: it sees a reachable store with old data. A restart resumes from committed offsets. Freshness monitoring is in "Not built yet" |
 | Little budget left after retrieval | Retrieval order, not cached | `fallback_reason=ranker_skipped` |
 | Ranking raises | Global popularity, not cached | `fallback_reason=pipeline_error` |
 | Process saturated | Requests over budget skip ranking; above 256 in flight get 429 | `deadline_exceeded`, `ranker_shed_total` |

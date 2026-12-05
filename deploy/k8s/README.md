@@ -90,6 +90,12 @@ curl -s -X POST localhost:8080/v1/recommend \
 
 `/v1/model` shows which retrieval and ranker artifacts, if any, each pod loaded.
 
+The online feature store is not deployed by these manifests. Without
+`RANKER_FEATURES_REDIS_URL`, pods serve artifact features, as they did before
+the store existed. Running it here needs a persistent Redis with
+`noeviction` and a Deployment for the feature writer built from the `jobs`
+image target; both run in Docker Compose today.
+
 ## Configuration
 
 `configmap.yaml` sets the model version, log level, cache TTL, request budget

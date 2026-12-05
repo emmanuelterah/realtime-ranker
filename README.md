@@ -6,8 +6,9 @@ impressions and interactions it logs.
 
 I built it end to end: event ingestion, an offline store, leakage-safe
 evaluation, two-tower retrieval with an HNSW index, a calibrated LambdaMART
-ranker over the retrieved candidates, and a serving layer that degrades
-gracefully when any dependency fails. The model is a small part of
+ranker over the retrieved candidates, an online feature store that keeps
+user history and item popularity current from the event stream, and a serving
+layer that degrades gracefully when any dependency fails. The model is a small part of
 the work. Most of the effort went into the parts that decide whether a
 recommender can be trusted in production: correct labels, reproducible
 metrics, explicit fallbacks, and a latency budget that holds under load.
@@ -33,6 +34,7 @@ artifact whose checksums do not match.
 | Serving | FastAPI service with a retrieve-then-rank pipeline, a per-request deadline, load shedding (429), a Redis result cache behind a circuit breaker, structured request logs and Prometheus metrics |
 | Retrieval | Two-tower model trained in PyTorch, served from NumPy and a faiss HNSW index; implicit ALS as a collaborative baseline; popularity as the fallback for users without history |
 | Ranking | LightGBM LambdaMART over the 100 retrieved candidates with 24 point-in-time features and isotonic calibration; retrieval order as the fallback |
+| Online features | A Redis feature store written from the event stream by a deduplicating writer; serving reads the user per request and item aggregates every 30 s, and falls back to artifact features |
 | Data | Ingestion from JSONL files or Kafka (at-least-once), validation with stable rejection codes and dead letters, a date-partitioned Parquet store, content-addressed snapshots and data contracts |
 | Evaluation | Labels from an ASOF join of outcomes to impressions, time-based splits with a cold-start holdout, retrieval and ranking metrics with bootstrap intervals, calibration error, promotion gates with paired lift intervals, and a reproducibility check |
 
@@ -61,13 +63,22 @@ The HNSW index returns 99.9% of the exact top 100.
 | Order | NDCG@10 (95% CI) | Recall@10 | MRR |
 |---|---|---:|---:|
 | Two-tower | 0.445 [0.419, 0.474] | 0.618 | 0.403 |
-| LambdaMART ranker | 0.498 [0.468, 0.525] | 0.682 | 0.451 |
+| LambdaMART ranker, frozen features | 0.498 [0.468, 0.525] | 0.682 | 0.451 |
+| LambdaMART ranker, point-in-time features | 0.492 [0.463, 0.518] | 0.673 | 0.446 |
 
-The ranker lifts NDCG@10 by 12.0%, with a paired bootstrap interval of
-[+8.6%, +15.4%]; across seeds the lift ranged from 10.0% to 12.1%. Trained on
-shuffled labels it collapses to 0.02, so the gain comes from the labels and
-not from a leaking feature. Calibrated probabilities have an expected
-calibration error of 0.017 over each top 10.
+The served ranker trains on features replayed to each request, as the online
+store serves them. It lifts NDCG@10 by 10.6%, with a paired bootstrap interval
+of [+6.9%, +14.1%]; across seeds both variants lift by 10–12%. Trained on
+shuffled labels the ranker collapses to 0.02, so the gain comes from the
+labels and not from a leaking feature. Calibrated probabilities have an
+expected calibration error of 0.015 over each top 10.
+
+**Online features.** Replayed online features equal the offline ones to
+3.5e-15 relative at sampled requests, and Redis written in random order
+equals in-order writes to 2.5e-12. Reading a user from Redis takes 0.3 ms at
+the median. On this synthetic data, fresher features do not change ranking
+quality, because synthetic users and items do not change over time; see
+[Online features](docs/features.md) for the measurement.
 
 **Serving latency**, one uvicorn worker pinned to one core, the load generator
 pinned to another, 200 requests per second open-loop for 20 seconds, request
@@ -111,6 +122,14 @@ make ranker                  # train the ranker over artifacts/retrieval -> arti
 make serve                   # now serves ranked two-tower candidates for known users
 ```
 
+To serve current features, start the feature store and load it:
+
+```bash
+docker compose up -d features-redis
+make features                # snapshot + events.jsonl -> Redis on :6380
+RANKER_FEATURES_REDIS_URL=redis://localhost:6380/0 make serve
+```
+
 On Linux, `uv sync` installs PyTorch from PyPI, which is the CUDA build (about
 3 GB). It runs on CPU. The serving image does not include PyTorch at all.
 
@@ -124,6 +143,7 @@ On Linux, `uv sync` installs PyTorch from PyPI, which is the CUDA build (about
 | [Evaluation](docs/evaluation.md) | Labels, splits, leakage controls, metrics, gates, reproducibility |
 | [Retrieval](docs/retrieval.md) | ALS, the two-tower model, hard negatives, the artifact format and HNSW serving |
 | [Ranking](docs/ranking.md) | The LambdaMART ranker, its features, the leakage-safe training window, calibration and serving |
+| [Online features](docs/features.md) | The Redis feature store, its counters, the writer, serving reads, parity and what fresh features changed |
 | [Operations](docs/operations.md) | Configuration, metrics, CI, local stack, failure handling |
 | [Decision records](docs/adr/README.md) | Each significant choice, the alternatives I rejected, and the consequences |
 | [Kubernetes](deploy/k8s/README.md) | Deploying the service to a cluster |
@@ -139,6 +159,7 @@ src/ranker/
   training/    labels and splits, baselines, ALS, two-tower, ranker training, metrics, evaluation
   retrieval/   user-tower inference, HNSW index, artifact loading (no PyTorch)
   ranking/     ranker features, feature state, artifact loading and scoring
+  online/      online feature store: event updates, memory and Redis backends
   serving/     API, middleware, pipeline, popularity store, cache
 configs/       evaluation and training configs, hashed into every report
 reports/       committed evaluation reports
@@ -154,11 +175,12 @@ Every class and function, and every non-empty module, has a docstring, and
 imports live at module level only. `scripts/check_code_rules.py` and ruff
 (`PLC0415`) enforce both in CI, and pylint runs clean with the settings in
 `pyproject.toml`. Arguments an interface requires but an implementation does
-not use are released with `del`. The four places that deliberately catch
-every exception (the fail-open Redis call, the pipeline's retrieval and
-ranker fallbacks, and the handler's last-resort fallback) carry an explicit pylint pragma.
-Nothing under `ranker.serving`, `ranker.retrieval`, `ranker.ranking` or
-`ranker.common` imports training or offline packages, which keeps PyTorch,
+not use are released with `del`. The places that deliberately catch
+every exception (the fail-open Redis calls for the cache and the feature
+store, the item feature refresh, the pipeline's retrieval and ranker
+fallbacks, and the handler's last-resort fallback) carry an explicit pylint pragma.
+Nothing under `ranker.serving`, `ranker.retrieval`, `ranker.ranking`,
+`ranker.online` or `ranker.common` imports training or offline packages, which keeps PyTorch,
 scikit-learn, DuckDB and pyarrow out of the serving image.
 
 ## History

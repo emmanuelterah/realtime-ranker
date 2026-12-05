@@ -43,6 +43,7 @@ addresses it, and a test that fails if the mechanism breaks.
 | Requirement | How it is met |
 |---|---|
 | Rank items for a user and context | `POST /v1/recommend`; two-tower retrieval re-ordered by a LambdaMART ranker for users with history, popularity otherwise |
+| Use what the user did a moment ago | An online feature store in Redis, written from the event stream; serving reads the user per request and item aggregates every 30 s |
 | Never return an error when a degraded answer is possible | Fallback ladder in the pipeline; global popularity as the last rung |
 | Report every degradation | `fallback_reason` in the body, `X-Fallback` header, `ranker_fallback_total{reason}` |
 | Log every response for offline analysis | One JSON line per request with a hashed user id, items and scores, and stage timings |
@@ -73,25 +74,30 @@ addresses it, and a test that fails if the mechanism breaks.
                          │ recommend handler                              │
                          │   result cache (memory or Redis + breaker)     │
                          │   deadline check                               │
+                         │   online user features (feature store)         │
                          │   RankingPipeline ─┬─ Retriever (two-tower)    │
                          │                    │    user tower (NumPy)     │
                          │                    │    HNSW index (faiss)     │
                          │                    ├─ Ranker (LambdaMART)      │
                          │                    │    features, calibration  │
                          │                    └─ PopularityStore          │
+                         │   item features, refreshed every 30 s          │
                          │   request log (queued, background writer)      │
                          └───────────────────────────────────────────────┘
 
  events.jsonl ─┐
                ├─► validate ─► dedupe ─► offline store ─► snapshot ─┬─► contracts
- Kafka ────────┘      │                  (Parquet, dt=)   (sha256)   │
-                      └─► dead letters                               ├─► labels + splits ─► evaluation ─► gates
-                                                                     └─► training ─► retrieval + ranker artifacts ─► serving
+ Kafka ────────┤      │                  (Parquet, dt=)   (sha256)   │
+               │      └─► dead letters                               ├─► labels + splits ─► evaluation ─► gates
+               │                                                     ├─► training ─► retrieval + ranker artifacts ─► serving
+               │                                                     └─► bootstrap ─┐
+               └─► feature writer (validate, dedupe by event id) ───────────────────┴─► Redis feature store ─► serving
 ```
 
-The online path and the offline path share exactly two things: the event
-schema (`ranker.common.schemas`) and the artifacts that training produces.
-Everything else is separate code with separate dependencies.
+The online path and the offline path share three things: the event schema
+(`ranker.common.schemas`), the ranker's feature definitions
+(`ranker.ranking.features`), and what the offline side produces for serving,
+namely the artifacts and the feature store bootstrap. Everything else is separate code with separate dependencies.
 
 ### Package boundaries
 
@@ -101,7 +107,8 @@ Everything else is separate code with separate dependencies.
 | `ranker.serving` | API, middleware, pipeline, cache, popularity store | FastAPI, redis |
 | `ranker.retrieval` | User-tower inference, HNSW search, artifact loading | NumPy, faiss |
 | `ranker.ranking` | Ranker features, feature state, artifact loading and scoring | NumPy, LightGBM |
-| `ranker.ingestion` | Validation, sources, runner, dead letters, contracts | confluent-kafka, DuckDB |
+| `ranker.online` | Online feature store: event updates, memory and Redis backends | NumPy, redis |
+| `ranker.ingestion` | Validation, sources, runner, dead letters, contracts, the feature writer | confluent-kafka, DuckDB |
 | `ranker.offline` | Parquet store, snapshots | pyarrow, DuckDB |
 | `ranker.training` | Labels, splits, models, evaluation, artifact building | PyTorch, LightGBM, scikit-learn, DuckDB |
 
@@ -122,7 +129,10 @@ two-tower model.
 3. **Deadline check.** If the 50 ms budget, measured from arrival, is already
    spent, the handler skips ranking and serves global popularity with
    `deadline_exceeded`. This is the cheapest way to shed work under load.
-4. **Pipeline.** For a user with stored history, the retriever embeds the
+4. **Online features.** If the feature store is enabled, the handler reads
+   the user's current history and aggregates with a 5 ms timeout. Without
+   them, the artifacts' copies are used.
+5. **Pipeline.** For a user with history, the retriever embeds the
    history and context and searches the HNSW index for 100 candidates.
    Exclusions apply after retrieval. If at least 15 ms of the budget is
    left, the LambdaMART ranker re-orders the candidates and returns calibrated
@@ -130,9 +140,9 @@ two-tower model.
    `ranker_skipped` or `ranker_error`. A short list is topped up from
    popularity. A user without history gets contextual popularity with
    `no_history`. A retrieval exception gets popularity with `retrieval_error`.
-5. **Cache write.** Only non-emergency results are cached, so a transient
+6. **Cache write.** Only non-emergency results are cached, so a transient
    failure does not persist for the cache TTL.
-6. **Log and respond.** The request log line is queued for a background
+7. **Log and respond.** The request log line is queued for a background
    thread, so disk or pipe latency never lands on the request.
 
 The [serving guide](serving.md) covers each step, including the fallback
@@ -162,6 +172,9 @@ reasons and the latency methodology.
    exported, checked for parity, written with per-file checksums, and loaded
    by the API. The ranker is then trained on the same snapshot, bound to that
    retrieval version, checked for an exact reload, and loaded alongside it.
+8. **Keep features current.** The feature writer loads the same snapshot into
+   the online store, then follows the event stream, so serving sees each
+   event within seconds instead of at the next build.
 
 The [data pipeline guide](data-pipeline.md) and the
 [evaluation guide](evaluation.md) cover steps 1–6; the
@@ -203,15 +216,17 @@ the consequences.
 | Promotion gates in configuration | [ADR 0010](adr/0010-promotion-gates.md) |
 | Request logging off the request path | [ADR 0011](adr/0011-queued-request-logging.md) |
 | A calibrated LambdaMART ranker over retrieval candidates | [ADR 0012](adr/0012-lambdamart-ranker.md) |
+| An online feature store in Redis with reference-time counters | [ADR 0013](adr/0013-online-feature-store.md) |
 
 ## 8. Testing
 
 | Layer | What it guarantees | Location |
 |---|---|---|
-| Unit | Metric formulas, calibration error, breaker transitions, validation codes, ALS solves, ranker features, ranker training determinism, artifact checksums and version binding | `tests/unit` |
-| Integration | The API contract, fallback reporting, 429 shedding, deadlines, retrieval and ranker serving, a corrupt ranker, the end-to-end data pipeline | `tests/integration` |
-| Point in time | No fit or feature state sees an event at or after its cutoff; labels and request history never use the future; ranker training labels settle before the cutoff and its candidates and features predate its requests; held-out users never reach training | `tests/leakage` |
-| Parity | The NumPy user tower matches PyTorch within 1e-5; the serving ranker orders and scores exactly as the artifact does offline | `tests/unit/test_two_tower.py`, `tests/unit/test_pipeline_ranker.py`, and again at every artifact build |
+| Unit | Metric formulas, calibration error, breaker transitions, validation codes, ALS solves, ranker features, ranker training determinism, artifact checksums and version binding, online store arithmetic, ordering, dedupe and history, the feature writer | `tests/unit` |
+| Integration | The API contract, fallback reporting, 429 shedding, deadlines, retrieval and ranker serving, a corrupt ranker, online features for new users, an unreachable feature store, the end-to-end data pipeline | `tests/integration` |
+| Redis | Shuffled writes to a real Redis equal in-order writes to the memory store; redeliveries apply once | `tests/integration/test_redis_features.py` (needs Redis) |
+| Point in time | No fit or feature state sees an event at or after its cutoff; labels and request history never use the future; ranker training labels settle before the cutoff and its candidates and features predate its requests; replayed features exclude the request's own time; held-out users never reach training | `tests/leakage` |
+| Parity | The NumPy user tower matches PyTorch within 1e-5; the serving ranker orders and scores exactly as the artifact does offline; online features and history equal offline ones at each request | `tests/unit/test_two_tower.py`, `tests/unit/test_pipeline_ranker.py`, `tests/leakage/test_feature_parity.py`, and again at every artifact build |
 | Reproducibility | Same input, same snapshot hash; same snapshot and config, same report | `tests/integration/test_data_pipeline.py`, `evaluate --check` |
 | Kafka | Produce, consume, resume and replay against a real broker without loss or duplicates | `tests/integration/test_kafka.py` (needs Redpanda) |
 | Load | p50, p95 and p99 at a fixed arrival rate | `scripts/loadtest.py` |
@@ -235,10 +250,10 @@ evaluation harness were shaped so each can be added without changing the API.
 
 | Piece | Purpose |
 |---|---|
-| Online feature store | Redis-backed user and item features updated from the event stream, so history and the ranker's features are current rather than as of the last artifact build |
-| Feature parity tests | Assert that online and offline features agree for the same entity and timestamp |
+| Online features in Kubernetes | Manifests for the feature writer and a persistent, non-evicting Redis; today they run in Docker Compose only |
+| Redis Cluster support | Hash-tagged user keys and item tables sharded by item, so the feature store can outgrow one instance |
 | Diversity control | A category constraint or re-ranking pass on the ranker's output, which narrows the top-10 category mix |
-| Drift and freshness monitoring | PSI on key features, score distribution checks, feature freshness alerts, dashboards |
+| Drift and freshness monitoring | Age of the newest event in the feature store, PSI on key features, score distribution checks, feature freshness alerts, dashboards |
 | Release safety | Shadow traffic, staged canary, automated rollback on guardrail breach, A/B analysis with a pre-registered primary metric |
 | Model hot reload | Swapping artifacts in a running process with an atomic pointer, keeping the previous version on failure |
 | Object storage for artifacts | Pulling artifacts by content hash from MinIO or S3 instead of baking them into the image |

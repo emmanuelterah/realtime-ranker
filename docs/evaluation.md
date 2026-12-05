@@ -81,8 +81,8 @@ bug, and I want that bug to be loud.
 
 Models that use history (ALS and two-tower) also receive, for each scored
 request, the user's last 20 positive interactions **strictly before the
-request time**. That is what an online feature store would know at that
-moment.
+request time**. That is what the online feature store holds at that moment;
+[Online features](features.md#parity) shows the two agree.
 
 The tests in `tests/leakage` check each rule directly:
 
@@ -99,11 +99,13 @@ The tests in `tests/leakage` check each rule directly:
 | `test_request_history_is_strictly_before_the_request` | A history item was first seen at or after the request |
 | `test_retrieval_training_sees_no_future_or_cold_users` | Retrieval training gets future events or held-out users |
 | `test_ranker_request_and_impression_windows` | Ranker request or impression queries cross their time bounds or include held-out users |
-| `test_ranker_training_is_point_in_time` | Ranker training requests reach into the label window, or its candidate model or feature state sees events from inside its training window |
+| `test_ranker_training_is_point_in_time` | Ranker training requests reach into the label window; its candidate model sees events from inside its training window; frozen features come from after the window start; or replayed features include events past the label cutoff or held-out users |
 
 `tests/unit/test_ranking_features.py` adds the same guarantee for ranker
 features: the feature state refuses events at or after its instant, and later
-events cannot change a feature row.
+events cannot change a feature row. `tests/leakage/test_feature_parity.py`
+checks that features replayed from the event stream never include an event
+stamped at the request time, and that they equal the offline features.
 
 ## Protocol
 
@@ -201,8 +203,12 @@ And in `configs/ranking.yaml`:
 
 | Gate | Result on synthetic data |
 |---|---|
-| Ranker NDCG@10 at least 5% above two-tower order | +12.0% [+8.6%, +15.4%] |
-| Ranker ECE at most 0.05 | 0.0017 |
+| Ranker NDCG@10 at least 5% above two-tower order | +10.6% [+6.9%, +14.1%] |
+| Ranker ECE at most 0.05 | 0.0010 |
+
+The gated ranker trains and scores on point-in-time features, as serving reads
+them from the online store. The report also includes `ranker_frozen`, the same
+model on frozen features, without a gate.
 
 ## Reproducibility
 
