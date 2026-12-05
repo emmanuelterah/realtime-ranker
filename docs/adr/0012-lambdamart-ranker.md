@@ -60,3 +60,10 @@ by training, evaluation and serving.
   exists, the ranker cannot react to what a user did since the last build.
 - Gates can now be absolute (`max_value`) as well as relative, because a
   calibration error has no meaningful baseline to beat.
+
+## Amendment: online features
+
+The frozen-features consequence above no longer holds when the online feature
+store is enabled. The ranker now trains on features replayed to each request
+and serves features read from the store; the frozen state in the artifact is
+the fallback. See [ADR 0013](0013-online-feature-store.md).

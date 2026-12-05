@@ -19,3 +19,4 @@ things change, so the reasoning stays visible.
 | [0010](0010-promotion-gates.md) | Promotion gates in configuration | Accepted |
 | [0011](0011-queued-request-logging.md) | Request logging off the request path | Accepted |
 | [0012](0012-lambdamart-ranker.md) | A calibrated LambdaMART ranker over retrieval candidates | Accepted |
+| [0013](0013-online-feature-store.md) | An online feature store in Redis with reference-time counters | Accepted |
