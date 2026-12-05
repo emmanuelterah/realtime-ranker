@@ -1,6 +1,6 @@
 .PHONY: help setup data popularity serve test test-fast lint type loadtest docker-up docker-down deploy \
 	ingest snapshot contracts evaluate pipeline kafka-produce kafka-ingest test-kafka \
-	evaluate-retrieval retrieval evaluate-ranking ranker features test-redis
+	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis
 
 help:
 	@echo "setup       - create venv and install deps (uv sync)"
@@ -25,6 +25,7 @@ help:
 	@echo "retrieval   - train two-tower on the latest snapshot -> artifacts/retrieval"
 	@echo "evaluate-ranking - LambdaMART ranker vs two-tower, with NDCG@10 and ECE gates"
 	@echo "ranker      - train the ranker over artifacts/retrieval -> artifacts/ranker"
+	@echo "ranker-rounds - validation NDCG@10 by tree count, for choosing ranker.n_estimators"
 	@echo "features    - load the latest snapshot and events.jsonl into the online store (Redis on :6380)"
 	@echo "test-redis  - online store integration test (needs: docker compose up -d features-redis)"
 	@echo "kafka-produce / kafka-ingest - the same ingestion through Redpanda"
@@ -101,6 +102,9 @@ evaluate-ranking:
 ranker: retrieval
 	uv run python -m ranker.training.build_ranker --root data/offline \
 		--config configs/ranking.yaml --retrieval artifacts/retrieval --out artifacts/ranker
+
+ranker-rounds:
+	uv run python scripts/ranker_rounds.py --split val
 
 features:
 	uv run python -m ranker.ingestion.features --redis-url redis://localhost:6380/0 \
