@@ -105,8 +105,8 @@ recent window:
   each request (`point_in_time`, and serving with the online store).
 
 Either way, candidates are computed before the requests they score, and
-features never include the request's own time or anything after it. The newest 20%
-of the training window is held back for early stopping and calibration.
+features never include the request's own time or anything after it. The
+newest 20% of the training window is held back for calibration.
 
 `tests/leakage/test_point_in_time.py::test_ranker_training_is_point_in_time`
 checks all of this for both modes: the candidate model sees no event at or
@@ -119,7 +119,7 @@ training request falls inside `[C − window, C − 24 h)`.
 | Setting | Value |
 |---|---|
 | Objective | `lambdarank`, `label_gain` [0, 1, 3, 7] for grades 0–3 |
-| Trees | up to 400, early stopping after 50 rounds without NDCG@10 improvement |
+| Trees | 80, fixed (see below) |
 | Learning rate | 0.03 |
 | Leaves | 31 |
 | Min rows per leaf | 50 |
@@ -136,6 +136,39 @@ leaves to separate signal from noise. I compared alternatives on the
 validation split only, never on test, and chose the wider window with a lower
 learning rate and stronger regularisation. That setting is the one in
 `configs/ranking.yaml`.
+
+### Number of trees
+
+I first let early stopping choose the number of trees: up to 400, stopping
+after 50 rounds without improvement on the held-back 20%. Every fit beat the
+two-tower order, but the tree count was erratic: 33 on the validation fit, 8
+on the test fit and 5 for the production artifact. Across three seeds the
+validation fit stopped at 33, 3 and 4.
+
+The validation curves showed why. NDCG@10 on the held-back requests was flat,
+within about ±0.005, from the first tree to about 100, and then slowly
+declined. Early stopping returns the argmax of that curve, and the argmax of
+a flat, noisy curve is wherever the noise peaks. About 280 validation
+requests cannot tell 5 trees from 50.
+
+So I made the tree count a fixed setting, chosen from a less noisy
+measurement. `scripts/ranker_rounds.py` takes the ranker's training window
+before the validation cutoff, cuts its 1,370 requests into five contiguous
+blocks, holds out each block in turn, and averages held-out NDCG@10 after
+every tree over the blocks and three seeds:
+
+| Trees | 1 | 10 | 20 | 40 | 60 | 80 | 100 | 120 | 150 | 200 | 300 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| NDCG@10 | 0.606 | 0.616 | 0.617 | 0.620 | 0.620 | 0.620 | 0.620 | 0.619 | 0.618 | 0.615 | 0.602 |
+
+The smoothed curve stays within 0.001 of its maximum from 33 to 134 trees. I
+chose 80, the middle of that plateau. It ran on the validation split only.
+Fixing the count removed the early-stopping callback; the held-back 20% now
+serves calibration and a diagnostic NDCG.
+
+With 80 trees, the test lift over three ranker seeds is +11.4%, +12.1% and
++11.6%, a spread of 0.7 points against 1.6 points with early stopping. On
+validation the spread fell from 2.6 points to 1.4.
 
 ## Calibration
 
@@ -162,40 +195,41 @@ Synthetic data, test split, all requests (807). Full report:
 | Model | NDCG@10 (95% CI) | Recall@10 | MRR | Rerank NDCG@10 | Diversity@10 |
 |---|---|---:|---:|---:|---:|
 | Two-tower | 0.445 [0.419, 0.474] | 0.618 | 0.403 | 0.687 | 1.65 |
-| Ranker, frozen features | 0.498 [0.468, 0.525] | 0.682 | 0.451 | 0.721 | 1.44 |
-| Ranker, point-in-time features (gated) | 0.492 [0.463, 0.518] | 0.673 | 0.446 | 0.714 | 1.53 |
+| Ranker, frozen features | 0.497 [0.467, 0.524] | 0.684 | 0.449 | 0.721 | 1.45 |
+| Ranker, point-in-time features (gated) | 0.495 [0.465, 0.523] | 0.682 | 0.448 | 0.720 | 1.55 |
 
-The gated ranker improves NDCG@10 by 10.6% over the two-tower order, with a
-paired bootstrap interval of [+6.9%, +14.1%]. With frozen features the lift is
-12.0% [+8.6%, +15.4%]. The two differ by less than their seed-to-seed
+The gated ranker improves NDCG@10 by 11.4% over the two-tower order, with a
+paired bootstrap interval of [+8.2%, +14.9%]. With frozen features the lift is
+11.9%. The two differ by less than their seed-to-seed
 variation; [Online features](features.md#what-it-changed-in-the-results)
 compares them across seeds and scoring modes. On cold-start users, whom
-neither model trained on, NDCG@10 goes from 0.351 to 0.435.
+neither model trained on, NDCG@10 goes from 0.351 to 0.436.
 
-**Stability.** With frozen features I retrained with three ranker seeds and
-three two-tower seeds. The lift ranged from +10.0% to +12.1%, and the lower
-end of every interval was above +6%. With point-in-time features, three
-ranker seeds gave +10.6%, +11.7% and +12.2%.
+**Stability.** With point-in-time features, three ranker seeds gave +11.4%,
++12.1% and +11.6%; with frozen features, +11.9%, +11.4% and +12.0%. Before the
+tree count was fixed, I also varied the two-tower seed with frozen features:
+the lift ranged from +10.0% to +12.1%, and the lower end of every interval was
+above +6%.
 
 **A check that the lift is real.** I shuffled the labels within each training
 request and retrained. NDCG@10 fell to 0.02, far below the two-tower order.
 If any feature leaked the outcome, a model trained on shuffled labels could
 still exploit it; this one could not.
 
-**Calibration.** For the gated ranker, expected calibration error is 0.0010
-over all candidates and 0.015 over each top 10. Mean predicted probability is
-1.00% against a positive rate of 0.90%. The overall ECE is small partly because almost every
+**Calibration.** For the gated ranker, expected calibration error is 0.0012
+over all candidates and 0.011 over each top 10. Mean predicted probability is
+0.98% against a positive rate of 0.90%. The overall ECE is small partly because almost every
 candidate has a probability near zero and an outcome of zero; the top-10
 figure is the more informative one, and it is the one I would watch.
 
-**What the model uses.** `retrieval_rank`, `item_in_history` and
-`user_category_share` carry the most gain in the test fit. The ranking of
+**What the model uses.** `retrieval_rank`, `user_category_share` and
+`item_in_history` carry the most gain in the test fit. The ranking of
 features changes noticeably between the validation and test fits, which is
 what I would expect from about 1,100 training requests. On real traffic I
 would expect a larger window to make it steadier.
 
-**A cost.** Category diversity in the top 10 drops from 1.65 bits to 1.53
-(1.44 with frozen features).
+**A cost.** Category diversity in the top 10 drops from 1.65 bits to 1.55
+(1.45 with frozen features).
 `user_category_share` pushes items from the user's dominant categories up.
 NDCG rewards that on this data; a product would probably want a diversity
 constraint or a re-ranking pass on top.
@@ -208,7 +242,7 @@ artifact:
 ```
 artifacts/ranker/<version>/
   manifest.json     version, snapshot, config hash, retrieval version, feature list, checksums
-  model.txt         LightGBM model, truncated to the best iteration
+  model.txt         LightGBM model, 80 trees
   calibration.npz   isotonic knots (x, y)
   state.npz         FeatureState arrays; item ids stored as strings, no pickle
   vocab.json        categorical codes, categories, per-user aggregates
@@ -267,11 +301,8 @@ requests in the ranker runs were served by the ranker, with no fallbacks.
 - **One small window.** The ranker trains on about 1,100 requests. That is
   enough to beat the two-tower order clearly here, but it makes feature
   importance unstable between fits.
-- **Early stopping is noisy.** With 50 rounds of patience on about 280
-  validation requests, the best iteration varies widely between fits: 33 on
-  the validation fit, 8 on the test fit, and 5 for the production artifact.
-  The lift held in each case, but a model with five trees uses few of its
-  features. A larger validation window or a minimum number of rounds would
-  make this steadier; I have not tuned either.
+- **A fixed tree count.** 80 trees was chosen for this data and learning
+  rate. A different dataset or window needs `scripts/ranker_rounds.py` run
+  again on its validation split.
 - **Synthetic data.** These results show that the machinery works and that
   the protocol is leakage-safe. They do not predict the lift on real traffic.

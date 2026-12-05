@@ -196,21 +196,26 @@ Test split, all requests, NDCG@10:
 
 | Training features | Scored with frozen features | Scored with online features |
 |---|---:|---:|
-| Frozen, seed 13 | +12.0% | +11.9% |
-| Point in time, seed 13 | +11.0% | +10.6% |
-| Frozen, seed 1 / 2 | +11.4% / +11.5% | +11.1% / +11.7% |
-| Point in time, seed 1 / 2 | +11.0% / +11.4% | +11.7% / +12.2% |
+| Frozen, seed 13 | +11.9% | +11.4% |
+| Point in time, seed 13 | +11.2% | +11.4% |
+| Frozen, seed 1 / 2 | +11.4% / +12.0% | +11.8% / +11.4% |
+| Point in time, seed 1 / 2 | +11.2% / +10.1% | +12.1% / +11.6% |
 
-Lifts are over the two-tower order (0.4446). Every cell is within about one
-point of every other. On the validation split the point-in-time model averaged
-+16.3% over three seeds against +15.8% for frozen, which is why the ranking
-config now trains with point-in-time features.
+Lifts are over the two-tower order (0.4446), with the ranker at 80 trees. The
+cells are all within about one point of each other, except point-in-time
+training scored with frozen features at seed 2. On the validation split the
+two training modes averaged +16.1% and +16.2% over three seeds. Validation
+cannot separate them, so I chose on design: the ranking config trains with
+point-in-time features because that is what serving reads, which removes the
+skew by construction. The model trained that way loses up to a point when
+scored with frozen features, which is what happens in serving when Redis is
+down.
 
 I also measured what stale history costs. I re-scored the 807 test requests
 with each user's history as of the cutoff instead of as of the request, which
 is what serving did before. Half the requests (407) had a different history,
 a median of 2.2 days old. NDCG@10 barely moved: 0.4446 to 0.4439 for
-two-tower, and 0.4980 to 0.4981 for the ranker.
+two-tower, and 0.4974 to 0.4964 for the ranker trained on frozen features.
 
 The synthetic data explains both results. Each synthetic user has a fixed
 category preference and is active for the whole month, and item popularity
@@ -219,9 +224,9 @@ did not, and no user arrives after the build. So the online store's
 benefits, current history for active users and personalization for new
 ones, cannot show up as a metric gain on this data. What the measurements do
 establish is that the online path computes the same features as the offline
-path, and that switching between them costs nothing in ranking quality. That
-matters because serving switches to the frozen artifact whenever Redis is
-unavailable.
+path, and that switching between them costs at most about a point of ranking
+quality. That matters because serving switches to the frozen artifact
+whenever Redis is unavailable.
 
 ## Latency
 

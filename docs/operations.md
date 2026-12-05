@@ -64,6 +64,7 @@ groups for the feature writer, which needs DuckDB and the Kafka client.
 | `retrieval` | Build the two-tower artifact |
 | `evaluate-ranking` | Ranker evaluation with NDCG@10 and ECE gates |
 | `ranker` | Build the retrieval artifact, then the ranker artifact over it |
+| `ranker-rounds` | Validation NDCG@10 by tree count, for choosing the ranker's tree count |
 | `features` | Load the latest snapshot and `events.jsonl` into the feature store on port 6380 |
 | `test-redis` | Feature store integration test against `features-redis` |
 | `kafka-produce`, `kafka-ingest`, `test-kafka` | The Kafka path |

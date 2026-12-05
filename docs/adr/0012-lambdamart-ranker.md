@@ -61,6 +61,16 @@ by training, evaluation and serving.
 - Gates can now be absolute (`max_value`) as well as relative, because a
   calibration error has no meaningful baseline to beat.
 
+## Amendment: a fixed number of trees
+
+Early stopping on about 280 validation requests chose between 3 and 33 trees
+from fit to fit, because validation NDCG@10 is flat over that range. The tree
+count is now a fixed 80, chosen with `scripts/ranker_rounds.py` from a curve
+averaged over five blocks of the validation-split window and three seeds,
+which is flat to within 0.001 from 33 to 134 trees. The test lift across seeds
+narrowed from a 1.6-point spread to 0.7. See the
+[ranking guide](../ranking.md#number-of-trees).
+
 ## Amendment: online features
 
 The frozen-features consequence above no longer holds when the online feature

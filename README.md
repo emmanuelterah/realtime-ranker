@@ -63,15 +63,15 @@ The HNSW index returns 99.9% of the exact top 100.
 | Order | NDCG@10 (95% CI) | Recall@10 | MRR |
 |---|---|---:|---:|
 | Two-tower | 0.445 [0.419, 0.474] | 0.618 | 0.403 |
-| LambdaMART ranker, frozen features | 0.498 [0.468, 0.525] | 0.682 | 0.451 |
-| LambdaMART ranker, point-in-time features | 0.492 [0.463, 0.518] | 0.673 | 0.446 |
+| LambdaMART ranker, frozen features | 0.497 [0.467, 0.524] | 0.684 | 0.449 |
+| LambdaMART ranker, point-in-time features | 0.495 [0.465, 0.523] | 0.682 | 0.448 |
 
 The served ranker trains on features replayed to each request, as the online
-store serves them. It lifts NDCG@10 by 10.6%, with a paired bootstrap interval
-of [+6.9%, +14.1%]; across seeds both variants lift by 10–12%. Trained on
+store serves them. It lifts NDCG@10 by 11.4%, with a paired bootstrap interval
+of [+8.2%, +14.9%]; across three seeds it lifts by 11.4–12.1%. Trained on
 shuffled labels the ranker collapses to 0.02, so the gain comes from the
 labels and not from a leaking feature. Calibrated probabilities have an
-expected calibration error of 0.015 over each top 10.
+expected calibration error of 0.011 over each top 10.
 
 **Online features.** Replayed online features equal the offline ones to
 3.5e-15 relative at sampled requests, and Redis written in random order

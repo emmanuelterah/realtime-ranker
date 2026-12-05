@@ -203,8 +203,8 @@ And in `configs/ranking.yaml`:
 
 | Gate | Result on synthetic data |
 |---|---|
-| Ranker NDCG@10 at least 5% above two-tower order | +10.6% [+6.9%, +14.1%] |
-| Ranker ECE at most 0.05 | 0.0010 |
+| Ranker NDCG@10 at least 5% above two-tower order | +11.4% [+8.2%, +14.9%] |
+| Ranker ECE at most 0.05 | 0.0012 |
 
 The gated ranker trains and scores on point-in-time features, as serving reads
 them from the online store. The report also includes `ranker_frozen`, the same
