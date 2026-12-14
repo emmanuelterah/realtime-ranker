@@ -1,7 +1,8 @@
 .PHONY: help setup data popularity serve test test-fast lint type loadtest docker-up docker-down deploy \
 	ingest snapshot contracts evaluate pipeline kafka-produce kafka-ingest test-kafka \
 	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis \
-	retailrocket-fetch retailrocket-data retailrocket-ingest retailrocket-evaluate retailrocket
+	retailrocket-fetch retailrocket-data retailrocket-ingest retailrocket-evaluate retailrocket \
+	retailrocket-tune retailrocket-seeds
 
 RR := data/retailrocket
 RR_EVAL := uv run python -m ranker.training.evaluate --root $(RR)/offline \
@@ -42,6 +43,8 @@ help:
 	@echo "retailrocket-ingest   - ingest, snapshot and contracts into $(RR)/offline"
 	@echo "retailrocket-evaluate - baseline, retrieval and ranking reports (gates reported, not enforced)"
 	@echo "retailrocket          - all of the above"
+	@echo "retailrocket-tune     - validation-split search behind configs/retailrocket (hours)"
+	@echo "retailrocket-seeds    - retrieval and ranking evaluations repeated with seeds 1 and 2"
 
 setup:
 	uv sync
@@ -150,7 +153,25 @@ retailrocket-ingest:
 
 retailrocket-evaluate:
 	$(RR_EVAL) --config configs/baseline.yaml --out reports/retailrocket/baseline
-	$(RR_EVAL) --config configs/retrieval.yaml --out reports/retailrocket/retrieval
-	$(RR_EVAL) --config configs/ranking.yaml --out reports/retailrocket/ranking
+	$(RR_EVAL) --config configs/retailrocket/retrieval.yaml --out reports/retailrocket/retrieval
+	$(RR_EVAL) --config configs/retailrocket/ranking.yaml --out reports/retailrocket/ranking
 
 retailrocket: retailrocket-fetch retailrocket-data retailrocket-ingest retailrocket-evaluate
+
+retailrocket-tune:
+	uv run python scripts/tune_retrieval.py --grid configs/retailrocket/retrieval_grid.yaml
+	uv run python scripts/ranker_rounds.py --root $(RR)/offline --catalog $(RR)/catalog.json \
+		--config configs/retailrocket/ranking.yaml --split val --trees 400
+
+RR_SEED_EVAL := uv run python -m ranker.training.evaluate --root $(RR)/offline \
+	--catalog $(RR)/catalog.json --no-gates
+
+retailrocket-seeds:
+	for seed in 1 2; do \
+		$(RR_SEED_EVAL) --config configs/retailrocket/retrieval.yaml \
+			--set als.seed=$$seed --set two_tower.seed=$$seed \
+			--out reports/retailrocket/seeds/retrieval_seed$$seed || exit 1; \
+		$(RR_SEED_EVAL) --config configs/retailrocket/ranking.yaml \
+			--set two_tower.seed=$$seed --set ranker.seed=$$seed \
+			--out reports/retailrocket/seeds/ranking_seed$$seed || exit 1; \
+	done
