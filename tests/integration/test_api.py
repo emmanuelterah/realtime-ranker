@@ -302,11 +302,7 @@ def test_tight_budget_skips_the_ranker(
     settings: Settings, retrieval_dir: Path, ranker_dir: Path
 ) -> None:
     """When the remaining budget is below the ranker's, retrieval order is served uncached."""
-    overrides = {
-        "retrieval_dir": retrieval_dir,
-        "ranker_dir": ranker_dir,
-        "ranker_budget_ms": 10**6,
-    }
+    overrides = {**_ranked(retrieval_dir, ranker_dir), "ranker_budget_ms": 10**6}
     with _client(settings, **overrides) as tt:
         body = tt.post("/v1/recommend", json={"user_id": "u_000001", "k": 5}).json()
         assert body["fallback_reason"] == "ranker_skipped"
