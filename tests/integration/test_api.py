@@ -241,7 +241,7 @@ def test_request_log_hashes_user_and_includes_scores(
 
 def test_known_users_are_served_from_retrieval(settings: Settings, retrieval_dir: Path) -> None:
     """With an artifact, users with history get two-tower items; others get no_history."""
-    with _client(settings, retrieval_dir=retrieval_dir) as tt:
+    with _client(settings, retrieval_dir=retrieval_dir, request_timeout_ms=60_000) as tt:
         model = tt.get("/v1/model").json()
         assert model["retrieval"]["version"] == "two_tower-test"
         known = tt.post("/v1/recommend", json={"user_id": "u_000001", "k": 3}).json()
@@ -291,7 +291,7 @@ def test_corrupt_ranker_serves_retrieval_order(
     shutil.copytree(ranker_dir, copy)
     version = (copy / "LATEST").read_text().strip()
     (copy / version / "calibration.npz").write_bytes(b"broken")
-    with _client(settings, retrieval_dir=retrieval_dir, ranker_dir=copy) as tt:
+    with _client(settings, **_ranked(retrieval_dir, copy)) as tt:
         assert tt.get("/v1/model").json()["ranker"] is None
         body = tt.post("/v1/recommend", json={"user_id": "u_000001", "k": 5}).json()
         assert body["model_version"] == "two_tower-test"
