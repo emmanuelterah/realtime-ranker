@@ -16,10 +16,12 @@ from ranker.serving.popularity import PopularityStore
 from ranker.training.als import AlsModel
 from ranker.training.config import EvalConfig
 from ranker.training.dataset import Dataset, EvalRequest
-from ranker.training.ranker import RankerModel
+from ranker.training.ranker import DiversifiedRanker, RankerModel
 from ranker.training.two_tower import TwoTowerModel
 
 _EPOCH = datetime(2000, 1, 1)
+
+DIVERSE_SUFFIX = "_diverse"
 
 
 class Model(Protocol):
@@ -140,6 +142,9 @@ def build_models(
     requests without usable history. The rankers need ``dataset`` for their
     training window; ``ranker_frozen`` uses frozen features whatever the config
     says, and ``ranker_als`` re-orders ALS candidates instead of two-tower ones.
+    A ranker name with ``_diverse`` appended is that ranker's order diversified by
+    the config's ``diversity`` section, sharing the ranker fitted under its own
+    name when that is in the list too.
     """
     factories: dict[str, Callable[[], Model]] = {
         "random": lambda: RandomModel(catalog, cfg.evaluation.seed),
@@ -172,7 +177,22 @@ def build_models(
             name="ranker_als",
             candidate_source="als",
         )
-    unknown = [m for m in cfg.models if m not in factories]
+    diverse = [m for m in cfg.models if m.endswith(DIVERSE_SUFFIX)]
+    if diverse and cfg.diversity is None:
+        raise SystemExit(f"{diverse} need a diversity section in the config")
+    bases = [m.removesuffix(DIVERSE_SUFFIX) for m in diverse]
+    unknown = [m for m in [*cfg.models, *bases] if m not in factories and m not in diverse]
     if unknown:
         raise SystemExit(f"unknown models in config: {unknown}")
-    return [factories[name]() for name in cfg.models]
+    built: dict[str, Model] = {}
+    for name in cfg.models:
+        if name in diverse:
+            base_name = name.removesuffix(DIVERSE_SUFFIX)
+            base = built.get(base_name) or factories[base_name]()
+            assert isinstance(base, RankerModel) and cfg.diversity is not None
+            built[name] = DiversifiedRanker(
+                base, cfg.diversity.category_decay, categories or {}, name
+            )
+        else:
+            built[name] = factories[name]()
+    return [built[name] for name in cfg.models]

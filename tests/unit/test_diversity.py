@@ -1,11 +1,17 @@
-"""Tests for category diversification and its config."""
+"""Tests for category diversification in evaluation and its config."""
 
 from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
 from ranker.ranking.diversity import diversify
+from ranker.training.baselines import build_models
 from ranker.training.config import DiversityConfig, EvalConfig
+from ranker.training.dataset import EvalRequest
+from ranker.training.ranker import DiversifiedRanker, RankerModel
 
 CATS = {"a1": "a", "a2": "a", "a3": "a", "b1": "b", "b2": "b", "c1": "c"}
 
@@ -56,3 +62,66 @@ def test_a_decay_outside_the_unit_interval_is_rejected() -> None:
     for bad in (0.0, 1.5):
         with pytest.raises(ValueError, match="category_decay"):
             DiversityConfig(category_decay=bad)
+
+
+class _Base:
+    """A fitted-ranker stand-in with canned scored candidates."""
+
+    def __init__(self, scored: list[tuple[str, float, float]] | None) -> None:
+        """Return ``scored`` for every request."""
+        self._scored = scored
+        self.fitted_at: datetime | None = None
+        self.fits = 0
+
+    def fit(self, events: list[dict[str, Any]], as_of: datetime) -> None:
+        """Record the fit."""
+        del events
+        self.fitted_at = as_of
+        self.fits += 1
+
+    def scored(self, request: EvalRequest) -> list[tuple[str, float, float]] | None:
+        """The canned candidates."""
+        del request
+        return self._scored
+
+    def rank(self, request: EvalRequest, k: int) -> list[str]:
+        """The fallback order."""
+        del request
+        return ["fallback"][:k]
+
+    def score(self, request: EvalRequest, items: list[str]) -> list[float]:
+        """Constant scores."""
+        del request
+        return [0.0] * len(items)
+
+
+def _request() -> EvalRequest:
+    """A request with no fields that matter here."""
+    when = datetime(2026, 1, 1, tzinfo=UTC)
+    return EvalRequest("r", "u", "", "", "", when, [], [], False, ["a1"])
+
+
+def test_diversified_ranker_reorders_the_base_and_shares_its_fit() -> None:
+    """The wrapper re-orders the base's candidates and fits it only if not yet fitted."""
+    base = _Base([("a1", 2.0, 0.9), ("a2", 1.5, 0.8), ("b1", 1.0, 0.5)])
+    model = DiversifiedRanker(base, 0.5, CATS, "ranker_diverse")  # type: ignore[arg-type]
+    when = datetime(2026, 1, 1, tzinfo=UTC)
+    base.fit([], when)
+    model.fit([], when)
+    assert base.fits == 1
+    model.fit([], datetime(2026, 2, 1, tzinfo=UTC))
+    assert base.fits == 2
+    assert model.rank(_request(), 3) == ["a1", "b1", "a2"]
+    assert DiversifiedRanker(_Base(None), 0.5, CATS, "x").rank(_request(), 3) == ["fallback"]  # type: ignore[arg-type]
+
+
+def test_diverse_models_wrap_the_ranker_built_under_the_base_name() -> None:
+    """``ranker_diverse`` shares the ``ranker`` instance and needs a diversity section."""
+    cfg = EvalConfig(models=("ranker", "ranker_diverse"))
+    with pytest.raises(SystemExit, match="diversity"):
+        build_models(cfg, [], {}, dataset=object())  # type: ignore[arg-type]
+    cfg = cfg.with_overrides({"diversity": {"category_decay": 0.7}})
+    ranker, diverse = build_models(cfg, [], {}, dataset=object())  # type: ignore[arg-type]
+    assert isinstance(ranker, RankerModel)
+    assert isinstance(diverse, DiversifiedRanker)
+    assert diverse.base is ranker and diverse.decay == 0.7 and diverse.name == "ranker_diverse"

@@ -21,6 +21,7 @@ import numpy as np
 from sklearn.isotonic import IsotonicRegression
 
 from ranker.online.store import MemoryFeatureStore
+from ranker.ranking.diversity import diversify
 from ranker.ranking.features import (
     CATEGORICAL,
     FEATURE_NAMES,
@@ -308,6 +309,7 @@ class RankerModel:
         self._categories = categories
         self._dataset = dataset
         self._fallback = fallback
+        self.fitted_at: datetime | None = None
         self.retriever: CandidateModel | None = None
         self.state: FeatureState | None = None
         self.source: FeatureSource | None = None
@@ -322,6 +324,7 @@ class RankerModel:
 
     def fit(self, events: list[dict[str, Any]], as_of: datetime) -> None:
         """Train on the window before ``as_of``, then prepare retrieval and state at ``as_of``."""
+        self.fitted_at = as_of
         self.fit_ranker(events, as_of)
         self.retriever = self._candidate_model()
         self.retriever.fit(events, as_of)
@@ -375,7 +378,7 @@ class RankerModel:
             )
         return train_rows, valid_rows
 
-    def _scored(self, request: EvalRequest) -> list[tuple[str, float, float]] | None:
+    def scored(self, request: EvalRequest) -> list[tuple[str, float, float]] | None:
         """(item, raw score, calibrated probability) for each candidate, best first."""
         assert self.retriever is not None and self.source is not None and self.trained is not None
         hits = self.retriever.candidates(request, self._cfg.ranker.candidates)
@@ -391,7 +394,7 @@ class RankerModel:
 
     def rank(self, request: EvalRequest, k: int) -> list[str]:
         """Top ``k`` re-ranked candidates; fallback when there is no usable history."""
-        scored = self._scored(request)
+        scored = self.scored(request)
         if scored is None:
             return self._fallback.rank(request, k)
         return [item for item, _, _ in scored[:k]]
@@ -415,7 +418,7 @@ class RankerModel:
 
     def calibration_pairs(self, request: EvalRequest) -> tuple[list[float], list[int]]:
         """Calibrated probabilities and binary outcomes for the request's candidates."""
-        scored = self._scored(request)
+        scored = self.scored(request)
         if scored is None:
             return [], []
         gains = request.gains
@@ -424,3 +427,37 @@ class RankerModel:
     def diagnostics(self) -> dict[str, Any]:
         """Training diagnostics: groups, best iteration, importance."""
         return dict(self.trained.diagnostics) if self.trained else {}
+
+
+class DiversifiedRanker:
+    """A ranker's order, diversified by category; shares the fitted ranker it wraps.
+
+    Re-ranking NDCG over the logged slate uses the wrapped ranker's scores.
+    """
+
+    def __init__(
+        self, base: RankerModel, decay: float, categories: dict[str, str], name: str
+    ) -> None:
+        """Diversify ``base`` with category ``decay``; report as ``name``."""
+        self.base = base
+        self.decay = decay
+        self.categories = categories
+        self.name = name
+
+    def fit(self, events: list[dict[str, Any]], as_of: datetime) -> None:
+        """Fit the wrapped ranker unless it has already been fitted at ``as_of``."""
+        if self.base.fitted_at != as_of:
+            self.base.fit(events, as_of)
+
+    def rank(self, request: EvalRequest, k: int) -> list[str]:
+        """Top ``k`` of the wrapped ranker's candidates in diversified order."""
+        scored = self.base.scored(request)
+        if scored is None:
+            return self.base.rank(request, k)
+        items = [item for item, _, _ in scored]
+        order = diversify(items, [p for _, _, p in scored], self.categories, self.decay, k)
+        return [items[i] for i in order[:k]]
+
+    def score(self, request: EvalRequest, items: list[str]) -> list[float]:
+        """The wrapped ranker's scores for ``items``."""
+        return self.base.score(request, items)
