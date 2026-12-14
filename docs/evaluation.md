@@ -138,7 +138,7 @@ is the reference.
 | MRR | 1 / rank of the first relevant item |
 | Rerank NDCG@10 | NDCG@10 of the shown slate re-ordered by model score |
 | Coverage@10 | Distinct items appearing in any top 10, divided by catalog size |
-| Diversity@10 | Mean Shannon entropy (bits) of the category mix in each top 10 |
+| Diversity@10 | Mean Shannon entropy (bits) of the category mix in each top 10; per request, so gates on it get a paired interval |
 | ANN Recall@100 | Overlap between the index's top 100 and the exact top 100, over the first 1,000 requests |
 | ECE | Expected calibration error: candidates are put in ten equal-width probability bins, and the gaps between mean predicted probability and observed positive rate are averaged, weighted by bin size |
 | ECE@10 | The same over each request's top 10 only |

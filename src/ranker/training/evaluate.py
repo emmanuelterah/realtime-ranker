@@ -132,6 +132,7 @@ def score_requests(
                 ann.append(len(set(exact) & set(ranked)) / len(exact))
         if categories:
             entropy.append(category_entropy(ranked[:10], categories))
+            per_req.setdefault("diversity@10", []).append(entropy[-1])
 
     out: dict[str, Any] = {name: _r(_mean(vals)) for name, vals in sorted(per_req.items())}
     for name in ("ndcg@10", f"rerank_ndcg@{ev.rerank_k}"):
