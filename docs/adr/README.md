@@ -21,3 +21,4 @@ things change, so the reasoning stays visible.
 | [0012](0012-lambdamart-ranker.md) | A calibrated LambdaMART ranker over retrieval candidates | Accepted |
 | [0013](0013-online-feature-store.md) | An online feature store in Redis with reference-time counters | Accepted |
 | [0014](0014-retailrocket-subset-and-synthetic-slates.md) | Real-data evaluation on a filtered RetailRocket subset with synthesized slates | Accepted |
+| [0015](0015-tuning-on-the-retailrocket-validation-split.md) | Tuning on the RetailRocket validation split with a selection rule fixed in advance | Accepted |

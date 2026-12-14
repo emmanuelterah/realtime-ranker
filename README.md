@@ -42,9 +42,10 @@ artifact whose checksums do not match.
 
 ### Real data: RetailRocket
 
-I ran the unchanged pipeline, with the same configs, on a subset of
-RetailRocket, a public 4.5-month log from a real shop: 17,370 visitors with
-at least 5 events, 4,174 items with at least 20, and 185,455 events. The log
+I ran the same pipeline on a subset of RetailRocket, a public 4.5-month log
+from a real shop: 17,370 visitors with at least 5 events, 4,174 items with at
+least 20, and 185,455 events. Model settings were tuned on its validation
+split only. The log
 has no impressions, so the converter builds a 9-item slate around each view,
 with distractors drawn from popularity before that view. The
 [real-data evaluation](docs/retailrocket.md) explains every filtering choice
@@ -54,17 +55,19 @@ and what it costs. Test split, 16,564 requests (27 August to 17 September
 | Model | Recall@100 | Recall@10 | NDCG@10 (95% CI) |
 |---|---:|---:|---|
 | Popularity | 0.149 | 0.038 | 0.020 [0.018, 0.022] |
-| ALS | 0.610 | 0.248 | 0.140 [0.135, 0.144] |
-| Two-tower | 0.645 | 0.379 | 0.233 [0.228, 0.239] |
-| Two-tower + LambdaMART ranker | 0.645 | 0.451 | 0.307 [0.302, 0.314] |
+| ALS | 0.712 | 0.408 | 0.237 [0.230, 0.241] |
+| Two-tower | 0.657 | 0.381 | 0.230 [0.224, 0.236] |
+| Two-tower + LambdaMART ranker | 0.657 | 0.458 | 0.311 [0.305, 0.318] |
 
-The ranker lifts NDCG@10 over two-tower order by 32.0% [+30.1%, +33.8%],
+The ranker lifts NDCG@10 over two-tower order by 35.1% [+33.1%, +37.0%],
 against 11% on synthetic data. Its strongest feature is whether the item is
 already in the user's history: real shoppers return to products, and the
-synthetic generator does not model that. Two-tower beats ALS by 5.8% on
-Recall@100, which fails the 10% gate it passes on synthetic data. I kept the
-gate and report the failure. Nothing was tuned for this data, and the
-subset covers engaged visitors and the most-viewed 1.8% of items only.
+synthetic generator does not model that. Tuned ALS beats the two-tower model
+on Recall@100 by 7.8%, so the gate requiring two-tower to lead ALS by 10%
+fails. I kept the gate and report the failure. Since the ranker re-orders
+two-tower candidates, which candidate source to serve is now an open
+question. The subset covers engaged visitors and the most-viewed 1.8% of
+items only.
 
 ### Synthetic data
 
@@ -158,7 +161,7 @@ make features                # snapshot + events.jsonl -> Redis on :6380
 RANKER_FEATURES_REDIS_URL=redis://localhost:6380/0 make serve
 ```
 
-To rerun the real-data evaluation (about 1 GB download, about 80 minutes on
+To rerun the real-data evaluation (about 1 GB download, about two hours on
 two cores):
 
 ```bash

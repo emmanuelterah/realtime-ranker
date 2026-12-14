@@ -32,7 +32,8 @@ filtered subset of 167,000.
 - **Categories.** Each item's earliest recorded category.
 - **Unchanged configs.** The synthetic configs, including hyperparameters and
   gates, are used as they are. The make targets report gates without failing
-  on them.
+  on them. *Amended:* the settings were later tuned on the validation split;
+  see [ADR 0015](0015-tuning-on-the-retailrocket-validation-split.md).
 - **Pinned download.** A script fetches the CSVs from a Hugging Face mirror
   pinned to one commit and checks each file's SHA-256.
 
@@ -69,11 +70,13 @@ filtered subset of 167,000.
 - The results cover engaged visitors and the most-viewed 1.8% of items.
 - Re-ranking NDCG and calibration are measured on slates I built, which are
   easier than slates a production system would show.
-- The two-tower model fails its "10% above ALS on Recall@100" gate on this data
-  (+5.8% [+4.7%, +6.8%]). The ranker's lift over two-tower order is 32%,
-  against 11% on synthetic data.
-- `make retailrocket` takes about 80 minutes on two cores, so it is not
-  part of CI.
+- With synthetic settings, the two-tower model fails its "10% above ALS on
+  Recall@100" gate on this data (+5.8% [+4.7%, +6.8%]), and the ranker's lift
+  over two-tower order is 32%, against 11% on synthetic data. After tuning
+  these are −7.8% and 35%
+  ([ADR 0015](0015-tuning-on-the-retailrocket-validation-split.md)).
+- `make retailrocket` takes about two hours on two cores, so it is not part
+  of CI.
 - Request ids are `req_rr_<row>`. The previous scheme, visitor plus
   millisecond, collided for 1,179 impressions when one visitor had two views
   in the same millisecond.
