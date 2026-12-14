@@ -231,8 +231,36 @@ would expect a larger window to make it steadier.
 **A cost.** Category diversity in the top 10 drops from 1.65 bits to 1.55
 (1.45 with frozen features).
 `user_category_share` pushes items from the user's dominant categories up.
-NDCG rewards that on this data; a product would probably want a diversity
-constraint or a re-ranking pass on top.
+NDCG rewards that on this data. The re-ranking pass in
+[Category diversity](#category-diversity) buys variety back at a measured cost.
+
+## Category diversity
+
+`diversify` (`ranker/ranking/diversity.py`) re-orders the ranker's top k.
+Each position takes the candidate with the highest
+
+```
+calibrated probability × decay ^ (items of its category already placed)
+```
+
+with ties going to the higher-ranked candidate. Items without a category are
+never discounted, and positions after k keep the ranker's order. A decay of
+1.0 changes nothing, and smaller values trade more NDCG for more categories
+([ADR 0018](adr/0018-category-diversity.md)).
+
+I work on calibrated probabilities rather than raw scores because they mean
+the same thing for every ranker: a decay of 0.8 makes a second item from the
+same category need a 25% higher probability to beat a new category's item.
+Raw LambdaMART scores have no fixed scale.
+
+`scripts/diversity_sweep.py` fits a ranker once before the validation split,
+scores every validation request once, and re-orders those scores at ten
+decays, so the whole curve costs one fit. The rule, fixed before the first
+run, takes the smallest decay whose validation NDCG@10 is at least 99% of the
+undiversified ranker's. In the evaluation, `ranker_diverse` and
+`ranker_als_diverse` re-order the rankers fitted in the same run, so they add
+no training. Results on RetailRocket are in
+[Real-data evaluation](retailrocket.md#category-diversity).
 
 ## Serving
 

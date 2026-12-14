@@ -76,7 +76,8 @@ user has stored history?
   ├─ yes ─► candidates: 100 + |exclude| items from the configured source
   │           (two-tower: user tower + HNSW search; ALS: fold-in + exact scores)
   │           ├─ drop excluded items
-  │           ├─ ranker loaded and ≥ 15 ms left? LambdaMART order, calibrated scores
+  │           ├─ ranker loaded and ≥ 15 ms left? LambdaMART order, calibrated scores,
+  │           │    then category diversity over the top k (if the decay is below 1)
   │           │    ├─ not enough time ─► retrieval order        → ranker_skipped
   │           │    └─ ranker raised ──► retrieval order        → ranker_error
   │           ├─ fewer than k left? top up from popularity  → topped_up
@@ -121,6 +122,24 @@ service loads the other source and that source's ranker, and logs
 "retrieval": {"source": "two_tower", "configured_source": "als", "version": "two_tower-…"},
 "ranker": {"version": "ranker-…", "candidate_source": "two_tower"}
 ```
+
+### Category diversity
+
+With a category decay below 1.0, the ranker's top k is re-ordered so that
+repeated categories are discounted ([ADR 0018](adr/0018-category-diversity.md);
+the method is in the [ranking guide](ranking.md#category-diversity)). The decay
+comes from the ranker's manifest, where `build_ranker` records the config's
+`diversity.category_decay`; `RANKER_CATEGORY_DECAY` overrides it, and
+`/v1/model` reports the one in use as `ranker.category_decay`. Items keep their
+calibrated probability as the response score, so with diversity on a score is
+not always lower than the one above it.
+
+The pass is pure Python over the 100 candidates. Timed alone on one core over
+2,000 RetailRocket-like inputs (100 catalog items with their real
+categories), it takes 0.10 ms at p50 and 0.23 ms at p99 for a top 10, and
+0.20 ms and 0.36 ms for a top 20. Another job was running on the machine at
+the time, so the tail is if anything overstated. With the decay at 1.0 it
+returns immediately.
 
 Rankers trained on ALS candidates are versioned `ranker_als-…`. The result
 cache is keyed by model version, so switching sources never serves results
@@ -317,6 +336,7 @@ The fix is more workers or replicas; the HPA in `deploy/k8s` scales on CPU.
 | `RANKER_RETRIEVAL_HISTORY_LEN` | `20` | History items fed to the user tower or folded into ALS |
 | `RANKER_RANKER_DIR` | `artifacts/ranker` | Root of rankers trained on two-tower candidates |
 | `RANKER_ALS_RANKER_DIR` | `artifacts/ranker_als` | Root of rankers trained on ALS candidates |
+| `RANKER_CATEGORY_DECAY` | empty | Category diversity of the ranker's top k, in (0, 1]; 1.0 is off; empty uses the ranker artifact's |
 | `RANKER_RANKER_BUDGET_MS` | `15` | Minimum budget left for the ranker to run; below it, retrieval order is served |
 | `RANKER_FEATURES_REDIS_URL` | empty | Online feature store; empty means artifact features only |
 | `RANKER_FEATURES_PREFIX` | `feat` | Key prefix in the feature store |

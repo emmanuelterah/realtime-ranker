@@ -24,3 +24,4 @@ things change, so the reasoning stays visible.
 | [0015](0015-tuning-on-the-retailrocket-validation-split.md) | Tuning on the RetailRocket validation split with a selection rule fixed in advance | Accepted |
 | [0016](0016-ranker-over-als-candidates.md) | The ranker re-orders ALS candidates on RetailRocket | Accepted |
 | [0017](0017-als-candidates-in-serving.md) | ALS candidates in serving, chosen per deployment with a load-time fallback | Accepted |
+| [0018](0018-category-diversity.md) | Category diversity as a greedy decay on calibrated probabilities | Accepted |

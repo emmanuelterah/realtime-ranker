@@ -68,8 +68,11 @@ on Recall@100 by 7.8%, so the gate requiring two-tower to lead ALS by 10%
 fails. I kept the gate and report the failure. Re-ordering ALS candidates
 instead lifts the ranker by a further 4.6% [+3.9%, +5.6%], chosen by a rule
 fixed before the run. Serving can use either source
-(`RANKER_CANDIDATE_SOURCE=als`), at a cost of about 0.3 ms per request. The subset covers engaged visitors and the most-viewed 1.8% of
-items only.
+(`RANKER_CANDIDATE_SOURCE=als`), at a cost of about 0.3 ms per request. An
+optional re-ranking pass trades a little NDCG for category variety: at the
+decay chosen on validation it raises top-10 category diversity by 28–39% for
+0.5–0.6% NDCG@10 ([ADR 0018](docs/adr/0018-category-diversity.md)). The
+subset covers engaged visitors and the most-viewed 1.8% of items only.
 
 ### Synthetic data
 

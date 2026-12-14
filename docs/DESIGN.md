@@ -223,6 +223,7 @@ the consequences.
 | Tuning on the RetailRocket validation split with a selection rule fixed in advance | [ADR 0015](adr/0015-tuning-on-the-retailrocket-validation-split.md) |
 | The ranker re-orders ALS candidates on RetailRocket | [ADR 0016](adr/0016-ranker-over-als-candidates.md) |
 | ALS candidates in serving, chosen per deployment with a load-time fallback | [ADR 0017](adr/0017-als-candidates-in-serving.md) |
+| Category diversity as a greedy decay on calibrated probabilities | [ADR 0018](adr/0018-category-diversity.md) |
 
 ## 8. Testing
 
@@ -258,7 +259,6 @@ evaluation harness were shaped so each can be added without changing the API.
 |---|---|
 | Online features in Kubernetes | Manifests for the feature writer and a persistent, non-evicting Redis; today they run in Docker Compose only |
 | Redis Cluster support | Hash-tagged user keys and item tables sharded by item, so the feature store can outgrow one instance |
-| Diversity control | A category constraint or re-ranking pass on the ranker's output, which narrows the top-10 category mix |
 | Drift and freshness monitoring | Age of the newest event in the feature store, PSI on key features, score distribution checks, feature freshness alerts, dashboards |
 | Release safety | Shadow traffic, staged canary, automated rollback on guardrail breach, A/B analysis with a pre-registered primary metric |
 | Model hot reload | Swapping artifacts in a running process with an atomic pointer, keeping the previous version on failure |

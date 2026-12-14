@@ -362,8 +362,8 @@ history.
 falls from 1.05 bits for two-tower to 0.94 for the ranker, an 11% drop. On
 synthetic data it falls by 6% (1.65 to 1.55). `user_category_share` is the second most important
 feature, so the ranker leans towards categories the user already browses.
-This is the problem the diversity control in
-[Not built yet](DESIGN.md#10-not-built-yet) is for.
+[Category diversity](#category-diversity) buys the variety back for about
+0.5% of NDCG@10.
 
 **Calibration error is small partly because positives are rare.** The ranker
 predicts an average probability of 0.0073 against a positive rate of 0.0070
@@ -371,6 +371,64 @@ over all 100 candidates, and ECE is 0.0003. With a 0.7% base rate, even a
 badly calibrated model has small absolute errors. ECE over each top 10 is
 0.0024, where positives are denser. The 0.05 ceiling was set on synthetic
 data and is loose here.
+
+## Category diversity
+
+The ranker's top 10 can be re-ordered so that each repeated category is
+discounted: every position takes the candidate with the highest calibrated
+probability × decay^n, where n counts items of its category already placed
+([ADR 0018](adr/0018-category-diversity.md); method in the
+[ranking guide](ranking.md#category-diversity)).
+
+**Choosing the decay.** `scripts/diversity_sweep.py` fits each ranker once
+before the validation split and re-orders its scores at ten decays from 1.0
+(off) to 0.3. Before the first run I fixed the rule: the smallest decay whose
+validation NDCG@10 is at least 99% of the undiversified ranker's. Both
+rankers land on **0.8**
+([two-tower](../reports/retailrocket/diversity_two_tower.md),
+[ALS](../reports/retailrocket/diversity_als.md)):
+
+| Validation, decay | Two-tower-fed NDCG@10 | Diversity@10 | ALS-fed NDCG@10 | Diversity@10 |
+|---:|---:|---:|---:|---:|
+| 1.0 (off) | 0.2871 | 0.867 | 0.2994 | 0.965 |
+| 0.9 | 0.2866 (−0.2%) | 0.978 | 0.2994 (+0.0%) | 1.070 |
+| **0.8** | 0.2856 (−0.5%) | 1.128 | 0.2982 (−0.4%) | 1.205 |
+| 0.7 | 0.2826 (−1.6%) | 1.355 | 0.2956 (−1.3%) | 1.411 |
+| 0.5 | 0.2743 (−4.5%) | 1.788 | 0.2862 (−4.4%) | 1.873 |
+| 0.3 | 0.2619 (−8.8%) | 2.151 | 0.2729 (−8.8%) | 2.263 |
+
+The curve is flat at first and then bends. From 1.0 to 0.8, diversity rises
+by about 0.25 bits for 0.4–0.5% of NDCG. The next step, to 0.7, adds about
+0.2 bits more but costs a further 0.9–1.1%, and every further 0.1 of decay
+costs another 1.3–2.5%.
+
+**Test split, decay 0.8** ([`ranking_diverse.md`](../reports/retailrocket/ranking_diverse.md)).
+The gates, fixed before the run, require more diversity and at most a 1%
+NDCG@10 loss against the same ranker undiversified. All four pass:
+
+| | NDCG@10 | Lift (95% CI) | Diversity@10 | Lift (95% CI) |
+|---|---:|---|---:|---|
+| Ranker over two-tower candidates | 0.3112 | | 0.939 | |
+| with diversity | 0.3094 | −0.57% [−0.80%, −0.32%] | 1.309 | +39.4% [+38.2%, +40.4%] |
+| Ranker over ALS candidates | 0.3256 | | 1.032 | |
+| with diversity | 0.3240 | −0.51% [−0.75%, −0.32%] | 1.319 | +27.8% [+27.1%, +28.5%] |
+
+With diversity on, both rankers' top 10s are more varied than plain
+two-tower order (1.05 bits), which they had narrowed. Catalog coverage of the
+top 10s barely moves (0.894 to 0.889, and 0.901 to 0.899). On the 791
+cold-start requests the NDCG cost is within noise: 0.333 against 0.331, and
+0.340 against 0.340. With seeds 1 and 2
+([`seed1`](../reports/retailrocket/seeds/ranking_diverse_seed1.md),
+[`seed2`](../reports/retailrocket/seeds/ranking_diverse_seed2.md)) all four
+gates pass again: diversity rises 33.0% and 37.4% over two-tower candidates
+and 27.2% and 27.3% over ALS candidates, for NDCG losses of 0.7% and 0.6%,
+and 0.4% and 0.5%. Every NDCG interval stays inside the 1% allowance.
+
+NDCG can only count what users did next, and users often return to a
+category they were browsing, so some loss is inherent in measuring variety
+against it. Whether 30–40% more category variety is worth 0.5% NDCG is a
+product decision that an A/B test would settle; offline, this shows the
+price.
 
 ## Cost
 
@@ -447,6 +505,7 @@ make retailrocket            # all four
 make retailrocket-tune       # the validation-split search behind configs/retailrocket (hours)
 make retailrocket-seeds      # retrieval and ranking repeated with seeds 1 and 2
 make retailrocket-als        # ranker over ALS vs two-tower candidates, then seeds 1 and 2
+make retailrocket-diverse    # diversity sweeps, then rankers with and without diversity, and seeds
 ```
 
 Any evaluation setting can be overridden for one run, and the override is

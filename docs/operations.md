@@ -66,6 +66,7 @@ groups for the feature writer, which needs DuckDB and the Kafka client.
 | `ranker` | Build the retrieval artifact, then the ranker artifact over it |
 | `als` | Build the ALS candidate artifact, with an exact serving-parity check |
 | `ranker-als` | Build the ALS artifact, then a ranker over ALS candidates into `artifacts/ranker_als` |
+| `retailrocket-diverse` | Validation diversity sweeps for both rankers, then the test-split evaluation with and without diversity, and seeds 1 and 2 |
 | `ranker-rounds` | Validation NDCG@10 by tree count, for choosing the ranker's tree count |
 | `features` | Load the latest snapshot and `events.jsonl` into the feature store on port 6380 |
 | `test-redis` | Feature store integration test against `features-redis` |
