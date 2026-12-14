@@ -72,5 +72,7 @@ baseline. Either would make the comparison between models meaningless.
   the ranker's lift is 33% to 36%.
 - Every evaluation command accepts `--set SECTION.KEY=VALUE`, and the
   override is recorded in the report's config and config hash.
-- ALS with 192 factors ran out of memory at 6.2 GB on a 7 GB machine. 128
-  factors needs about 4.5 GB and 5 minutes per fit.
+- ALS with 192 factors ran out of memory at 6.2 GB on a 7 GB machine during
+  the search. The cause was the solver's chunking, since fixed; a 128-factor
+  fit now peaks well under 2 GB with bit-identical results, and 192 factors
+  is untested rather than infeasible.

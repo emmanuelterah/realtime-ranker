@@ -31,7 +31,8 @@ variants:
   - {name: als_f128_alpha40, model: als, set: {als: {factors: 128, alpha: 40.0}}}
   - {name: als_f128_alpha40_reg1, model: als, set: {als: {factors: 128, alpha: 40.0, regularization: 1.0}}}
   - {name: als_f128_alpha40_reg10, model: als, set: {als: {factors: 128, alpha: 40.0, regularization: 10.0}}}
-  # 192 factors was also tried: the fit ran out of memory at 6.2 GB on a 7 GB machine.
+  # 192 factors was also tried: the fit ran out of memory at 6.2 GB on a 7 GB machine,
+  # because of the ALS solver's chunking at the time (since fixed; not re-run).
 
   - {name: tt_lr01_temp01, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1}}}
   - {name: tt_lr01_temp01_h10, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, history_len: 10}}}

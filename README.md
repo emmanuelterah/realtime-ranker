@@ -58,15 +58,16 @@ and what it costs. Test split, 16,564 requests (27 August to 17 September
 | ALS | 0.712 | 0.408 | 0.237 [0.230, 0.241] |
 | Two-tower | 0.657 | 0.381 | 0.230 [0.224, 0.236] |
 | Two-tower + LambdaMART ranker | 0.657 | 0.458 | 0.311 [0.305, 0.318] |
+| ALS + LambdaMART ranker | 0.712 | 0.485 | 0.326 [0.320, 0.332] |
 
 The ranker lifts NDCG@10 over two-tower order by 35.1% [+33.1%, +37.0%],
 against 11% on synthetic data. Its strongest feature is whether the item is
 already in the user's history: real shoppers return to products, and the
 synthetic generator does not model that. Tuned ALS beats the two-tower model
 on Recall@100 by 7.8%, so the gate requiring two-tower to lead ALS by 10%
-fails. I kept the gate and report the failure. Since the ranker re-orders
-two-tower candidates, which candidate source to serve is now an open
-question. The subset covers engaged visitors and the most-viewed 1.8% of
+fails. I kept the gate and report the failure. Re-ordering ALS candidates
+instead lifts the ranker by a further 4.6% [+3.9%, +5.6%], chosen by a rule
+fixed before the run; serving does not use ALS candidates yet. The subset covers engaged visitors and the most-viewed 1.8% of
 items only.
 
 ### Synthetic data

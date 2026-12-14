@@ -221,6 +221,7 @@ the consequences.
 | An online feature store in Redis with reference-time counters | [ADR 0013](adr/0013-online-feature-store.md) |
 | Real-data evaluation on a filtered RetailRocket subset with synthesized slates | [ADR 0014](adr/0014-retailrocket-subset-and-synthetic-slates.md) |
 | Tuning on the RetailRocket validation split with a selection rule fixed in advance | [ADR 0015](adr/0015-tuning-on-the-retailrocket-validation-split.md) |
+| The ranker re-orders ALS candidates on RetailRocket | [ADR 0016](adr/0016-ranker-over-als-candidates.md) |
 
 ## 8. Testing
 
@@ -261,5 +262,5 @@ evaluation harness were shaped so each can be added without changing the API.
 | Release safety | Shadow traffic, staged canary, automated rollback on guardrail breach, A/B analysis with a pre-registered primary metric |
 | Model hot reload | Swapping artifacts in a running process with an atomic pointer, keeping the previous version on failure |
 | Object storage for artifacts | Pulling artifacts by content hash from MinIO or S3 instead of baking them into the image |
-| Ranker candidate source | Feeding the ranker from ALS instead of the two-tower model, with an ALS artifact in serving. On RetailRocket validation, ALS's top 100 holds 0.692 of positives against 0.647 for two-tower, and a union of both adds less than 0.01 over ALS at the same size, so a merge is not planned |
+| ALS candidates in serving | An ALS artifact (item factors and their Gram matrix, with checksums), fold-in of the user from stored history, binding to the ranker's version, a fallback to two-tower candidates and a latency test. Offline, the ranker over ALS candidates beats the served two-tower-fed ranker by 4.6% NDCG@10 on RetailRocket ([ADR 0016](adr/0016-ranker-over-als-candidates.md)) |
 | A stronger two-tower model | Item features beyond id and category, a sequence-aware user tower, and a wider search than 29 variants; tuning moved it by 2% on RetailRocket |

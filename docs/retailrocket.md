@@ -155,7 +155,9 @@ the ones that lost, are in
   to 0.494. Regularisation and extra iterations move it by at most 0.003.
   The chosen setting is 128 factors with alpha 40. Regularisation 10 scored
   0.694, within 0.002, so the default is kept as the simpler choice. 192
-  factors ran out of memory at 6.2 GB.
+  factors ran out of memory at 6.2 GB during the search. That limit came
+  from how the ALS solver chunked its work, which I have since fixed (see
+  Cost), so 192 factors is untested rather than infeasible.
 - The two-tower model barely moves. A learning rate of 0.01, temperature 0.1
   and switching off hard negatives each add up to 0.013. Fewer or more epochs,
   wider towers, a longer history and larger batches all score at or below the
@@ -291,7 +293,42 @@ only. At equal size the union beats ALS alone by less than 0.01, and at 70
 candidates it is slightly worse. A merge would add a second retrieval path,
 per-source ranker features and 45% more candidates to score, for almost no
 recall. Feeding the ranker from ALS alone captures nearly all of the gain.
-That change is in [Not built yet](DESIGN.md#10-not-built-yet).
+
+**The ranker is better over ALS candidates.** I then evaluated the same
+ranker re-ordering ALS's top 100 instead of the two-tower model's
+([ADR 0016](adr/0016-ranker-over-als-candidates.md),
+[`ranking_als.md`](../reports/retailrocket/ranking_als.md)). Before running
+it I fixed the rule: switch only if the ALS-fed ranker beats the
+two-tower-fed ranker on validation NDCG@10 with the paired 95% interval of
+the lift above zero. Both rankers use the same 150 trees, which lies inside
+the near-maximum range of the validation tree-count curve for either source
+([`tuning_ranker.md`](../reports/retailrocket/tuning_ranker.md)).
+
+| NDCG@10 (95% CI) | Validation | Test |
+|---|---|---|
+| Ranker over two-tower candidates | 0.287 [0.282, 0.293] | 0.311 [0.305, 0.318] |
+| Ranker over ALS candidates | 0.299 [0.294, 0.305] | 0.326 [0.320, 0.332] |
+| Lift, paired 95% CI | +4.3% [+3.3%, +5.1%] | +4.6% [+3.9%, +5.6%] |
+
+The rule is met on validation, and test agrees. Against plain two-tower order
+the ALS-fed ranker lifts NDCG@10 by 41.4% [+39.3%, +43.9%], and its ECE is
+0.0003. Category diversity in the top 10 rises from 0.94 to 1.03 bits, so the
+better candidates also partly undo the narrowing described below. On the 791
+cold-start requests the two rankers are level (0.340 against 0.334, with
+intervals of about ±0.025).
+
+The result holds for every seed (`make retailrocket-als` repeats it with all
+model seeds set to 1, then 2):
+
+| Seeds | Validation lift (95% CI) | Test NDCG@10, ALS-fed against two-tower-fed | Test lift (95% CI) |
+|---|---|---|---|
+| Configured | +4.3% [+3.3%, +5.1%] | 0.326 against 0.311 | +4.6% [+3.9%, +5.6%] |
+| 1 | +4.6% [+3.8%, +5.4%] | 0.325 against 0.309 | +5.2% [+4.2%, +6.0%] |
+| 2 | +4.4% [+3.5%, +5.5%] | 0.325 against 0.308 | +5.5% [+4.6%, +6.4%] |
+
+Serving still uses two-tower candidates. Switching it needs an ALS artifact
+with checksums, binding to the ranker's version, a fallback and a latency
+test; that is in [Not built yet](DESIGN.md#10-not-built-yet).
 
 **The ranker matters far more.** The ranker's lift over two-tower order is
 35% on real data, against 11% on synthetic. Its most important features by
@@ -345,10 +382,25 @@ Measured in the cloud workspace (two cores, no GPU):
 | One ranker tree-count curve (5 blocks × 3 seeds) | 47 min |
 | `make retailrocket-evaluate` (all three, each run twice by `--check`) | 110 min |
 | `make retailrocket-seeds` (retrieval and ranking, two seeds, once each) | 110 min |
+| `make retailrocket-als` (checked run, then two seeds) | 275 min |
 
-A 128-factor ALS fit takes about 5 minutes and peaks at about 4.5 GB. The
-ranking evaluation peaks at about 5 GB. Both figures were sampled with `ps`
-during the runs. The ranking evaluation trains the two-tower model again
+The first evaluation of both rankers together was killed at 6.3 GB. Each
+point-in-time ranker kept its own copy of the 1.7 million-event replay
+stream as Python dicts, about 1.5 GB each, and built a second copy for its
+training window. The dataset now builds the stream once and gives each
+ranker the same list, or a filtered list of references into it for a
+training window. A test checks that the filtered view equals a fresh query,
+event for event. That evaluation then peaked at about 5.3 GB.
+
+A 128-factor ALS fit takes about 5 minutes. It used to peak at about 4.5 GB:
+the solver cut its work into chunks of at most 20,000 interactions, and a
+chunk materialises interactions × factors² values, which is 2.6 GB at 128
+factors. Chunks are now capped at 2²⁵ values (256 MiB) whatever the factor
+count. Each row is still solved independently, in the same order, so results
+are bit-identical: the synthetic retrieval report and the tuned 128-factor
+validation metrics reproduce exactly. A whole tuning run with that fit now
+peaks at 1.9 GB (`getrusage`, maximum resident set size). The ranking
+evaluation peaks at about 5 GB, sampled with `ps` during the run. The ranking evaluation trains the two-tower model again
 inside each ranker fit, for each split, on about 140,000 positive events.
 
 ## Reproducibility
@@ -378,7 +430,8 @@ downloads it with `make retailrocket-fetch`.
   one 20-day validation period, from 29 retrieval variants and two ranker
   curves. A wider search would probably find more, especially for the
   two-tower model.
-- **The served candidate source is not the best one.** See above.
+- **The served candidate source is not the best one.** The ranker scores
+  4.6% higher over ALS candidates, but serving still uses two-tower ones.
 
 ## Commands
 
@@ -390,6 +443,7 @@ make retailrocket-evaluate   # reports/retailrocket/{baseline,retrieval,ranking}
 make retailrocket            # all four
 make retailrocket-tune       # the validation-split search behind configs/retailrocket (hours)
 make retailrocket-seeds      # retrieval and ranking repeated with seeds 1 and 2
+make retailrocket-als        # ranker over ALS vs two-tower candidates, then seeds 1 and 2
 ```
 
 Any evaluation setting can be overridden for one run, and the override is

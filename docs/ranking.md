@@ -307,4 +307,6 @@ requests in the ranker runs were served by the ranker, with no fallbacks.
 - **Synthetic data.** These results show that the machinery works and that
   the protocol is leakage-safe. On RetailRocket, with 150 trees chosen on its
   validation split, the lift over two-tower order is 35.1% [+33.1%, +37.0%],
-  led by `item_in_history`; see [Real-data evaluation](retailrocket.md).
+  led by `item_in_history`. Re-ordering ALS candidates instead adds a
+  further 4.6%; see [Real-data evaluation](retailrocket.md) and
+  [ADR 0016](adr/0016-ranker-over-als-candidates.md).
