@@ -261,5 +261,5 @@ evaluation harness were shaped so each can be added without changing the API.
 | Release safety | Shadow traffic, staged canary, automated rollback on guardrail breach, A/B analysis with a pre-registered primary metric |
 | Model hot reload | Swapping artifacts in a running process with an atomic pointer, keeping the previous version on failure |
 | Object storage for artifacts | Pulling artifacts by content hash from MinIO or S3 instead of baking them into the image |
-| Ranker candidate source | Feeding the ranker from ALS, or a merge of ALS and two-tower candidates, with an ALS artifact in serving; on RetailRocket tuned ALS retrieves 7.8% more positives in its top 100 than the served two-tower model |
+| Ranker candidate source | Feeding the ranker from ALS instead of the two-tower model, with an ALS artifact in serving. On RetailRocket validation, ALS's top 100 holds 0.692 of positives against 0.647 for two-tower, and a union of both adds less than 0.01 over ALS at the same size, so a merge is not planned |
 | A stronger two-tower model | Item features beyond id and category, a sequence-aware user tower, and a wider search than 29 variants; tuning moved it by 2% on RetailRocket |

@@ -270,8 +270,28 @@ This matters beyond the gate. The ranker re-orders the two-tower model's 100
 candidates, so it can never recover a target outside them. On average the
 two-tower top 100 misses 34% of a test request's positives, against 29% for
 ALS. Choosing the candidate source (two-tower, ALS or a merge of both) is an
-architecture decision with serving consequences. It is in
-[Not built yet](DESIGN.md#10-not-built-yet), not decided here.
+architecture decision with serving consequences, so I measured it before
+building anything. `scripts/candidate_union.py` fits both tuned models before
+the validation split and compares their union with each model alone at the
+same number of candidates, because a larger set finds more by size alone
+([`candidate_union.md`](../reports/retailrocket/candidate_union.md)):
+
+| Candidates | Mean size | Validation recall |
+|---|---:|---:|
+| Two-tower top 100 | 100 | 0.647 |
+| ALS top 100 | 100 | 0.692 |
+| ALS top 145 | 145 | 0.717 |
+| ALS top 100 ∪ two-tower top 100 | 145 | 0.725 |
+| ALS top 70 | 70 | 0.664 |
+| ALS top 50 ∪ two-tower top 50 | 70 | 0.662 |
+
+The two models mostly find the same items. In the 100 + 100 union, 61% of
+positives are found by both, 8% by ALS only, and 3.3% by the two-tower model
+only. At equal size the union beats ALS alone by less than 0.01, and at 70
+candidates it is slightly worse. A merge would add a second retrieval path,
+per-source ranker features and 45% more candidates to score, for almost no
+recall. Feeding the ranker from ALS alone captures nearly all of the gain.
+That change is in [Not built yet](DESIGN.md#10-not-built-yet).
 
 **The ranker matters far more.** The ranker's lift over two-tower order is
 35% on real data, against 11% on synthetic. Its most important features by
