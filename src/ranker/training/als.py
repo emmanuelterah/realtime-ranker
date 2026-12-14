@@ -116,6 +116,14 @@ class AlsModel:
         a = self._gram + (y.T * (c - 1.0)) @ y
         return np.linalg.solve(a, (y.T * c).sum(axis=1))
 
+    def candidates(self, request: EvalRequest, n: int) -> list[tuple[str, float]] | None:
+        """Top ``n`` (item, factor score), best first; ``None`` without usable history."""
+        vec = self.user_vector(request.history)
+        if vec is None:
+            return None
+        scores = self.item_factors @ vec
+        return [(self.items[i], float(scores[i])) for i in top_k(scores, n)]
+
     def rank(self, request: EvalRequest, k: int) -> list[str]:
         """Top ``k`` items by factor score; fallback model when there is no usable history."""
         vec = self.user_vector(request.history)

@@ -179,20 +179,22 @@ def test_ranker_request_and_impression_windows(synthetic_snapshot: Path) -> None
     assert len(ds.impressions_before(end, include_cold=True)) > len(impressions)
 
 
+@pytest.mark.parametrize("source_model", ["two_tower", "als"])
 @pytest.mark.parametrize("features", ["frozen", "point_in_time"])
 def test_ranker_training_is_point_in_time(
-    synthetic_snapshot: Path, monkeypatch: pytest.MonkeyPatch, features: str
+    synthetic_snapshot: Path, monkeypatch: pytest.MonkeyPatch, features: str, source_model: str
 ) -> None:
-    """Ranker labels settle before the cutoff; candidates predate the window; features see
-    neither later events nor held-out users."""
+    """Ranker labels settle before the cutoff; candidates of either source predate the window;
+    features see neither later events nor held-out users."""
     cfg = replace(CFG, ranker=replace(CFG.ranker, features=features))
     ds = build_dataset(synthetic_snapshot, cfg)
     as_of = ds.boundaries.test_start
     seen: dict[str, Any] = {}
 
     def fake_fit(_self, events, cutoff):  # type: ignore[no-untyped-def]
-        """Record what the candidate model is fitted on."""
+        """Record which candidate model is fitted, and on what."""
         seen["fit_cutoff"], seen["fit_max"] = cutoff, max(e["ts"] for e in events)
+        seen["candidate_model"] = type(_self).__name__
 
     def fake_rows(requests, _retriever, source, *_):  # type: ignore[no-untyped-def]
         """Record requests and the feature source; return one dummy group."""
@@ -201,10 +203,15 @@ def test_ranker_training_is_point_in_time(
         return ranker_training.GroupedRows(np.zeros((1, 1)), np.zeros(1), [1])
 
     monkeypatch.setattr(ranker_training.TwoTowerModel, "fit", fake_fit)
+    monkeypatch.setattr(ranker_training.AlsModel, "fit", fake_fit)
     monkeypatch.setattr(ranker_training.GroupedRows, "build", staticmethod(fake_rows))
     monkeypatch.setattr(ranker_training, "train_ranker", lambda *a: "trained")
-    model = ranker_training.RankerModel(cfg, [], {}, ds, PopularityModel(cfg, use_context=True))
+    model = ranker_training.RankerModel(
+        cfg, [], {}, ds, PopularityModel(cfg, use_context=True), candidate_source=source_model
+    )
     assert model.fit_ranker(ds.fit_events(as_of), as_of) == "trained"
+    expected = {"two_tower": "TwoTowerModel", "als": "AlsModel"}[source_model]
+    assert seen["candidate_model"] == expected
 
     window_start = seen["fit_cutoff"]
     settled = as_of - timedelta(hours=cfg.labels.window_hours)

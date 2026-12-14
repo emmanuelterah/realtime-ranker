@@ -28,7 +28,13 @@ from ranker.training.config import (
     parse_assignments,
 )
 from ranker.training.dataset import build_dataset
-from ranker.training.ranker import GroupedRows, RankerModel, lgb_datasets, lgb_params
+from ranker.training.ranker import (
+    CANDIDATE_SOURCES,
+    GroupedRows,
+    RankerModel,
+    lgb_datasets,
+    lgb_params,
+)
 
 
 def ndcg_curve(train: GroupedRows, valid: GroupedRows, cfg: RankerConfig, trees: int) -> np.ndarray:
@@ -70,6 +76,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--trees", type=int, default=300)
     parser.add_argument("--smooth", type=int, default=11, help="moving-average width, odd")
     parser.add_argument("--tolerance", type=float, default=0.001)
+    parser.add_argument(
+        "--source", choices=CANDIDATE_SOURCES, default="two_tower", help="candidate model"
+    )
     add_override_argument(parser)
     args = parser.parse_args(argv)
 
@@ -85,6 +94,7 @@ def main(argv: list[str] | None = None) -> None:
         load_categories(args.catalog),
         dataset,
         PopularityModel(cfg, use_context=True),
+        candidate_source=args.source,
     )
     train, valid = model.training_rows(dataset.fit_events(cutoff), cutoff)
     rows = train.concat(valid)
@@ -99,7 +109,10 @@ def main(argv: list[str] | None = None) -> None:
     best = float(smooth.max())
     plateau = [i + half + 1 for i, v in enumerate(smooth) if v >= best - args.tolerance]
 
-    print(f"{len(rows.groups):,} requests, {args.folds} blocks, seeds {args.seeds}")
+    print(
+        f"{len(rows.groups):,} requests, {args.source} candidates, "
+        f"{args.folds} blocks, seeds {args.seeds}"
+    )
     print("trees  NDCG@10")
     for t in (1, 10, 20, 40, 60, 80, 100, 120, 150, 200, 300):
         if t <= args.trees:

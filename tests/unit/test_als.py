@@ -98,3 +98,25 @@ def test_unknown_history_uses_fallback() -> None:
     model.fit(_block_events(), datetime(2026, 5, 1, tzinfo=UTC))
     model.rank(_request(["never-seen"]), 5)
     assert fallback.used
+
+
+def test_candidates_are_the_ranked_items_with_descending_scores() -> None:
+    """Candidates list the same items as ``rank``, best first, with their factor scores."""
+    model = AlsModel(AlsConfig(factors=4, iterations=8), NoFallback())
+    model.fit(_block_events(), datetime(2026, 5, 1, tzinfo=UTC))
+    request = _request(["g0_i0", "g0_i1"])
+    hits = model.candidates(request, 6)
+    assert hits is not None
+    assert [item for item, _ in hits] == model.rank(request, 6)
+    scores = [score for _, score in hits]
+    assert scores == sorted(scores, reverse=True)
+    assert scores == model.score(request, [item for item, _ in hits])
+
+
+def test_candidates_are_none_without_known_history() -> None:
+    """Without a known history item there are no candidates, and the fallback is not asked."""
+    fallback = NoFallback()
+    model = AlsModel(AlsConfig(factors=4, iterations=2), fallback)
+    model.fit(_block_events(), datetime(2026, 5, 1, tzinfo=UTC))
+    assert model.candidates(_request(["never-seen"]), 5) is None
+    assert not fallback.used

@@ -31,6 +31,7 @@ from ranker.ranking.features import (
     feature_matrix,
 )
 from ranker.ranking.model import Calibrator
+from ranker.training.als import AlsModel
 from ranker.training.config import EvalConfig, RankerConfig
 from ranker.training.dataset import Dataset, EvalRequest
 from ranker.training.two_tower import TwoTowerModel
@@ -122,6 +123,22 @@ def build_codes(events: Sequence[dict[str, Any]], categories: dict[str, str]) ->
     )
 
 
+CANDIDATE_SOURCES = ("two_tower", "als")
+
+
+class CandidateModel(Protocol):
+    """A retrieval model that can supply and score the ranker's candidates."""
+
+    def fit(self, events: list[dict[str, Any]], as_of: datetime) -> None:
+        """Train on ``events`` before ``as_of``."""
+
+    def candidates(self, request: EvalRequest, n: int) -> list[tuple[str, float]] | None:
+        """Top ``n`` (item, score), best first; ``None`` without usable history."""
+
+    def score(self, request: EvalRequest, items: list[str]) -> list[float]:
+        """Scores for ``items``; items the model does not know score -inf."""
+
+
 @dataclass
 class GroupedRows:
     """Feature rows grouped by request, for LambdaMART."""
@@ -134,7 +151,7 @@ class GroupedRows:
     def build(
         cls,
         requests: Sequence[EvalRequest],
-        retriever: TwoTowerModel,
+        retriever: CandidateModel,
         source: FeatureSource,
         codes: Codes,
         categories: dict[str, str],
@@ -265,7 +282,7 @@ def split_by_time(
 
 
 class RankerModel:
-    """Two-tower candidates re-ordered by LambdaMART, behind the evaluation interface."""
+    """Retrieval candidates re-ordered by LambdaMART, behind the evaluation interface."""
 
     def __init__(
         self,
@@ -274,29 +291,39 @@ class RankerModel:
         categories: dict[str, str],
         dataset: Dataset,
         fallback: Any,
+        *,
         name: str = "ranker",
+        candidate_source: str = "two_tower",
     ) -> None:
-        """Ranker over ``catalog``; ``fallback`` serves requests without usable history."""
+        """Ranker over ``catalog`` and ``candidate_source`` candidates.
+
+        ``fallback`` serves requests without usable history.
+        """
+        if candidate_source not in CANDIDATE_SOURCES:
+            raise ValueError(f"candidate_source must be one of {CANDIDATE_SOURCES}")
         self.name = name
+        self.candidate_source = candidate_source
         self._cfg = cfg
         self._catalog = catalog
         self._categories = categories
         self._dataset = dataset
         self._fallback = fallback
-        self.retriever: TwoTowerModel | None = None
+        self.retriever: CandidateModel | None = None
         self.state: FeatureState | None = None
         self.source: FeatureSource | None = None
         self.codes = Codes()
         self.trained: TrainedRanker | None = None
 
-    def _two_tower(self) -> TwoTowerModel:
-        """An unfitted two-tower model with this model's settings."""
+    def _candidate_model(self) -> CandidateModel:
+        """An unfitted candidate model of this ranker's source, with its configured settings."""
+        if self.candidate_source == "als":
+            return AlsModel(self._cfg.als, self._fallback)
         return TwoTowerModel(self._cfg.two_tower, self._catalog, self._categories, self._fallback)
 
     def fit(self, events: list[dict[str, Any]], as_of: datetime) -> None:
         """Train on the window before ``as_of``, then prepare retrieval and state at ``as_of``."""
         self.fit_ranker(events, as_of)
-        self.retriever = self._two_tower()
+        self.retriever = self._candidate_model()
         self.retriever.fit(events, as_of)
         self.state = FeatureState.build(events, self._dataset.impressions_before(as_of), as_of)
         if self._cfg.ranker.features == "point_in_time":
@@ -320,7 +347,7 @@ class RankerModel:
         window_start = as_of - (b.end - b.start) * rcfg.train_window_fraction
         early_events = ds.fit_events(window_start)
 
-        candidate_model = self._two_tower()
+        candidate_model = self._candidate_model()
         candidate_model.fit(early_events, window_start)
         settled = as_of - timedelta(hours=self._cfg.labels.window_hours)
         source: FeatureSource

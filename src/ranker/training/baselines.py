@@ -139,7 +139,7 @@ def build_models(
     ``als``, ``two_tower`` and the rankers fall back to context popularity for
     requests without usable history. The rankers need ``dataset`` for their
     training window; ``ranker_frozen`` uses frozen features whatever the config
-    says.
+    says, and ``ranker_als`` re-orders ALS candidates instead of two-tower ones.
     """
     factories: dict[str, Callable[[], Model]] = {
         "random": lambda: RandomModel(catalog, cfg.evaluation.seed),
@@ -162,6 +162,15 @@ def build_models(
             dataset,
             PopularityModel(cfg, use_context=True),
             name="ranker_frozen",
+        )
+        factories["ranker_als"] = lambda: RankerModel(
+            cfg,
+            catalog,
+            categories or {},
+            dataset,
+            PopularityModel(cfg, use_context=True),
+            name="ranker_als",
+            candidate_source="als",
         )
     unknown = [m for m in cfg.models if m not in factories]
     if unknown:

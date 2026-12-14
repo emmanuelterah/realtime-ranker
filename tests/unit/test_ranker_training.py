@@ -5,11 +5,12 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
+import pytest
 
 from ranker.ranking.features import FEATURE_NAMES
-from ranker.training.config import RankerConfig
+from ranker.training.config import EvalConfig, RankerConfig
 from ranker.training.dataset import EvalRequest
-from ranker.training.ranker import GroupedRows, split_by_time, train_ranker
+from ranker.training.ranker import GroupedRows, RankerModel, split_by_time, train_ranker
 
 CFG = RankerConfig(n_estimators=40, min_data_in_leaf=5)
 
@@ -77,3 +78,9 @@ def test_select_and_concat_keep_groups_whole() -> None:
     both = picked.concat(rows.select([1]))
     assert both.groups == [3, 1, 2]
     np.testing.assert_array_equal(both.x[-2:], rows.x[1:3])
+
+
+def test_unknown_candidate_source_is_rejected() -> None:
+    """A ranker over a candidate model that does not exist fails at construction."""
+    with pytest.raises(ValueError, match="candidate_source"):
+        RankerModel(EvalConfig(), [], {}, None, None, candidate_source="bm25")  # type: ignore[arg-type]
