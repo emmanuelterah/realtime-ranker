@@ -11,7 +11,8 @@ import numpy as np
 from ranker.training.config import AlsConfig
 from ranker.training.dataset import EvalRequest
 
-_MAX_CHUNK_NNZ = 20_000
+# Each chunk materialises about (entries + rows) * factors**2 float64 values: 2**25 is 256 MiB.
+_CHUNK_ELEMENTS = 2**25
 
 
 def top_k(scores: np.ndarray, k: int) -> np.ndarray:
@@ -39,10 +40,11 @@ def solve_side(
     gram = fixed.T @ fixed + reg * np.eye(f)
     out = np.zeros((n_rows, f))
     bounds = np.searchsorted(rows, np.arange(n_rows + 1))
+    limit = max(1, _CHUNK_ELEMENTS // (f * f))
     start = 0
     while start < n_rows:
         end = start + 1
-        while end < n_rows and bounds[end + 1] - bounds[start] <= _MAX_CHUNK_NNZ:
+        while end < n_rows and bounds[end + 1] - bounds[start] + (end + 1 - start) <= limit:
             end += 1
         lo, hi = bounds[start], bounds[end]
         local = rows[lo:hi] - start
