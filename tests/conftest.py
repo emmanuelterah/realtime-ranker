@@ -87,25 +87,30 @@ def _rows(rng: np.random.Generator, groups: int, size: int) -> GroupedRows:
     return GroupedRows(x, y, [size] * groups)
 
 
-@pytest.fixture(name="ranker_dir", scope="session")
-def fixture_ranker_dir(events_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """A small ranker artifact over ``retrieval_dir`` that prefers top retrieval ranks."""
+def _ranker(events_path: Path, root: Path, version: str, manifest: dict) -> Path:
+    """A small ranker artifact under ``root`` that prefers top retrieval ranks."""
     events = _positive_events(events_path)
     as_of = events[-1]["ts"].replace(microsecond=0) + (events[-1]["ts"] - events[0]["ts"]) / 100
     rng = np.random.default_rng(3)
     cfg = RankerConfig(n_estimators=30, min_data_in_leaf=5)
     trained = train_ranker(_rows(rng, 60, 10), _rows(rng, 20, 10), cfg)
-    root = tmp_path_factory.mktemp("ranker")
     RankerArtifact(
-        version="ranker-test",
+        version=version,
         booster=trained.booster,
         calibrator=trained.calibrator,
         state=FeatureState.build(events, [], as_of),
         codes=build_codes(events, {}),
         categories={},
-        manifest={"retrieval_version": "two_tower-test", "snapshot_id": "test"},
+        manifest={**manifest, "snapshot_id": "test"},
     ).save(root)
     return root
+
+
+@pytest.fixture(name="ranker_dir", scope="session")
+def fixture_ranker_dir(events_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A ranker artifact over ``retrieval_dir``, from before candidate sources were recorded."""
+    root = tmp_path_factory.mktemp("ranker")
+    return _ranker(events_path, root, "ranker-test", {"retrieval_version": "two_tower-test"})
 
 
 @pytest.fixture(name="als_model", scope="session")
@@ -127,3 +132,11 @@ def fixture_als_dir(
     events = _positive_events(events_path)
     als_model.to_artifact(events, 5, "als-test", {"snapshot_id": "test"}).save(root)
     return root
+
+
+@pytest.fixture(name="ranker_als_dir", scope="session")
+def fixture_ranker_als_dir(events_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A ranker artifact trained on ``als_dir`` candidates."""
+    root = tmp_path_factory.mktemp("ranker-als")
+    manifest = {"retrieval_version": "als-test", "candidate_source": "als"}
+    return _ranker(events_path, root, "ranker-als-test", manifest)

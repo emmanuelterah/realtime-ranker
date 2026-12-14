@@ -3,8 +3,9 @@
     <root>/<version>/{manifest.json, model.txt, calibration.npz, state.npz, vocab.json}
     <root>/LATEST
 
-Every file's SHA-256 is in the manifest; a mismatch, or a retrieval version other
-than the one the ranker was trained on, refuses the load.
+Every file's SHA-256 is in the manifest; a mismatch, or a candidate source or
+retrieval version other than the one the ranker was trained on, refuses the load.
+A manifest without ``candidate_source`` predates ALS candidates and means two-tower.
 """
 
 from __future__ import annotations
@@ -132,8 +133,18 @@ def resolve(root: Path) -> Path:
     return directory
 
 
-def load(directory: Path, retrieval_version: str | None = None) -> RankerArtifact:
-    """Load and verify; refuse if checksums fail or the retrieval version does not match."""
+def candidate_source(manifest: dict[str, Any]) -> str:
+    """The candidate source a ranker manifest was trained on."""
+    return str(manifest.get("candidate_source", "two_tower"))
+
+
+def load(
+    directory: Path,
+    retrieval_version: str | None = None,
+    source: str | None = None,
+) -> RankerArtifact:
+    """Load and verify; refuse if checksums fail or the candidate source or retrieval
+    version does not match."""
     manifest_path = directory / MANIFEST
     if not manifest_path.exists():
         raise RankerArtifactError(f"{manifest_path} not found")
@@ -144,6 +155,10 @@ def load(directory: Path, retrieval_version: str | None = None) -> RankerArtifac
             raise RankerArtifactError(f"{path} is missing or fails its checksum")
     if manifest.get("features") != list(FEATURE_NAMES):
         raise RankerArtifactError("artifact features differ from this code's feature list")
+    if source is not None and candidate_source(manifest) != source:
+        raise RankerArtifactError(
+            f"ranker was trained on {candidate_source(manifest)} candidates, serving has {source}"
+        )
     if retrieval_version is not None and manifest.get("retrieval_version") != retrieval_version:
         raise RankerArtifactError(
             f"ranker was trained on retrieval {manifest.get('retrieval_version')}, "
