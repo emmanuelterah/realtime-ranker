@@ -20,3 +20,4 @@ things change, so the reasoning stays visible.
 | [0011](0011-queued-request-logging.md) | Request logging off the request path | Accepted |
 | [0012](0012-lambdamart-ranker.md) | A calibrated LambdaMART ranker over retrieval candidates | Accepted |
 | [0013](0013-online-feature-store.md) | An online feature store in Redis with reference-time counters | Accepted |
+| [0014](0014-retailrocket-subset-and-synthetic-slates.md) | Real-data evaluation on a filtered RetailRocket subset with synthesized slates | Accepted |

@@ -36,11 +36,39 @@ artifact whose checksums do not match.
 | Ranking | LightGBM LambdaMART over the 100 retrieved candidates with 24 point-in-time features and isotonic calibration; retrieval order as the fallback |
 | Online features | A Redis feature store written from the event stream by a deduplicating writer; serving reads the user per request and item aggregates every 30 s, and falls back to artifact features |
 | Data | Ingestion from JSONL files or Kafka (at-least-once), validation with stable rejection codes and dead letters, a date-partitioned Parquet store, content-addressed snapshots and data contracts |
-| Evaluation | Labels from an ASOF join of outcomes to impressions, time-based splits with a cold-start holdout, retrieval and ranking metrics with bootstrap intervals, calibration error, promotion gates with paired lift intervals, and a reproducibility check |
+| Evaluation | Labels from an ASOF join of outcomes to impressions, time-based splits with a cold-start holdout, retrieval and ranking metrics with bootstrap intervals, calibration error, promotion gates with paired lift intervals, and a reproducibility check; run on synthetic data and on the public RetailRocket log |
 
 ## Results
 
-All numbers below come from the synthetic dataset that ships with the repo
+### Real data: RetailRocket
+
+I ran the unchanged pipeline, with the same configs, on a subset of
+RetailRocket, a public 4.5-month log from a real shop: 17,370 visitors with
+at least 5 events, 4,174 items with at least 20, and 185,455 events. The log
+has no impressions, so the converter builds a 9-item slate around each view,
+with distractors drawn from popularity before that view. The
+[real-data evaluation](docs/retailrocket.md) explains every filtering choice
+and what it costs. Test split, 16,564 requests (27 August to 17 September
+2015). Full reports: [`reports/retailrocket/`](reports/retailrocket/).
+
+| Model | Recall@100 | Recall@10 | NDCG@10 (95% CI) |
+|---|---:|---:|---|
+| Popularity | 0.149 | 0.038 | 0.020 [0.018, 0.022] |
+| ALS | 0.610 | 0.248 | 0.140 [0.135, 0.144] |
+| Two-tower | 0.645 | 0.379 | 0.233 [0.228, 0.239] |
+| Two-tower + LambdaMART ranker | 0.645 | 0.451 | 0.307 [0.302, 0.314] |
+
+The ranker lifts NDCG@10 over two-tower order by 32.0% [+30.1%, +33.8%],
+against 11% on synthetic data. Its strongest feature is whether the item is
+already in the user's history: real shoppers return to products, and the
+synthetic generator does not model that. Two-tower beats ALS by 5.8% on
+Recall@100, which fails the 10% gate it passes on synthetic data. I kept the
+gate and report the failure. Nothing was tuned for this data, and the
+subset covers engaged visitors and the most-viewed 1.8% of items only.
+
+### Synthetic data
+
+The numbers below come from the synthetic dataset that ships with the repo
 (500 users, 400 items, 30 days, about 63,000 events). Synthetic data proves the
 machinery works; it does not predict performance on real traffic.
 
@@ -130,6 +158,13 @@ make features                # snapshot + events.jsonl -> Redis on :6380
 RANKER_FEATURES_REDIS_URL=redis://localhost:6380/0 make serve
 ```
 
+To rerun the real-data evaluation (about 1 GB download, about 80 minutes on
+two cores):
+
+```bash
+make retailrocket            # fetch + verify -> subset -> ingest -> three reports
+```
+
 On Linux, `uv sync` installs PyTorch from PyPI, which is the CUDA build (about
 3 GB). It runs on CPU. The serving image does not include PyTorch at all.
 
@@ -141,6 +176,7 @@ On Linux, `uv sync` installs PyTorch from PyPI, which is the CUDA build (about
 | [Serving](docs/serving.md) | API contract, pipeline, fallback ladder, caching, deadlines, load shedding, logging, latency methodology |
 | [Data pipeline](docs/data-pipeline.md) | Event schema, ingestion guarantees, offline store, snapshots, contracts |
 | [Evaluation](docs/evaluation.md) | Labels, splits, leakage controls, metrics, gates, reproducibility |
+| [Real-data evaluation](docs/retailrocket.md) | RetailRocket: the subset, synthesized slates, results, what real data changed, cost |
 | [Retrieval](docs/retrieval.md) | ALS, the two-tower model, hard negatives, the artifact format and HNSW serving |
 | [Ranking](docs/ranking.md) | The LambdaMART ranker, its features, the leakage-safe training window, calibration and serving |
 | [Online features](docs/features.md) | The Redis feature store, its counters, the writer, serving reads, parity and what fresh features changed |
@@ -162,9 +198,9 @@ src/ranker/
   online/      online feature store: event updates, memory and Redis backends
   serving/     API, middleware, pipeline, popularity store, cache
 configs/       evaluation and training configs, hashed into every report
-reports/       committed evaluation reports
+reports/       committed evaluation reports (synthetic at the top, RetailRocket in retailrocket/)
 tests/         unit, integration and point-in-time tests
-scripts/       load generator, code-rule checker
+scripts/       load generator, code-rule checker, RetailRocket download
 deploy/        Kubernetes manifests, Prometheus config
 docs/          design, component guides, decision records
 ```

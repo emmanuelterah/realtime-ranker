@@ -305,4 +305,6 @@ requests in the ranker runs were served by the ranker, with no fallbacks.
   rate. A different dataset or window needs `scripts/ranker_rounds.py` run
   again on its validation split.
 - **Synthetic data.** These results show that the machinery works and that
-  the protocol is leakage-safe. They do not predict the lift on real traffic.
+  the protocol is leakage-safe. On RetailRocket, with the same configuration,
+  the lift over two-tower order is 32.0% [+30.1%, +33.8%], led by
+  `item_in_history`; see [Real-data evaluation](retailrocket.md).

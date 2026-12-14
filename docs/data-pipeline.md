@@ -201,11 +201,16 @@ so the same arguments produce byte-identical output on any day.
 
 **RetailRocket** (`python -m ranker.data.retailrocket`). Converts the public
 e-commerce dataset. RetailRocket has views, add-to-carts and transactions but
-no impressions, so the converter synthesizes a slate around every view, with
-popularity-weighted distractors and the viewed item at a random position.
-Metrics that depend on impressions, such as re-ranking NDCG, are therefore
-approximations on this dataset. Distractor order is sorted before positions
-are assigned, so the output does not depend on Python's hash seed.
+no impressions, so the converter synthesizes a 9-item slate around every
+view, with the viewed item at a random position. Distractors are drawn in
+proportion to popularity before the view, never after it. By default the
+converter also collapses repeat views, drops visitors with more than 1,000
+events and keeps a 5/20 k-core, which leaves 185,455 events over 17,370
+visitors and 4,174 items. Metrics that depend on impressions, such as
+re-ranking NDCG, are approximations on this dataset. Rows are sorted before
+anything else happens, so the output depends only on the input and the seed.
+[Real-data evaluation](retailrocket.md) explains each choice and the
+results.
 
 ## Commands
 
@@ -215,6 +220,10 @@ make ingest       # file -> store (resets the store first)
 make snapshot     # store -> snapshot
 make contracts    # contracts on the latest snapshot
 make pipeline     # all of the above plus baseline evaluation
+
+make retailrocket-fetch   # RetailRocket CSVs, SHA-256 verified
+make retailrocket-data    # filtered subset -> data/retailrocket/events.jsonl + catalog.json
+make retailrocket-ingest  # ingest, snapshot, contracts -> data/retailrocket/offline
 
 docker compose up -d redpanda
 make kafka-produce && make kafka-ingest

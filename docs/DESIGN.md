@@ -179,6 +179,8 @@ reasons and the latency methodology.
 The [data pipeline guide](data-pipeline.md) and the
 [evaluation guide](evaluation.md) cover steps 1–6; the
 [retrieval](retrieval.md) and [ranking](ranking.md) guides cover step 7.
+Steps 2–6 also run on a public e-commerce log, described in
+[Real-data evaluation](retailrocket.md).
 
 ## 6. Domain model
 
@@ -217,12 +219,13 @@ the consequences.
 | Request logging off the request path | [ADR 0011](adr/0011-queued-request-logging.md) |
 | A calibrated LambdaMART ranker over retrieval candidates | [ADR 0012](adr/0012-lambdamart-ranker.md) |
 | An online feature store in Redis with reference-time counters | [ADR 0013](adr/0013-online-feature-store.md) |
+| Real-data evaluation on a filtered RetailRocket subset with synthesized slates | [ADR 0014](adr/0014-retailrocket-subset-and-synthetic-slates.md) |
 
 ## 8. Testing
 
 | Layer | What it guarantees | Location |
 |---|---|---|
-| Unit | Metric formulas, calibration error, breaker transitions, validation codes, ALS solves, ranker features, ranker training determinism, artifact checksums and version binding, online store arithmetic, ordering, dedupe and history, the feature writer | `tests/unit` |
+| Unit | Metric formulas, calibration error, breaker transitions, validation codes, ALS solves, ranker features, ranker training determinism, artifact checksums and version binding, online store arithmetic, ordering, dedupe and history, the feature writer, the RetailRocket subset filter and past-only slate distractors | `tests/unit` |
 | Integration | The API contract, fallback reporting, 429 shedding, deadlines, retrieval and ranker serving, a corrupt ranker, online features for new users, an unreachable feature store, the end-to-end data pipeline | `tests/integration` |
 | Redis | Shuffled writes to a real Redis equal in-order writes to the memory store; redeliveries apply once | `tests/integration/test_redis_features.py` (needs Redis) |
 | Point in time | No fit or feature state sees an event at or after its cutoff; labels and request history never use the future; ranker training labels settle before the cutoff and its candidates and features predate its requests; replayed features exclude the request's own time; held-out users never reach training | `tests/leakage` |
@@ -257,4 +260,4 @@ evaluation harness were shaped so each can be added without changing the API.
 | Release safety | Shadow traffic, staged canary, automated rollback on guardrail breach, A/B analysis with a pre-registered primary metric |
 | Model hot reload | Swapping artifacts in a running process with an atomic pointer, keeping the previous version on failure |
 | Object storage for artifacts | Pulling artifacts by content hash from MinIO or S3 instead of baking them into the image |
-| Real-data evaluation | Running the full pipeline on RetailRocket and publishing those reports alongside the synthetic ones |
+| Tuning on real data | Hyperparameters, ranker tree count and gate thresholds chosen on RetailRocket's validation split, with fits repeated across seeds; today every setting comes from synthetic data |

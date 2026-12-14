@@ -185,7 +185,9 @@ retrieved candidates would use.
 ## Limitations
 
 - The synthetic data has a strong category structure that any personalised
-  model can exploit. Real data will show smaller gaps.
+  model can exploit. On RetailRocket the lead over ALS on Recall@100 shrinks
+  from 11.3% to 5.8%, while the lead on NDCG@10 grows to 66%; see
+  [Real-data evaluation](retailrocket.md).
 - The user tower sees only the last 20 items and three context fields. Item
   features beyond category, and user features such as tenure or price
   sensitivity, are not used yet.

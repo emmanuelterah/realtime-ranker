@@ -210,6 +210,10 @@ The gated ranker trains and scores on point-in-time features, as serving reads
 them from the online store. The report also includes `ranker_frozen`, the same
 model on frozen features, without a gate.
 
+On RetailRocket the same gates pass except one: two-tower Recall@100 is 5.8%
+[+4.7%, +6.8%] above ALS, short of the required 10%. See
+[Real-data evaluation](retailrocket.md#results).
+
 ## Reproducibility
 
 A report has two parts. Everything except `provenance` is a pure function of
@@ -235,5 +239,6 @@ changes on every run, and CI uploads it as an artifact instead.
 make evaluate              # baselines, configs/baseline.yaml -> reports/baseline.md
 make evaluate-retrieval    # ALS and two-tower, configs/retrieval.yaml -> reports/retrieval.md
 make evaluate-ranking      # ranker vs two-tower order, configs/ranking.yaml -> reports/ranking.md
+make retailrocket          # the same three configs on RetailRocket -> reports/retailrocket/
 uv run python -m ranker.training.evaluate --config configs/retrieval.yaml --no-gates
 ```

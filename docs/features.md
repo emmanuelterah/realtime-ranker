@@ -255,5 +255,7 @@ Redis would run on its own host.
   user would fix the user keys; the item tables would need sharding by item.
 - **Not deployed to Kubernetes.** The writer and the feature Redis run in
   Docker Compose only.
-- **No measured quality gain.** On synthetic data the gain cannot appear, for
-  the reasons above.
+- **No established quality gain.** On synthetic data the gain cannot appear,
+  for the reasons above. On RetailRocket the point-in-time ranker scores
+  0.307 NDCG@10 against 0.301 frozen, consistently across splits, but the
+  intervals overlap; see [Real-data evaluation](retailrocket.md).
