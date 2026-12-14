@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +14,9 @@ from ranker.data.build_popularity import build, iter_events
 from ranker.data.synthetic import generate, write_jsonl
 from ranker.ranking.features import FEATURE_NAMES, FeatureState
 from ranker.ranking.model import RankerArtifact
-from ranker.training.config import RankerConfig, TwoTowerConfig
+from ranker.training.als import AlsModel
+from ranker.training.baselines import PopularityModel
+from ranker.training.config import AlsConfig, EvalConfig, RankerConfig, TwoTowerConfig
 from ranker.training.ranker import GroupedRows, build_codes, train_ranker
 from ranker.training.two_tower import to_artifact, train
 
@@ -103,4 +105,25 @@ def fixture_ranker_dir(events_path: Path, tmp_path_factory: pytest.TempPathFacto
         categories={},
         manifest={"retrieval_version": "two_tower-test", "snapshot_id": "test"},
     ).save(root)
+    return root
+
+
+@pytest.fixture(name="als_model", scope="session")
+def fixture_als_model(events_path: Path) -> AlsModel:
+    """A small ALS model fitted on ``events_path``."""
+    events = _positive_events(events_path)
+    cfg = EvalConfig(als=AlsConfig(factors=8, iterations=4))
+    model = AlsModel(cfg.als, PopularityModel(cfg, use_context=True))
+    model.fit(events, events[-1]["ts"] + timedelta(microseconds=1))
+    return model
+
+
+@pytest.fixture(name="als_dir", scope="session")
+def fixture_als_dir(
+    events_path: Path, als_model: AlsModel, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """The ALS artifact of ``als_model``, with five-item histories."""
+    root = tmp_path_factory.mktemp("als")
+    events = _positive_events(events_path)
+    als_model.to_artifact(events, 5, "als-test", {"snapshot_id": "test"}).save(root)
     return root

@@ -2,26 +2,19 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, deque
 from datetime import datetime
 from typing import Any
 
 import numpy as np
 
+from ranker.retrieval.als import AlsArtifact, fold_in, top_k
+from ranker.retrieval.artifact import Histories
 from ranker.training.config import AlsConfig
 from ranker.training.dataset import EvalRequest
 
 # Each chunk materialises about (entries + rows) * factors**2 float64 values: 2**25 is 256 MiB.
 _CHUNK_ELEMENTS = 2**25
-
-
-def top_k(scores: np.ndarray, k: int) -> np.ndarray:
-    """Indices of the ``k`` highest scores, ties broken by lower index."""
-    k = min(k, scores.shape[0])
-    if k <= 0:
-        return np.empty(0, dtype=np.int64)
-    part = np.argpartition(-scores, k - 1)[:k]
-    return part[np.lexsort((part, -scores[part]))]
 
 
 def solve_side(
@@ -107,14 +100,34 @@ class AlsModel:
 
     def user_vector(self, history: list[str]) -> np.ndarray | None:
         """Fold in a user from ``history``; ``None`` if no history item is known."""
-        known = Counter(self.item_index[i] for i in history if i in self.item_index)
-        if not known:
+        rows = [self.item_index[i] for i in history if i in self.item_index]
+        if not rows:
             return None
-        idx = np.array(sorted(known))
-        c = 1.0 + self._cfg.alpha * np.array([known[i] for i in idx], dtype=np.float64)
-        y = self.item_factors[idx]
-        a = self._gram + (y.T * (c - 1.0)) @ y
-        return np.linalg.solve(a, (y.T * c).sum(axis=1))
+        return fold_in(self.item_factors, self._gram, self._cfg.alpha, rows)
+
+    def to_artifact(
+        self,
+        events: list[dict[str, Any]],
+        history_len: int,
+        version: str,
+        manifest: dict[str, Any],
+    ) -> AlsArtifact:
+        """The serving artifact, with each user's last ``history_len`` known items from
+        ``events`` (oldest first), most recent first."""
+        recent: dict[str, deque[int]] = {}
+        for e in events:
+            row = self.item_index.get(e["item_id"])
+            if row is not None:
+                recent.setdefault(e["user_id"], deque(maxlen=history_len)).append(row)
+        return AlsArtifact(
+            version=version,
+            item_ids=list(self.items),
+            item_factors=self.item_factors,
+            gram=self._gram,
+            alpha=self._cfg.alpha,
+            histories=Histories.from_mapping({u: list(reversed(q)) for u, q in recent.items()}),
+            manifest=manifest,
+        )
 
     def candidates(self, request: EvalRequest, n: int) -> list[tuple[str, float]] | None:
         """Top ``n`` (item, factor score), best first; ``None`` without usable history."""
