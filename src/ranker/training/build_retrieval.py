@@ -5,18 +5,15 @@ python -m ranker.training.build_retrieval --root data/offline --config configs/r
 
 from __future__ import annotations
 
-import argparse
-from datetime import timedelta
 from pathlib import Path
 
 import numpy as np
 import torch
 
 from ranker.data.catalog import load_categories
-from ranker.offline.snapshot import resolve_snapshot, verify_snapshot
 from ranker.retrieval.artifact import RetrievalArtifact, load
-from ranker.training.config import EvalConfig, fingerprint
-from ranker.training.dataset import build_dataset
+from ranker.training.cli import load_whole_snapshot, snapshot_parser
+from ranker.training.config import fingerprint
 from ranker.training.two_tower import TrainResult, to_artifact, train
 
 PARITY_TOLERANCE = 1e-5
@@ -47,20 +44,13 @@ def check_parity(result: TrainResult, artifact: RetrievalArtifact, samples: int 
 
 def main(argv: list[str] | None = None) -> None:
     """CLI: train on the snapshot, check parity, write and re-verify the artifact."""
-    parser = argparse.ArgumentParser(description="Build the two-tower retrieval artifact")
-    parser.add_argument("--root", type=Path, default=Path("data/offline"))
-    parser.add_argument("--snapshot", default=None)
-    parser.add_argument("--config", type=Path, default=Path("configs/retrieval.yaml"))
+    parser = snapshot_parser("Build the two-tower retrieval artifact", Path("artifacts/retrieval"))
     parser.add_argument("--catalog", type=Path, default=Path("data/catalog.json"))
-    parser.add_argument("--out", type=Path, default=Path("artifacts/retrieval"))
     args = parser.parse_args(argv)
 
-    cfg = EvalConfig.load(args.config)
-    snapshot_dir = resolve_snapshot(args.root, args.snapshot)
-    manifest = verify_snapshot(snapshot_dir)
-    dataset = build_dataset(snapshot_dir, cfg)
-    end = dataset.con.sql("SELECT max(ts) FROM ev").fetchall()[0][0]
-    events = dataset.fit_events(end + timedelta(microseconds=1), include_cold=True)
+    snap = load_whole_snapshot(args)
+    cfg, manifest, dataset, end = snap.cfg, snap.manifest, snap.dataset, snap.end
+    events = dataset.fit_events(snap.cutoff, include_cold=True)
 
     categories = load_categories(args.catalog)
 
