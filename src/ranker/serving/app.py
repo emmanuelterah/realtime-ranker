@@ -129,6 +129,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         retriever,
         cfg.retrieval_candidates,
         load_ranker(cfg, retriever),
+        category_decay=cfg.category_decay,
     )
     online = build_online_features(cfg, pipeline)
     if online is not None:
@@ -255,6 +256,7 @@ async def model_info(request: Request) -> dict[str, Any]:
             )
         }
         ranker["candidate_source"] = ranking_model.candidate_source(manifest)
+        ranker["category_decay"] = pipeline.category_decay
     return {
         "model_version": pipeline.model_version,
         "artifact_version": pipeline.artifact_version,

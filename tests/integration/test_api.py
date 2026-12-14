@@ -449,3 +449,15 @@ def test_missing_two_tower_falls_back_to_als(settings: Settings, als_dir: Path) 
         assert model["retrieval"]["configured_source"] == "two_tower"
         body = app.post("/v1/recommend", json={"user_id": "u_000001", "k": 3}).json()
         assert {i["source"] for i in body["items"]} == {"als"}
+
+
+def test_model_info_reports_the_category_decay(
+    settings: Settings, retrieval_dir: Path, ranker_dir: Path
+) -> None:
+    """The active decay is reported: the artifact's by default, the setting when given."""
+    with _client(settings, **_ranked(retrieval_dir, ranker_dir)) as app:
+        assert app.get("/v1/model").json()["ranker"]["category_decay"] == 1.0
+    with _client(settings, **_ranked(retrieval_dir, ranker_dir), category_decay=0.6) as app:
+        assert app.get("/v1/model").json()["ranker"]["category_decay"] == 0.6
+        body = app.post("/v1/recommend", json={"user_id": "u_000001", "k": 5}).json()
+        assert {i["source"] for i in body["items"]} == {"ranker"}

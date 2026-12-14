@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 
 from ranker.common.schemas import RequestContext
 from ranker.ranking import model as ranking_model
+from ranker.ranking.diversity import diversify
 from ranker.ranking.features import RequestFeatures
 from ranker.retrieval.artifact import load, resolve
 from ranker.retrieval.retriever import Retriever
@@ -106,3 +108,36 @@ def test_unknown_user_is_not_ranked(parts) -> None:  # type: ignore[no-untyped-d
     result = _pipeline(parts).recommend(CONTEXT, 5, user_id="brand-new")
     assert result.fallback_reason == "no_history"
     assert np.all([i.source == "popularity" for i in result.items])
+
+
+def test_ranker_order_is_diversified_by_the_decay(parts) -> None:  # type: ignore[no-untyped-def]
+    """With a decay, serving order is the ranker's order passed through ``diversify``."""
+    store, retriever, artifact = parts
+    plain = _pipeline(parts).recommend(CONTEXT, 20, user_id=USER, now=NOW)
+    items = [i.item_id for i in plain.items]
+    categories = {item: f"c{n % 2}" for n, item in enumerate(items)}
+    diverse_artifact = replace(artifact, categories=categories)
+    pipeline = RankingPipeline(store, "m", retriever, 20, diverse_artifact, category_decay=0.3)
+    assert pipeline.category_decay == 0.3
+    result = pipeline.recommend(CONTEXT, 10, user_id=USER, now=NOW)
+    plain10 = _pipeline((store, retriever, diverse_artifact)).recommend(
+        CONTEXT, 10, user_id=USER, now=NOW
+    )
+    order = diversify(
+        [i.item_id for i in plain10.items], [i.score for i in plain10.items], categories, 0.3, 10
+    )
+    assert [i.item_id for i in result.items] == [plain10.items[j].item_id for j in order]
+    assert sorted(i.item_id for i in result.items) == sorted(i.item_id for i in plain10.items)
+    assert result.fallback_reason is None
+
+
+def test_decay_comes_from_the_manifest_unless_overridden(parts) -> None:  # type: ignore[no-untyped-def]
+    """The ranker's recorded decay is used by default; an override wins; bad values fail."""
+    store, retriever, artifact = parts
+    assert _pipeline(parts).category_decay == 1.0
+    tuned = replace(artifact, manifest={**artifact.manifest, "category_decay": 0.8})
+    assert RankingPipeline(store, "m", retriever, 20, tuned).category_decay == 0.8
+    overridden = RankingPipeline(store, "m", retriever, 20, tuned, category_decay=1.0)
+    assert overridden.category_decay == 1.0
+    with pytest.raises(ValueError, match="category_decay"):
+        RankingPipeline(store, "m", retriever, 20, tuned, category_decay=0.0)

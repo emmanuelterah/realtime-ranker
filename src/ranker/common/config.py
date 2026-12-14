@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     # one matching the source being served is loaded. Missing means retrieval order.
     ranker_dir: Path = Path("artifacts/ranker")
     als_ranker_dir: Path = Path("artifacts/ranker_als")
+    # Category diversification of the ranker's order, in (0, 1]; 1.0 is off. Empty uses
+    # the decay recorded in the ranker artifact.
+    category_decay: float | None = None
     # Ranking is skipped when less than this much of the request budget remains.
     ranker_budget_ms: int = 15
 

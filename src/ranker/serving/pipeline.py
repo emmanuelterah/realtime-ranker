@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from ranker.common.logging import get_logger
 from ranker.common.schemas import RankedItem, RequestContext
 from ranker.online.store import UserFeatures, UserOverlay
+from ranker.ranking.diversity import diversify
 from ranker.ranking.features import FeatureState, FeatureView, RequestFeatures
 from ranker.ranking.model import RankerArtifact
 from ranker.retrieval.retriever import CandidateRetriever
@@ -82,12 +83,21 @@ class RankingPipeline:
         retriever: CandidateRetriever | None = None,
         candidates: int = 100,
         ranker: RankerArtifact | None = None,
+        *,
+        category_decay: float | None = None,
     ) -> None:
-        """Serve from ``retriever`` (re-ranked by ``ranker`` if given), else from ``store``."""
+        """Serve from ``retriever`` (re-ranked by ``ranker`` if given), else from ``store``.
+
+        The ranker's order is diversified by ``category_decay``, or if that is ``None``
+        by the decay recorded in the ranker's manifest (1.0, off, if absent).
+        """
+        if category_decay is not None and not 0.0 < category_decay <= 1.0:
+            raise ValueError("category_decay must be in (0, 1]")
         self._store = store
         self._retriever = retriever
         self._candidates = candidates
         self._ranker = ranker if retriever else None
+        self._decay_override = category_decay
         self._item_state: FeatureState | None = None
         if self._ranker:
             self.model_version = self._ranker.version
@@ -98,6 +108,15 @@ class RankingPipeline:
     def ranker(self) -> RankerArtifact | None:
         """The loaded ranker, if any."""
         return self._ranker
+
+    @property
+    def category_decay(self) -> float:
+        """The decay diversifying the ranker's order; 1.0 means off."""
+        if self._decay_override is not None:
+            return self._decay_override
+        if self._ranker is None:
+            return 1.0
+        return float(self._ranker.manifest.get("category_decay", 1.0))
 
     @property
     def item_state(self) -> FeatureState | None:
@@ -175,7 +194,7 @@ class RankingPipeline:
             if item not in skip
         ]
         candidates, bucket, forced = self._order(
-            user_id, context, retrieved, allow_ranking, now or datetime.now(UTC), user
+            user_id, context, retrieved, allow_ranking, now or datetime.now(UTC), user, depth=k
         )
         if len(candidates) < k:
             fill, _ = self._store.recommend(
@@ -198,8 +217,13 @@ class RankingPipeline:
         allow_ranking: bool,
         now: datetime,
         user: UserFeatures | None,
+        *,
+        depth: int,
     ) -> tuple[list[Candidate], str, str | None]:
-        """Candidates in serving order, the bucket name, and a forced fallback reason if any."""
+        """Candidates in serving order, the bucket name, and a forced fallback reason if any.
+
+        Ranked order is diversified over the first ``depth`` positions.
+        """
         assert self._retriever is not None
         source = self._retriever.name
         by_retrieval = [
@@ -225,6 +249,16 @@ class RankingPipeline:
             get_logger().exception("ranker failed; serving retrieval order")
             return by_retrieval, source, REASON_RANKER_ERROR
         order = sorted(range(len(retrieved)), key=lambda i: (-raw[i], i))
+        decay = self.category_decay
+        if decay < 1.0:
+            picks = diversify(
+                [retrieved[i][0] for i in order],
+                [float(probs[i]) for i in order],
+                self._ranker.categories,
+                decay,
+                depth,
+            )
+            order = [order[j] for j in picks]
         ranked = [
             Candidate(retrieved[i][0], float(probs[i]), RANKER_BUCKET, 0, position)
             for position, i in enumerate(order, start=1)
