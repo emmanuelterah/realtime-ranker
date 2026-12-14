@@ -218,3 +218,11 @@ def test_ranker_training_is_point_in_time(
         events = source.events
         assert events and all(e["ts"] < settled for e in events)
         assert not {e["user_id"] for e in events} & ds.cold_users
+
+
+def test_replay_before_equals_fit_events_with_impressions(synthetic_snapshot: Path) -> None:
+    """The shared-stream view holds the same events, in the same order, as a fresh query."""
+    ds = build_dataset(synthetic_snapshot, CFG)
+    cutoff = ds.boundaries.val_start
+    assert ds.replay_before(cutoff) == ds.fit_events(cutoff, impressions=True)
+    assert ds.replay_stream() is ds.replay_stream()

@@ -75,6 +75,7 @@ class Dataset:
     boundaries: SplitBoundaries
     cold_users: frozenset[str]
     stats: dict[str, Any] = field(default_factory=dict)
+    _replay: list[dict[str, Any]] | None = field(default=None, repr=False)
 
     def fit_events(
         self, cutoff: datetime, *, include_cold: bool = False, impressions: bool = False
@@ -104,6 +105,22 @@ class Dataset:
             }
             for r in rows
         ]
+
+    def replay_stream(self) -> list[dict[str, Any]]:
+        """Every positive event and impression, cold-start users included, oldest first.
+
+        Built once and shared: callers must not modify the list or its events.
+        """
+        if self._replay is None:
+            after_last = self.last_event() + timedelta(microseconds=1)
+            self._replay = self.fit_events(after_last, include_cold=True, impressions=True)
+        return self._replay
+
+    def replay_before(self, cutoff: datetime) -> list[dict[str, Any]]:
+        """``fit_events(cutoff, impressions=True)``, as references into the shared stream."""
+        stream = self.replay_stream()
+        cold = self.cold_users
+        return [e for e in stream if e["ts"] < cutoff and e["user_id"] not in cold]
 
     def requests(self, split: str, history_len: int = 20) -> list[EvalRequest]:
         """Requests in ``split``, oldest first, each with up to ``history_len`` prior items.

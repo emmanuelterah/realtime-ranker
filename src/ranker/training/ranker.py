@@ -300,10 +300,7 @@ class RankerModel:
         self.retriever.fit(events, as_of)
         self.state = FeatureState.build(events, self._dataset.impressions_before(as_of), as_of)
         if self._cfg.ranker.features == "point_in_time":
-            ds = self._dataset
-            stream = ds.fit_events(
-                ds.last_event() + timedelta(microseconds=1), include_cold=True, impressions=True
-            )
+            stream = self._dataset.replay_stream()
             self.source = ReplayFeatures(stream, self._cfg.two_tower.history_len)
         else:
             self.source = FrozenFeatures(self.state)
@@ -328,8 +325,7 @@ class RankerModel:
         settled = as_of - timedelta(hours=self._cfg.labels.window_hours)
         source: FeatureSource
         if rcfg.features == "point_in_time":
-            stream = ds.fit_events(settled, impressions=True)
-            source = ReplayFeatures(stream, self._cfg.two_tower.history_len)
+            source = ReplayFeatures(ds.replay_before(settled), self._cfg.two_tower.history_len)
         else:
             source = FrozenFeatures(
                 FeatureState.build(early_events, ds.impressions_before(window_start), window_start)
