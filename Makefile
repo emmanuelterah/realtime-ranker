@@ -1,6 +1,11 @@
 .PHONY: help setup data popularity serve test test-fast lint type loadtest docker-up docker-down deploy \
 	ingest snapshot contracts evaluate pipeline kafka-produce kafka-ingest test-kafka \
-	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis
+	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis \
+	retailrocket-fetch retailrocket-data retailrocket-ingest retailrocket-evaluate retailrocket
+
+RR := data/retailrocket
+RR_EVAL := uv run python -m ranker.training.evaluate --root $(RR)/offline \
+	--catalog $(RR)/catalog.json --check --no-gates
 
 help:
 	@echo "setup       - create venv and install deps (uv sync)"
@@ -30,6 +35,13 @@ help:
 	@echo "test-redis  - online store integration test (needs: docker compose up -d features-redis)"
 	@echo "kafka-produce / kafka-ingest - the same ingestion through Redpanda"
 	@echo "test-kafka  - Kafka integration test (needs: docker compose up -d redpanda)"
+	@echo ""
+	@echo "RetailRocket (real data)"
+	@echo "retailrocket-fetch    - download the CSVs (~1 GB) and verify their SHA-256"
+	@echo "retailrocket-data     - convert a filtered subset to events and a catalog"
+	@echo "retailrocket-ingest   - ingest, snapshot and contracts into $(RR)/offline"
+	@echo "retailrocket-evaluate - baseline, retrieval and ranking reports (gates reported, not enforced)"
+	@echo "retailrocket          - all of the above"
 
 setup:
 	uv sync
@@ -121,3 +133,24 @@ kafka-ingest:
 
 test-kafka:
 	RANKER_KAFKA_IT=1 uv run pytest tests/integration/test_kafka.py
+
+retailrocket-fetch:
+	uv run python scripts/fetch_retailrocket.py --out $(RR)/raw
+
+retailrocket-data:
+	uv run python -m ranker.data.retailrocket --input $(RR)/raw/events.csv \
+		--item-properties $(RR)/raw/item_properties_part1.csv $(RR)/raw/item_properties_part2.csv \
+		--out $(RR)/events.jsonl --catalog-out $(RR)/catalog.json
+
+retailrocket-ingest:
+	uv run python -m ranker.ingestion file --input $(RR)/events.jsonl --root $(RR)/offline \
+		--catalog $(RR)/catalog.json --reset
+	uv run python -m ranker.offline.snapshot --root $(RR)/offline
+	uv run python -m ranker.ingestion.contracts --root $(RR)/offline --catalog $(RR)/catalog.json
+
+retailrocket-evaluate:
+	$(RR_EVAL) --config configs/baseline.yaml --out reports/retailrocket/baseline
+	$(RR_EVAL) --config configs/retrieval.yaml --out reports/retailrocket/retrieval
+	$(RR_EVAL) --config configs/ranking.yaml --out reports/retailrocket/ranking
+
+retailrocket: retailrocket-fetch retailrocket-data retailrocket-ingest retailrocket-evaluate
