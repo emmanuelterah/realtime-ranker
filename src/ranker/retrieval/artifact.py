@@ -65,6 +65,21 @@ class Histories:
             return None
         return self.items[self.offsets[row] : self.offsets[row + 1]].tolist()
 
+    def save(self, path: Path) -> None:
+        """Write to an ``.npz`` file at ``path``."""
+        np.savez(
+            path,
+            users=np.asarray(sorted(self.users, key=self.users.__getitem__)),
+            offsets=self.offsets,
+            items=self.items,
+        )
+
+    @classmethod
+    def load(cls, path: Path) -> Histories:
+        """Read a file written by ``save``."""
+        with np.load(path) as z:
+            return cls({str(u): n for n, u in enumerate(z["users"])}, z["offsets"], z["items"])
+
 
 @dataclass
 class RetrievalArtifact:
@@ -108,12 +123,7 @@ class RetrievalArtifact:
         np.save(tmp / "item_vectors.npy", self.item_vectors.astype(np.float32))
         faiss.write_index(self.index, str(tmp / "index.faiss"))
         np.savez(tmp / "user_tower.npz", **{f.name: getattr(t.w, f.name) for f in fields(t.w)})
-        np.savez(
-            tmp / "histories.npz",
-            users=np.asarray(sorted(self.histories.users, key=self.histories.users.__getitem__)),
-            offsets=self.histories.offsets,
-            items=self.histories.items,
-        )
+        self.histories.save(tmp / "histories.npz")
         self.manifest = publish(
             tmp,
             root,
@@ -136,24 +146,27 @@ def resolve(root: Path) -> Path:
     return directory
 
 
-def load(directory: Path, ef_search: int = 128) -> RetrievalArtifact:
-    """Load and verify an artifact directory. Raises ``ArtifactError`` on any mismatch."""
+def verified_manifest(directory: Path) -> dict[str, Any]:
+    """The manifest of ``directory``, after checking every file's SHA-256 against it."""
     manifest_path = directory / MANIFEST
     if not manifest_path.exists():
         raise ArtifactError(f"{manifest_path} not found")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest: dict[str, Any] = json.loads(manifest_path.read_text(encoding="utf-8"))
     for name, expected in manifest.get("files", {}).items():
         path = directory / name
         if not path.exists() or sha256_file(path) != expected:
             raise ArtifactError(f"{path} is missing or fails its checksum")
+    return manifest
+
+
+def load(directory: Path, ef_search: int = 128) -> RetrievalArtifact:
+    """Load and verify an artifact directory. Raises ``ArtifactError`` on any mismatch."""
+    manifest = verified_manifest(directory)
 
     vocab = json.loads((directory / "vocab.json").read_text(encoding="utf-8"))
     with np.load(directory / "user_tower.npz") as z:
         weights = UserTowerWeights(**{f.name: z[f.name] for f in fields(UserTowerWeights)})
-    with np.load(directory / "histories.npz") as z:
-        histories = Histories(
-            {str(u): n for n, u in enumerate(z["users"])}, z["offsets"], z["items"]
-        )
+    histories = Histories.load(directory / "histories.npz")
     index = faiss.read_index(str(directory / "index.faiss"))
     faiss.ParameterSpace().set_index_parameter(index, "efSearch", ef_search)
     tower = UserTower(
