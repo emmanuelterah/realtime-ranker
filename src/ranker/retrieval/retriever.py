@@ -3,13 +3,51 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any, Protocol
 
 from ranker.common.schemas import RequestContext
 from ranker.retrieval.artifact import RetrievalArtifact
 
 
+class CandidateRetriever(Protocol):
+    """A loaded candidate source: two-tower or ALS."""
+
+    @property
+    def name(self) -> str:
+        """Source name, also the response bucket and item source for its order."""
+
+    @property
+    def version(self) -> str:
+        """Artifact version."""
+
+    @property
+    def manifest(self) -> dict[str, Any]:
+        """The artifact manifest."""
+
+    @property
+    def users(self) -> list[str]:
+        """Users with a stored history, sorted."""
+
+    def history_items(self, user_id: str) -> list[str]:
+        """The user's stored history as item ids, most recent first."""
+
+    def display_score(self, score: float) -> float:
+        """A retrieval score as a [0, 1] response score."""
+
+    def retrieve(
+        self,
+        user_id: str,
+        context: RequestContext,
+        n: int,
+        history_items: Sequence[str] | None = None,
+    ) -> list[tuple[str, float]] | None:
+        """Top ``n`` (item_id, score); ``None`` if there is no usable history."""
+
+
 class Retriever:
     """Looks up a user's stored history, embeds it with the context, and searches the index."""
+
+    name = "two_tower"
 
     def __init__(self, artifact: RetrievalArtifact, history_len: int) -> None:
         """Serve from ``artifact`` using at most ``history_len`` history items."""
@@ -20,6 +58,20 @@ class Retriever:
     def version(self) -> str:
         """Artifact version."""
         return self.artifact.version
+
+    @property
+    def manifest(self) -> dict[str, Any]:
+        """The artifact manifest."""
+        return self.artifact.manifest
+
+    @property
+    def users(self) -> list[str]:
+        """Users with a stored history, sorted."""
+        return sorted(self.artifact.histories.users)
+
+    def display_score(self, score: float) -> float:
+        """A cosine as a [0, 1] response score."""
+        return (score + 1.0) / 2.0
 
     def history_items(self, user_id: str) -> list[str]:
         """The user's stored history as item ids, most recent first."""

@@ -202,7 +202,7 @@ async def model_info(request: Request) -> dict[str, Any]:
     pipeline: RankingPipeline = request.app.state.pipeline
     retrieval = ranker = None
     if pipeline.retriever:
-        manifest = pipeline.retriever.artifact.manifest
+        manifest = pipeline.retriever.manifest
         retrieval = {
             k: manifest.get(k)
             for k in ("version", "items", "users", "dim", "snapshot_id", "config_hash")

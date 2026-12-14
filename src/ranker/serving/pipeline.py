@@ -10,7 +10,7 @@ from ranker.common.schemas import RankedItem, RequestContext
 from ranker.online.store import UserFeatures, UserOverlay
 from ranker.ranking.features import FeatureState, FeatureView, RequestFeatures
 from ranker.ranking.model import RankerArtifact
-from ranker.retrieval.retriever import Retriever
+from ranker.retrieval.retriever import CandidateRetriever
 from ranker.serving.popularity import PopularityStore
 
 # Fallback reasons (metric labels).
@@ -27,7 +27,6 @@ REASON_RETRIEVAL_ERROR = "retrieval_error"
 REASON_RANKER_ERROR = "ranker_error"
 REASON_RANKER_SKIPPED = "ranker_skipped"
 
-RETRIEVAL_BUCKET = "two_tower"
 RANKER_BUCKET = "ranker"
 
 _TIER_REASON = {1: REASON_SURFACE_ONLY, 2: REASON_LOCALE_ONLY, 3: REASON_GLOBAL}
@@ -80,7 +79,7 @@ class RankingPipeline:
         self,
         store: PopularityStore,
         model_version: str,
-        retriever: Retriever | None = None,
+        retriever: CandidateRetriever | None = None,
         candidates: int = 100,
         ranker: RankerArtifact | None = None,
     ) -> None:
@@ -110,7 +109,7 @@ class RankingPipeline:
         self._item_state = state
 
     @property
-    def retriever(self) -> Retriever | None:
+    def retriever(self) -> CandidateRetriever | None:
         """The loaded retriever, if any."""
         return self._retriever
 
@@ -201,14 +200,16 @@ class RankingPipeline:
         user: UserFeatures | None,
     ) -> tuple[list[Candidate], str, str | None]:
         """Candidates in serving order, the bucket name, and a forced fallback reason if any."""
+        assert self._retriever is not None
+        source = self._retriever.name
         by_retrieval = [
-            Candidate(item, (score + 1.0) / 2.0, RETRIEVAL_BUCKET, 0)
+            Candidate(item, self._retriever.display_score(score), source, 0)
             for item, score, _ in retrieved
         ]
-        if self._ranker is None or self._retriever is None or not retrieved:
-            return by_retrieval, RETRIEVAL_BUCKET, None
+        if self._ranker is None or not retrieved:
+            return by_retrieval, source, None
         if not allow_ranking:
-            return by_retrieval, RETRIEVAL_BUCKET, REASON_RANKER_SKIPPED
+            return by_retrieval, source, REASON_RANKER_SKIPPED
         try:
             request = RequestFeatures(
                 user_id=user_id,
@@ -222,7 +223,7 @@ class RankingPipeline:
             probs = self._ranker.calibrator(raw)
         except Exception:  # pylint: disable=broad-exception-caught
             get_logger().exception("ranker failed; serving retrieval order")
-            return by_retrieval, RETRIEVAL_BUCKET, REASON_RANKER_ERROR
+            return by_retrieval, source, REASON_RANKER_ERROR
         order = sorted(range(len(retrieved)), key=lambda i: (-raw[i], i))
         ranked = [
             Candidate(retrieved[i][0], float(probs[i]), RANKER_BUCKET, 0, position)

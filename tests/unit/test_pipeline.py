@@ -92,12 +92,28 @@ def test_global_fallback_marks_pipeline_error() -> None:
 class FakeRetriever:
     """Returns canned hits, ``None`` for unknown users, or raises."""
 
+    name = "two_tower"
     version = "tt-test"
+    manifest: dict[str, str] = {}
 
     def __init__(self, hits: dict[str, list[tuple[str, float]]], fail: bool = False) -> None:
         """Serve ``hits`` per user; raise on every call if ``fail``."""
         self.hits = hits
         self.fail = fail
+
+    @property
+    def users(self) -> list[str]:
+        """Users with canned hits."""
+        return sorted(self.hits)
+
+    def history_items(self, user_id: str) -> list[str]:
+        """No stored history."""
+        del user_id
+        return []
+
+    def display_score(self, score: float) -> float:
+        """A cosine as a [0, 1] score."""
+        return (score + 1.0) / 2.0
 
     def retrieve(self, user_id: str, context: RequestContext, n: int, history_items=None):  # type: ignore[no-untyped-def]
         """Canned hits, truncated to ``n``."""
