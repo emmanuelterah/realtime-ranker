@@ -19,7 +19,7 @@ from typing import Any
 from ranker.data.catalog import load_categories
 from ranker.offline.snapshot import resolve_snapshot, verify_snapshot
 from ranker.training.baselines import Model, build_models
-from ranker.training.config import EvalConfig
+from ranker.training.config import EvalConfig, add_override_argument, parse_assignments
 from ranker.training.dataset import Dataset, EvalRequest, build_dataset
 from ranker.training.metrics import (
     bootstrap_ci,
@@ -448,6 +448,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--catalog", type=Path, default=Path("data/catalog.json"))
     parser.add_argument("--out", type=Path, default=Path("reports/baseline"))
     parser.add_argument("--no-gates", action="store_true", help="report gates but do not fail")
+    add_override_argument(parser)
     parser.add_argument(
         "--check",
         action="store_true",
@@ -455,7 +456,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
 
-    cfg = EvalConfig.load(args.config)
+    cfg = EvalConfig.load(args.config).with_overrides(parse_assignments(args.set))
     snapshot_dir = resolve_snapshot(args.root, args.snapshot)
     report = run(snapshot_dir, cfg, args.catalog)
 

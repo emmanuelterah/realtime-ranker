@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import copy
 import hashlib
 import json
 from dataclasses import asdict, dataclass, field
@@ -9,6 +11,47 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+
+def merge(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
+    """``base`` with ``overrides`` applied recursively; neither input is modified."""
+    out = copy.deepcopy(base)
+    for key, value in overrides.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = merge(out[key], value)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def parse_assignments(assignments: list[str]) -> dict[str, Any]:
+    """Nested overrides from ``section.key=value`` strings; values are parsed as YAML.
+
+    ``["ranker.seed=1", "models=[ranker]"]`` gives
+    ``{"ranker": {"seed": 1}, "models": ["ranker"]}``.
+    """
+    out: dict[str, Any] = {}
+    for assignment in assignments:
+        path, sep, raw = assignment.partition("=")
+        if not sep or not path:
+            raise ValueError(f"expected key=value, got {assignment!r}")
+        *parents, leaf = path.split(".")
+        node = out
+        for part in parents:
+            node = node.setdefault(part, {})
+        node[leaf] = yaml.safe_load(raw)
+    return out
+
+
+def add_override_argument(parser: argparse.ArgumentParser) -> None:
+    """Add a repeatable ``--set SECTION.KEY=VALUE`` option, collected in ``args.set``."""
+    parser.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="SECTION.KEY=VALUE",
+        help="override a config value, e.g. --set ranker.seed=1 (repeatable)",
+    )
 
 
 def fingerprint(section: Any) -> str:
@@ -189,6 +232,10 @@ class EvalConfig:
     def to_dict(self) -> dict[str, Any]:
         """Plain JSON-compatible dict (tuples become lists)."""
         return json.loads(json.dumps(asdict(self)))
+
+    def with_overrides(self, overrides: dict[str, Any]) -> EvalConfig:
+        """A copy with ``overrides`` merged in; unknown keys raise ``TypeError``."""
+        return EvalConfig.from_dict(merge(self.to_dict(), overrides))
 
     @property
     def hash(self) -> str:

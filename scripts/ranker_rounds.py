@@ -21,7 +21,12 @@ import numpy as np
 from ranker.data.catalog import load_categories
 from ranker.offline.snapshot import resolve_snapshot, verify_snapshot
 from ranker.training.baselines import PopularityModel
-from ranker.training.config import EvalConfig, RankerConfig
+from ranker.training.config import (
+    EvalConfig,
+    RankerConfig,
+    add_override_argument,
+    parse_assignments,
+)
 from ranker.training.dataset import build_dataset
 from ranker.training.ranker import GroupedRows, RankerModel, lgb_datasets, lgb_params
 
@@ -65,9 +70,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--trees", type=int, default=300)
     parser.add_argument("--smooth", type=int, default=11, help="moving-average width, odd")
     parser.add_argument("--tolerance", type=float, default=0.001)
+    add_override_argument(parser)
     args = parser.parse_args(argv)
 
-    cfg = EvalConfig.load(args.config)
+    cfg = EvalConfig.load(args.config).with_overrides(parse_assignments(args.set))
     snapshot_dir = resolve_snapshot(args.root, args.snapshot)
     verify_snapshot(snapshot_dir)
     dataset = build_dataset(snapshot_dir, cfg)
