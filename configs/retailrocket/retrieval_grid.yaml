@@ -1,0 +1,41 @@
+# Retrieval variants for scripts/tune_retrieval.py, scored on the RetailRocket
+# validation split. Each "set" overrides sections of configs/retrieval.yaml.
+# Selection rule: highest validation Recall@100; within 0.002 of it, the
+# cheaper or simpler setting.
+
+variants:
+  # Round 1: one parameter at a time around the synthetic settings.
+  - {name: als_base, model: als}
+  - {name: als_factors_64, model: als, set: {als: {factors: 64}}}
+  - {name: als_factors_128, model: als, set: {als: {factors: 128}}}
+  - {name: als_reg_0.01, model: als, set: {als: {regularization: 0.01}}}
+  - {name: als_reg_1, model: als, set: {als: {regularization: 1.0}}}
+  - {name: als_alpha_1, model: als, set: {als: {alpha: 1.0}}}
+  - {name: als_alpha_40, model: als, set: {als: {alpha: 40.0}}}
+  - {name: als_iter_20, model: als, set: {als: {iterations: 20}}}
+
+  - {name: tt_base, model: two_tower}
+  - {name: tt_epochs_4, model: two_tower, set: {two_tower: {epochs: 4}}}
+  - {name: tt_epochs_16, model: two_tower, set: {two_tower: {epochs: 16}}}
+  - {name: tt_dim_128, model: two_tower, set: {two_tower: {dim: 128, id_dim: 64, hidden: 256}}}
+  - {name: tt_temp_0.02, model: two_tower, set: {two_tower: {temperature: 0.02}}}
+  - {name: tt_temp_0.1, model: two_tower, set: {two_tower: {temperature: 0.1}}}
+  - {name: tt_lr_0.002, model: two_tower, set: {two_tower: {learning_rate: 0.002}}}
+  - {name: tt_lr_0.01, model: two_tower, set: {two_tower: {learning_rate: 0.01}}}
+  - {name: tt_history_10, model: two_tower, set: {two_tower: {history_len: 10}}}
+  - {name: tt_history_50, model: two_tower, set: {two_tower: {history_len: 50}}}
+  - {name: tt_no_hard_negatives, model: two_tower, set: {two_tower: {hard_negative_start_epoch: 99}}}
+  - {name: tt_batch_1024, model: two_tower, set: {two_tower: {batch_size: 1024}}}
+
+  # Round 2: combinations of the round-1 improvements.
+  - {name: als_f128_alpha40, model: als, set: {als: {factors: 128, alpha: 40.0}}}
+  - {name: als_f128_alpha40_reg1, model: als, set: {als: {factors: 128, alpha: 40.0, regularization: 1.0}}}
+  - {name: als_f128_alpha40_reg10, model: als, set: {als: {factors: 128, alpha: 40.0, regularization: 10.0}}}
+  # 192 factors was also tried: the fit ran out of memory at 6.2 GB on a 7 GB machine.
+
+  - {name: tt_lr01_temp01, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1}}}
+  - {name: tt_lr01_temp01_h10, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, history_len: 10}}}
+  - {name: tt_lr01_temp01_nohn, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99}}}
+  - {name: tt_lr02, model: two_tower, set: {two_tower: {learning_rate: 0.02}}}
+  - {name: tt_lr01_ep16, model: two_tower, set: {two_tower: {learning_rate: 0.01, epochs: 16}}}
+  - {name: tt_lr01_id64, model: two_tower, set: {two_tower: {learning_rate: 0.01, id_dim: 64}}}
