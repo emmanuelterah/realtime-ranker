@@ -326,9 +326,11 @@ model seeds set to 1, then 2):
 | 1 | +4.6% [+3.8%, +5.4%] | 0.325 against 0.309 | +5.2% [+4.2%, +6.0%] |
 | 2 | +4.4% [+3.5%, +5.5%] | 0.325 against 0.308 | +5.5% [+4.6%, +6.4%] |
 
-Serving still uses two-tower candidates. Switching it needs an ALS artifact
-with checksums, binding to the ranker's version, a fallback and a latency
-test; that is in [Not built yet](DESIGN.md#10-not-built-yet).
+Serving can now use ALS candidates
+([ADR 0017](adr/0017-als-candidates-in-serving.md)). On these artifacts an ALS
+retrieval costs about 0.27 ms more than a two-tower one, and end to end at
+200 requests per second the ALS path's p50 is 4.6 ms against 4.3 ms; the
+[serving guide](serving.md#latency-measurements) has the method.
 
 **The ranker matters far more.** The ranker's lift over two-tower order is
 35% on real data, against 11% on synthetic. Its most important features by
@@ -430,8 +432,9 @@ downloads it with `make retailrocket-fetch`.
   one 20-day validation period, from 29 retrieval variants and two ranker
   curves. A wider search would probably find more, especially for the
   two-tower model.
-- **The served candidate source is not the best one.** The ranker scores
-  4.6% higher over ALS candidates, but serving still uses two-tower ones.
+- **The candidate source is a deployment choice.** The ranker scores 4.6%
+  higher over ALS candidates here, but the two-tower model remains the
+  default because it is the better retriever on synthetic data.
 
 ## Commands
 

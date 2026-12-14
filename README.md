@@ -67,7 +67,8 @@ synthetic generator does not model that. Tuned ALS beats the two-tower model
 on Recall@100 by 7.8%, so the gate requiring two-tower to lead ALS by 10%
 fails. I kept the gate and report the failure. Re-ordering ALS candidates
 instead lifts the ranker by a further 4.6% [+3.9%, +5.6%], chosen by a rule
-fixed before the run; serving does not use ALS candidates yet. The subset covers engaged visitors and the most-viewed 1.8% of
+fixed before the run. Serving can use either source
+(`RANKER_CANDIDATE_SOURCE=als`), at a cost of about 0.3 ms per request. The subset covers engaged visitors and the most-viewed 1.8% of
 items only.
 
 ### Synthetic data

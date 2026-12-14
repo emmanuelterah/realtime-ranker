@@ -65,7 +65,7 @@ baseline. Either would make the comparison between models meaningless.
 - The ranker moves from 80 to 150 trees. Its test NDCG@10 rises from 0.307 to
   0.311, and its lift over two-tower order from 32.0% to 35.1%
   ([+33.1%, +37.0%]).
-- The served candidate source, the two-tower model, is no longer the best
+- The default candidate source, the two-tower model, is no longer the best
   retrieval model on this data. The decision is recorded in
   [Not built yet](../DESIGN.md#10-not-built-yet), not taken here.
 - Seeds 1 and 2 reproduce every conclusion: ALS leads by 7.8% to 8.2%, and

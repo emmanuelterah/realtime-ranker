@@ -66,14 +66,15 @@ the pipeline orders by tier before score.
 ## The pipeline
 
 `RankingPipeline` (`ranker/serving/pipeline.py`) has two sources, an optional
-`Retriever` and a mandatory `PopularityStore`, and an optional ranker that
-re-orders what the retriever returns. Popularity loads from a small
+candidate retriever and a mandatory `PopularityStore`, and an optional ranker
+that re-orders what the retriever returns. Popularity loads from a small
 JSON artifact and cannot fail at request time, which is why it is always the
 floor.
 
 ```
 user has stored history?
-  ├─ yes ─► user tower (NumPy) ─► HNSW search, 100 + |exclude| candidates
+  ├─ yes ─► candidates: 100 + |exclude| items from the configured source
+  │           (two-tower: user tower + HNSW search; ALS: fold-in + exact scores)
   │           ├─ drop excluded items
   │           ├─ ranker loaded and ≥ 15 ms left? LambdaMART order, calibrated scores
   │           │    ├─ not enough time ─► retrieval order        → ranker_skipped
@@ -86,8 +87,44 @@ user has stored history?
 
 The ranker, its features and its artifact are described in the
 [ranking guide](ranking.md). The ranker is loaded only if its manifest names
-the retrieval version that is loaded, so it never re-orders candidates from a
-model it was not trained on.
+the candidate source and version that are loaded, so it never re-orders
+candidates from a model it was not trained on.
+
+### Candidate sources
+
+`RANKER_CANDIDATE_SOURCE` picks the model that supplies candidates: `two_tower`
+(the default) or `als` ([ADR 0017](adr/0017-als-candidates-in-serving.md)).
+Each source has its own artifact root and its own ranker root, because a
+ranker learns the score scale and rank distribution of the candidates it was
+trained on.
+
+| | Two-tower | ALS |
+|---|---|---|
+| Artifact | `RANKER_RETRIEVAL_DIR` (`make retrieval`) | `RANKER_ALS_DIR` (`make als`) |
+| Ranker | `RANKER_RANKER_DIR` (`make ranker`) | `RANKER_ALS_RANKER_DIR` (`make ranker-als`) |
+| Per request | User tower over history and context, HNSW search | Fold-in of history (one f × f solve), score every item |
+| Context used | Surface, locale, device | None |
+| Response `source` and bucket without a ranker | `two_tower` | `als` |
+| Response score without a ranker | (cosine + 1) / 2 | Predicted preference, clipped to [0, 1] |
+
+I serve ALS without an index. At 4,174 items, scoring every item exactly
+costs about 0.27 ms more than an HNSW search, and exact scores match the
+evaluation bit for bit. The training code folds users in with the same
+`fold_in` function, and `make als` refuses to publish an artifact unless its
+candidates equal the fitted model's for 200 users.
+
+If the configured source's artifact is missing or fails its checksums, the
+service loads the other source and that source's ranker, and logs
+`serving the fallback candidate source`. `/v1/model` shows both:
+
+```json
+"retrieval": {"source": "two_tower", "configured_source": "als", "version": "two_tower-…"},
+"ranker": {"version": "ranker-…", "candidate_source": "two_tower"}
+```
+
+Rankers trained on ALS candidates are versioned `ranker_als-…`. The result
+cache is keyed by model version, so switching sources never serves results
+cached under the other ranker.
 
 ### Online features
 
@@ -243,6 +280,25 @@ than about the service.
 The ranker rows were measured after the ranker was added, in the same session
 as the retrieval-only row above them, so the two are directly comparable.
 
+**Candidate sources on RetailRocket.** I measured both sources on the
+RetailRocket artifacts built from `configs/retailrocket/` (4,174 items,
+two-tower with 64 dimensions, ALS with 128 factors), with their rankers, using
+the same pinning and rate as above. The cache was off (`RANKER_CACHE_TTL_S=0`),
+and requests came from 2,000 users with a stored history in both artifacts
+(`--users-file`). I alternated the two sources over three runs each, with a
+fresh process and a 5-second warm-up before each run.
+
+| Configuration | p50 | p99 |
+|---|---:|---:|
+| Two-tower candidates and ranker (3 runs) | 4.21–4.36 ms | 10.2–17.4 ms |
+| ALS candidates and ranker (3 runs) | 4.56–4.74 ms | 13.6–15.5 ms |
+| Two-tower retrieval call only (2 passes, 2,000 users) | 0.12 ms | 0.20 ms |
+| ALS retrieval call only (2 passes, 2,000 users) | 0.38–0.40 ms | 0.48–0.70 ms |
+
+`ranker_fallback_total` recorded nothing in any run, so every request was
+ranked. ALS costs about 0.3 ms at the median, which matches the retrieval
+call alone; at the tail the run-to-run spread is larger than the difference.
+
 One worker on one core saturates at about 330 requests per second. Beyond that
 latency climbs into seconds, because the queue grows faster than it drains.
 The fix is more workers or replicas; the HPA in `deploy/k8s` scales on CPU.
@@ -253,11 +309,14 @@ The fix is more workers or replicas; the HPA in `deploy/k8s` scales on CPU.
 |---|---|---|
 | `RANKER_POPULARITY_PATH` | `artifacts/popularity.json` | Popularity artifact |
 | `RANKER_ALLOW_MISSING_ARTIFACT` | `true` | If false, refuse to start without it |
-| `RANKER_RETRIEVAL_DIR` | `artifacts/retrieval` | Retrieval artifact root with a `LATEST` pointer |
+| `RANKER_CANDIDATE_SOURCE` | `two_tower` | Candidate model, `two_tower` or `als`; the other is the load-time fallback |
+| `RANKER_RETRIEVAL_DIR` | `artifacts/retrieval` | Two-tower artifact root with a `LATEST` pointer |
+| `RANKER_ALS_DIR` | `artifacts/als` | ALS artifact root with a `LATEST` pointer |
 | `RANKER_RETRIEVAL_CANDIDATES` | `100` | Candidates fetched from the index |
 | `RANKER_RETRIEVAL_EF_SEARCH` | `128` | HNSW search breadth |
-| `RANKER_RETRIEVAL_HISTORY_LEN` | `20` | History items fed to the user tower |
-| `RANKER_RANKER_DIR` | `artifacts/ranker` | Ranker artifact root with a `LATEST` pointer |
+| `RANKER_RETRIEVAL_HISTORY_LEN` | `20` | History items fed to the user tower or folded into ALS |
+| `RANKER_RANKER_DIR` | `artifacts/ranker` | Root of rankers trained on two-tower candidates |
+| `RANKER_ALS_RANKER_DIR` | `artifacts/ranker_als` | Root of rankers trained on ALS candidates |
 | `RANKER_RANKER_BUDGET_MS` | `15` | Minimum budget left for the ranker to run; below it, retrieval order is served |
 | `RANKER_FEATURES_REDIS_URL` | empty | Online feature store; empty means artifact features only |
 | `RANKER_FEATURES_PREFIX` | `feat` | Key prefix in the feature store |
@@ -271,4 +330,4 @@ The fix is more workers or replicas; the HPA in `deploy/k8s` scales on CPU.
 | `RANKER_REQUEST_TIMEOUT_MS` | `50` | Request budget |
 | `RANKER_MAX_INFLIGHT` | `256` | Concurrent recommend requests before 429 |
 | `RANKER_LOG_USER_SALT` | `ranker` | Salt for `user_hash`; set from a secret in production |
-| `RANKER_MODEL_VERSION` | `popularity-0.1.0` | Version reported when neither a retrieval nor a ranker artifact is loaded |
+| `RANKER_MODEL_VERSION` | `popularity-0.1.0` | Version reported when neither a candidate nor a ranker artifact is loaded |

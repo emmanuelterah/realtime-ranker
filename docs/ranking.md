@@ -241,7 +241,7 @@ artifact:
 
 ```
 artifacts/ranker/<version>/
-  manifest.json     version, snapshot, config hash, retrieval version, feature list, checksums
+  manifest.json     version, snapshot, config hash, candidate source and version, feature list, checksums
   model.txt         LightGBM model, 80 trees
   calibration.npz   isotonic knots (x, y)
   state.npz         FeatureState arrays; item ids stored as strings, no pickle
@@ -249,16 +249,22 @@ artifacts/ranker/<version>/
 artifacts/ranker/LATEST
 ```
 
-The build refuses to run unless the retrieval artifact comes from the same
-snapshot and was trained with the same two-tower settings, because a ranker
+`--source als` trains the ranker on ALS candidates instead and writes it to
+`artifacts/ranker_als/` as `ranker_als-<snapshot>-<config>` (`make ranker-als`;
+[ADR 0017](adr/0017-als-candidates-in-serving.md)).
+
+The build refuses to run unless the candidate artifact comes from the same
+snapshot and was trained with the same model settings, because a ranker
 trained on one model's candidates should not re-order another's. After
 writing, it reloads the artifact and checks that scores for 50 users match the
 in-memory model exactly.
 
-At startup the service loads the ranker only if every checksum matches, the
-feature list equals the code's, and the manifest's `retrieval_version` equals
-the loaded retrieval artifact. Any mismatch logs an error and the service
-serves retrieval order instead.
+At startup the service loads the ranker for the candidate source it is
+serving, and only if every checksum matches, the feature list equals the
+code's, and the manifest's `candidate_source` and `retrieval_version` equal
+the loaded candidate artifact. A manifest without `candidate_source` predates
+ALS candidates and counts as two-tower. Any mismatch logs an error and the
+service serves retrieval order instead.
 
 Per request, for a user with history:
 

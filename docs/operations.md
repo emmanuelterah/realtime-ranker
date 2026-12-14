@@ -64,6 +64,8 @@ groups for the feature writer, which needs DuckDB and the Kafka client.
 | `retrieval` | Build the two-tower artifact |
 | `evaluate-ranking` | Ranker evaluation with NDCG@10 and ECE gates |
 | `ranker` | Build the retrieval artifact, then the ranker artifact over it |
+| `als` | Build the ALS candidate artifact, with an exact serving-parity check |
+| `ranker-als` | Build the ALS artifact, then a ranker over ALS candidates into `artifacts/ranker_als` |
 | `ranker-rounds` | Validation NDCG@10 by tree count, for choosing the ranker's tree count |
 | `features` | Load the latest snapshot and `events.jsonl` into the feature store on port 6380 |
 | `test-redis` | Feature store integration test against `features-redis` |
@@ -124,10 +126,10 @@ function without a docstring and on any import that is not at module level.
 | Failure | What the service does | What you see |
 |---|---|---|
 | Redis down or slow | Breaker opens after 5 failures; Redis is skipped; one probe every 10 s | `ranker_cache_breaker_state` 2, `ranker_cache_errors_total`; latency unchanged |
-| Retrieval artifact missing | Serves popularity for everyone | `/v1/model` shows `retrieval: null`; log line at startup |
-| Retrieval artifact corrupt | Refuses it, serves popularity | Error log naming the file; `retrieval: null` |
+| Candidate artifact of the configured source missing or corrupt | Loads the other source and its ranker if present | Warning `serving the fallback candidate source`; `/v1/model` `retrieval.source` differs from `configured_source` |
+| Both candidate artifacts missing or corrupt | Serves popularity for everyone | `/v1/model` shows `retrieval: null`; error log naming the file |
 | Retriever raises | Popularity for that request, not cached | `fallback_reason=retrieval_error` |
-| Ranker artifact missing, corrupt, or built for another retrieval version | Refuses it, serves retrieval order | Error log naming the reason; `/v1/model` shows `ranker: null` |
+| Ranker artifact missing, corrupt, or built for another candidate source or version | Refuses it, serves retrieval order | Error log naming the reason; `/v1/model` shows `ranker: null` |
 | Ranker raises | Retrieval order for that request, not cached | `fallback_reason=ranker_error` |
 | Feature store down or slow | User reads time out after 5 ms; breaker opens after 5 failures; artifact features are used; item aggregates keep their last refresh | `ranker_feature_source_total{source="artifact"}`, `ranker_feature_errors_total`, `ranker_feature_state_age_seconds` growing |
 | Feature writer stopped | Features stop moving; serving is unaffected | Nothing in the service yet: it sees a reachable store with old data. A restart resumes from committed offsets. Freshness monitoring is in "Not built yet" |

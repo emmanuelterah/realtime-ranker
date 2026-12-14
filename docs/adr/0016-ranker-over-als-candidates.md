@@ -1,7 +1,7 @@
 # 0016. The ranker re-orders ALS candidates on RetailRocket
 
-**Status:** Accepted for evaluation. Serving still uses two-tower candidates;
-the serving change is in [Not built yet](../DESIGN.md#10-not-built-yet).
+**Status:** Accepted. Serving supports ALS candidates since
+[ADR 0017](0017-als-candidates-in-serving.md).
 
 ## Context
 
@@ -68,6 +68,5 @@ and whether the answer carries through the ranker, not only retrieval.
   stream once and hands out filtered views of it, and ALS chunks are capped
   by memory. Both changes leave every result bit-identical; the synthetic
   reports and the tuned validation metrics reproduce exactly.
-- Serving is unchanged. Until the serving change is built, the served ranker
-  is the two-tower-fed one, 4.6% below what this evaluation shows is
-  available.
+- Serving took ALS candidates in [ADR 0017](0017-als-candidates-in-serving.md),
+  selected per deployment with `RANKER_CANDIDATE_SOURCE=als`.

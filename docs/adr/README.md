@@ -22,4 +22,5 @@ things change, so the reasoning stays visible.
 | [0013](0013-online-feature-store.md) | An online feature store in Redis with reference-time counters | Accepted |
 | [0014](0014-retailrocket-subset-and-synthetic-slates.md) | Real-data evaluation on a filtered RetailRocket subset with synthesized slates | Accepted |
 | [0015](0015-tuning-on-the-retailrocket-validation-split.md) | Tuning on the RetailRocket validation split with a selection rule fixed in advance | Accepted |
-| [0016](0016-ranker-over-als-candidates.md) | The ranker re-orders ALS candidates on RetailRocket | Accepted for evaluation |
+| [0016](0016-ranker-over-als-candidates.md) | The ranker re-orders ALS candidates on RetailRocket | Accepted |
+| [0017](0017-als-candidates-in-serving.md) | ALS candidates in serving, chosen per deployment with a load-time fallback | Accepted |
