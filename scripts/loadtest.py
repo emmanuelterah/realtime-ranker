@@ -11,6 +11,7 @@ import random
 import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 
@@ -41,7 +42,11 @@ class Results:
 
 async def run(args: argparse.Namespace) -> int:
     """Run the load test and print results; return 0 on pass, 1 on fail."""
-    users = [f"u_{i:06d}" for i in range(args.user_pool)]
+    if args.users_file:
+        users = [u.strip() for u in args.users_file.read_text(encoding="utf-8").splitlines()]
+        users = [u for u in users if u]
+    else:
+        users = [f"u_{i:06d}" for i in range(args.user_pool)]
     interval = 1.0 / args.rps
     total = int(args.rps * args.duration)
     latencies: list[float] = []
@@ -135,6 +140,12 @@ def main() -> None:
     parser.add_argument("--duration", type=float, default=15)
     parser.add_argument("--concurrency", type=int, default=50)
     parser.add_argument("--user-pool", type=int, default=200)
+    parser.add_argument(
+        "--users-file",
+        type=Path,
+        default=None,
+        help="user ids, one per line; overrides --user-pool",
+    )
     parser.add_argument("--timeout", type=float, default=2.0)
     parser.add_argument("--p99", type=float, default=50.0)
     parser.add_argument("--max-error-rate", type=float, default=0.01)
