@@ -163,6 +163,20 @@ class RankerConfig:
 
 
 @dataclass(frozen=True)
+class DiversityConfig:
+    """Category diversification applied to a ranker's order (``ranking.diversity``)."""
+
+    # Each earlier pick from the same category multiplies a candidate's calibrated
+    # probability by this; 1.0 leaves the ranker's order unchanged.
+    category_decay: float = 1.0
+
+    def __post_init__(self) -> None:
+        """Reject a decay outside (0, 1]."""
+        if not 0.0 < self.category_decay <= 1.0:
+            raise ValueError("diversity.category_decay must be in (0, 1]")
+
+
+@dataclass(frozen=True)
 class Gate:
     """A promotion condition on one metric.
 
@@ -192,6 +206,9 @@ class EvalConfig:
     ranker: RankerConfig = field(default_factory=RankerConfig)
     models: tuple[str, ...] = ("random", "global_popularity", "context_popularity")
     gates: tuple[Gate, ...] = ()
+    # Optional sections: absent ones are left out of ``hash``, so adding a section
+    # never changes the hash of a config that does not use it.
+    diversity: DiversityConfig | None = None
 
     def __post_init__(self) -> None:
         """Reject split fractions that leave no room for training."""
@@ -222,6 +239,9 @@ class EvalConfig:
                 Gate(**{**g, "baselines": tuple(g.get("baselines", ()))})
                 for g in raw.get("gates", [])
             ),
+            diversity=(
+                DiversityConfig(**raw["diversity"]) if raw.get("diversity") is not None else None
+            ),
         )
 
     @classmethod
@@ -239,5 +259,8 @@ class EvalConfig:
 
     @property
     def hash(self) -> str:
-        """First 16 hex chars of the SHA-256 of the canonical JSON form."""
-        return fingerprint(self)
+        """First 16 hex chars of the SHA-256 of the canonical JSON form, absent sections
+        left out."""
+        present = {k: v for k, v in asdict(self).items() if v is not None}
+        canonical = json.dumps(present, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]

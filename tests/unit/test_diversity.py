@@ -1,8 +1,11 @@
-"""Tests for category diversification."""
+"""Tests for category diversification and its config."""
 
 from __future__ import annotations
 
+import pytest
+
 from ranker.ranking.diversity import diversify
+from ranker.training.config import DiversityConfig, EvalConfig
 
 CATS = {"a1": "a", "a2": "a", "a3": "a", "b1": "b", "b2": "b", "c1": "c"}
 
@@ -36,3 +39,20 @@ def test_only_the_first_depth_positions_are_diversified() -> None:
     items = ["a1", "a2", "a3", "b1", "b2"]
     probs = [0.9, 0.8, 0.7, 0.6, 0.5]
     assert diversify(items, probs, CATS, 0.1, 2) == [0, 3, 1, 2, 4]
+
+
+def test_diversity_section_is_optional_and_left_out_of_the_hash() -> None:
+    """Without the section the hash is as before; with it, the hash changes."""
+    plain = EvalConfig()
+    assert plain.diversity is None
+    with_section = plain.with_overrides({"diversity": {"category_decay": 0.8}})
+    assert with_section.diversity == DiversityConfig(category_decay=0.8)
+    assert with_section.hash != plain.hash
+    assert with_section.with_overrides({}).hash == with_section.hash
+
+
+def test_a_decay_outside_the_unit_interval_is_rejected() -> None:
+    """Decays of zero or above one are configuration errors."""
+    for bad in (0.0, 1.5):
+        with pytest.raises(ValueError, match="category_decay"):
+            DiversityConfig(category_decay=bad)
