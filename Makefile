@@ -3,7 +3,7 @@
 	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis \
 	als ranker-als \
 	retailrocket-fetch retailrocket-data retailrocket-ingest retailrocket-evaluate retailrocket \
-	retailrocket-tune retailrocket-seeds retailrocket-als
+	retailrocket-tune retailrocket-seeds retailrocket-als retailrocket-diverse
 
 RR := data/retailrocket
 RR_EVAL := uv run python -m ranker.training.evaluate --root $(RR)/offline \
@@ -50,6 +50,7 @@ help:
 	@echo "retailrocket-tune     - validation-split search behind configs/retailrocket (hours)"
 	@echo "retailrocket-seeds    - retrieval and ranking evaluations repeated with seeds 1 and 2"
 	@echo "retailrocket-als      - ranker over ALS vs two-tower candidates, then seeds 1 and 2"
+	@echo "retailrocket-diverse  - both rankers with and without category diversity, then seeds 1 and 2"
 
 setup:
 	uv sync
@@ -195,4 +196,15 @@ retailrocket-als:
 		$(RR_SEED_EVAL) --config configs/retailrocket/ranking_als.yaml \
 			--set als.seed=$$seed --set two_tower.seed=$$seed --set ranker.seed=$$seed \
 			--out reports/retailrocket/seeds/ranking_als_seed$$seed || exit 1; \
+	done
+
+retailrocket-diverse:
+	uv run python scripts/diversity_sweep.py --source two_tower
+	uv run python scripts/diversity_sweep.py --source als
+	$(RR_EVAL) --config configs/retailrocket/ranking_diverse.yaml \
+		--out reports/retailrocket/ranking_diverse
+	for seed in 1 2; do \
+		$(RR_SEED_EVAL) --config configs/retailrocket/ranking_diverse.yaml \
+			--set als.seed=$$seed --set two_tower.seed=$$seed --set ranker.seed=$$seed \
+			--out reports/retailrocket/seeds/ranking_diverse_seed$$seed || exit 1; \
 	done
