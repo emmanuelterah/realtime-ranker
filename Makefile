@@ -2,7 +2,7 @@
 	ingest snapshot contracts evaluate pipeline kafka-produce kafka-ingest test-kafka \
 	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis \
 	retailrocket-fetch retailrocket-data retailrocket-ingest retailrocket-evaluate retailrocket \
-	retailrocket-tune retailrocket-seeds
+	retailrocket-tune retailrocket-seeds retailrocket-als
 
 RR := data/retailrocket
 RR_EVAL := uv run python -m ranker.training.evaluate --root $(RR)/offline \
@@ -45,6 +45,7 @@ help:
 	@echo "retailrocket          - all of the above"
 	@echo "retailrocket-tune     - validation-split search behind configs/retailrocket (hours)"
 	@echo "retailrocket-seeds    - retrieval and ranking evaluations repeated with seeds 1 and 2"
+	@echo "retailrocket-als      - ranker over ALS vs two-tower candidates, then seeds 1 and 2"
 
 setup:
 	uv sync
@@ -174,4 +175,12 @@ retailrocket-seeds:
 		$(RR_SEED_EVAL) --config configs/retailrocket/ranking.yaml \
 			--set two_tower.seed=$$seed --set ranker.seed=$$seed \
 			--out reports/retailrocket/seeds/ranking_seed$$seed || exit 1; \
+	done
+
+retailrocket-als:
+	$(RR_EVAL) --config configs/retailrocket/ranking_als.yaml --out reports/retailrocket/ranking_als
+	for seed in 1 2; do \
+		$(RR_SEED_EVAL) --config configs/retailrocket/ranking_als.yaml \
+			--set als.seed=$$seed --set two_tower.seed=$$seed --set ranker.seed=$$seed \
+			--out reports/retailrocket/seeds/ranking_als_seed$$seed || exit 1; \
 	done
