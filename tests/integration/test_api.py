@@ -362,3 +362,90 @@ def test_unreachable_feature_store_serves_artifact_features(
         body = tt.post("/v1/recommend", json={"user_id": "u_000001", "k": 3}).json()
         assert body["fallback_used"] is False
         assert {i["source"] for i in body["items"]} == {"ranker"}
+
+
+def _als(als_dir: Path, ranker_dir: Path) -> dict[str, object]:
+    """Overrides that serve ALS candidates, re-ranked by the ranker under ``ranker_dir``."""
+    return {
+        "candidate_source": "als",
+        "als_dir": als_dir,
+        "als_ranker_dir": ranker_dir,
+        "request_timeout_ms": 60_000,
+    }
+
+
+def test_als_candidates_are_reranked_when_configured(
+    settings: Settings, als_dir: Path, ranker_als_dir: Path
+) -> None:
+    """With ALS configured and a ranker trained on ALS candidates, ALS candidates are ranked."""
+    with _client(settings, **_als(als_dir, ranker_als_dir)) as app:
+        model = app.get("/v1/model").json()
+        assert model["retrieval"]["source"] == "als"
+        assert model["retrieval"]["configured_source"] == "als"
+        assert model["retrieval"]["version"] == "als-test"
+        assert model["ranker"]["candidate_source"] == "als"
+        body = app.post("/v1/recommend", json={"user_id": "u_000001", "k": 5}).json()
+        assert body["model_version"] == "ranker-als-test"
+        assert body["fallback_used"] is False
+        assert {i["source"] for i in body["items"]} == {"ranker"}
+        new = app.post("/v1/recommend", json={"user_id": "brand-new", "k": 3}).json()
+        assert new["fallback_reason"] == "no_history"
+
+
+def test_als_order_is_served_without_a_ranker(settings: Settings, als_dir: Path) -> None:
+    """Without a ranker, ALS candidates are served in factor-score order with clipped scores."""
+    with _client(settings, **_als(als_dir, Path("missing"))) as app:
+        response = app.post("/v1/recommend", json={"user_id": "u_000001", "k": 5})
+        body = response.json()
+        assert response.headers["x-bucket"] == "als"
+        assert body["model_version"] == "als-test"
+        assert {i["source"] for i in body["items"]} == {"als"}
+        assert all(0.0 <= i["score"] <= 1.0 for i in body["items"])
+
+
+def test_a_two_tower_ranker_is_refused_over_als_candidates(
+    settings: Settings, als_dir: Path, ranker_dir: Path
+) -> None:
+    """A ranker trained on two-tower candidates is not applied to ALS candidates."""
+    with _client(settings, **_als(als_dir, ranker_dir)) as app:
+        assert app.get("/v1/model").json()["ranker"] is None
+        body = app.post("/v1/recommend", json={"user_id": "u_000001", "k": 5}).json()
+        assert {i["source"] for i in body["items"]} == {"als"}
+
+
+def test_broken_als_falls_back_to_the_two_tower_ranker(
+    settings: Settings,
+    als_dir: Path,
+    retrieval_dir: Path,
+    ranker_dir: Path,
+    ranker_als_dir: Path,
+    tmp_path: Path,
+) -> None:
+    """If the ALS artifact fails its checksum, two-tower candidates and their ranker serve."""
+    copy = tmp_path / "als"
+    shutil.copytree(als_dir, copy)
+    version = (copy / "LATEST").read_text().strip()
+    (copy / version / "gram.npy").write_bytes(b"broken")
+    overrides = {**_als(copy, ranker_als_dir), "retrieval_dir": retrieval_dir}
+    with _client(settings, **overrides, ranker_dir=ranker_dir) as app:
+        model = app.get("/v1/model").json()
+        assert model["retrieval"]["source"] == "two_tower"
+        assert model["retrieval"]["configured_source"] == "als"
+        assert model["ranker"]["version"] == "ranker-test"
+        body = app.post("/v1/recommend", json={"user_id": "u_000001", "k": 5}).json()
+        assert body["model_version"] == "ranker-test"
+        assert {i["source"] for i in body["items"]} == {"ranker"}
+    with _client(settings, **overrides) as app:
+        assert app.get("/v1/model").json()["ranker"] is None
+        body = app.post("/v1/recommend", json={"user_id": "u_000001", "k": 5}).json()
+        assert {i["source"] for i in body["items"]} == {"two_tower"}
+
+
+def test_missing_two_tower_falls_back_to_als(settings: Settings, als_dir: Path) -> None:
+    """With two-tower configured but absent, ALS candidates are served."""
+    with _client(settings, als_dir=als_dir, request_timeout_ms=60_000) as app:
+        model = app.get("/v1/model").json()
+        assert model["retrieval"]["source"] == "als"
+        assert model["retrieval"]["configured_source"] == "two_tower"
+        body = app.post("/v1/recommend", json={"user_id": "u_000001", "k": 3}).json()
+        assert {i["source"] for i in body["items"]} == {"als"}

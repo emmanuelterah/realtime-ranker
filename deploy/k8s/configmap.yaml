@@ -11,6 +11,9 @@ data:
   RANKER_REQUEST_TIMEOUT_MS: "50"
   RANKER_MAX_INFLIGHT: "256"
   RANKER_POPULARITY_PATH: /app/artifacts/popularity.json
+  RANKER_CANDIDATE_SOURCE: two_tower
   RANKER_RETRIEVAL_DIR: /app/artifacts/retrieval
+  RANKER_ALS_DIR: /app/artifacts/als
   RANKER_RANKER_DIR: /app/artifacts/ranker
+  RANKER_ALS_RANKER_DIR: /app/artifacts/ranker_als
   RANKER_RANKER_BUDGET_MS: "15"

@@ -25,8 +25,9 @@ from ranker.common.schemas import RankedItem, RecommendRequest, RecommendRespons
 from ranker.online.store import UserFeatures
 from ranker.ranking import model as ranking_model
 from ranker.ranking.model import RankerArtifact, RankerArtifactError
+from ranker.retrieval import als
 from ranker.retrieval.artifact import ArtifactError, load, resolve
-from ranker.retrieval.retriever import Retriever
+from ranker.retrieval.retriever import CandidateRetriever, Retriever
 from ranker.serving.cache import ResultCache, build_cache
 from ranker.serving.middleware import ObserveMiddleware
 from ranker.serving.online import OnlineFeatures, build_online_features
@@ -70,24 +71,46 @@ def hash_user(user_id: str, salt: str) -> str:
     return hashlib.sha256(f"{salt}:{user_id}".encode()).hexdigest()[:16]
 
 
-def load_retriever(cfg: Settings) -> Retriever | None:
-    """Load the retrieval artifact named by ``LATEST``; ``None`` if absent or invalid."""
-    if not (cfg.retrieval_dir / "LATEST").exists():
-        get_logger().info("no retrieval artifact; serving popularity only")
+def _load_source(cfg: Settings, source: str) -> CandidateRetriever | None:
+    """The ``source`` retriever from its artifact root; ``None`` if absent or invalid."""
+    root = cfg.als_dir if source == "als" else cfg.retrieval_dir
+    if not (root / "LATEST").exists():
+        get_logger().info("no candidate artifact", extra={"fields": {"source": source}})
         return None
     try:
-        artifact = load(resolve(cfg.retrieval_dir), ef_search=cfg.retrieval_ef_search)
+        retriever: CandidateRetriever
+        if source == "als":
+            retriever = als.AlsRetriever(als.load(als.resolve(root)), cfg.retrieval_history_len)
+        else:
+            artifact = load(resolve(root), ef_search=cfg.retrieval_ef_search)
+            retriever = Retriever(artifact, cfg.retrieval_history_len)
     except (ArtifactError, OSError, ValueError, KeyError) as exc:
         get_logger().error(
-            "retrieval artifact rejected; serving popularity only",
-            extra={"fields": {"path": str(cfg.retrieval_dir), "error": str(exc)}},
+            "candidate artifact rejected",
+            extra={"fields": {"source": source, "path": str(root), "error": str(exc)}},
         )
         return None
     get_logger().info(
-        "retrieval artifact loaded",
-        extra={"fields": {"version": artifact.version, "items": len(artifact.item_ids)}},
+        "candidate artifact loaded",
+        extra={"fields": {"source": source, "version": retriever.version}},
     )
-    return Retriever(artifact, cfg.retrieval_history_len)
+    return retriever
+
+
+def load_retriever(cfg: Settings) -> CandidateRetriever | None:
+    """The configured candidate source, else the other one; ``None`` means popularity only."""
+    preferred = cfg.candidate_source
+    for source in (preferred, "als" if preferred == "two_tower" else "two_tower"):
+        retriever = _load_source(cfg, source)
+        if retriever is not None:
+            if source != preferred:
+                get_logger().warning(
+                    "serving the fallback candidate source",
+                    extra={"fields": {"configured": preferred, "serving": source}},
+                )
+            return retriever
+    get_logger().info("no candidate artifact; serving popularity only")
+    return None
 
 
 router = APIRouter()
@@ -138,19 +161,25 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             await online.close()
 
 
-def load_ranker(cfg: Settings, retriever: Retriever | None) -> RankerArtifact | None:
-    """Load the ranker named by ``LATEST`` if it matches ``retriever``; ``None`` otherwise."""
-    if retriever is None or not (cfg.ranker_dir / "LATEST").exists():
+def load_ranker(cfg: Settings, retriever: CandidateRetriever | None) -> RankerArtifact | None:
+    """Load the ranker for ``retriever``'s source if it was trained on that source and
+    version; ``None`` otherwise."""
+    if retriever is None:
+        return None
+    root = cfg.als_ranker_dir if retriever.name == "als" else cfg.ranker_dir
+    if not (root / "LATEST").exists():
         get_logger().info("no ranker artifact; serving retrieval order")
         return None
     try:
         ranker = ranking_model.load(
-            ranking_model.resolve(cfg.ranker_dir), retrieval_version=retriever.version
+            ranking_model.resolve(root),
+            retrieval_version=retriever.version,
+            source=retriever.name,
         )
     except (RankerArtifactError, OSError, ValueError, KeyError) as exc:
         get_logger().error(
             "ranker artifact rejected; serving retrieval order",
-            extra={"fields": {"path": str(cfg.ranker_dir), "error": str(exc)}},
+            extra={"fields": {"path": str(root), "error": str(exc)}},
         )
         return None
     get_logger().info("ranker artifact loaded", extra={"fields": {"version": ranker.version}})
@@ -204,8 +233,13 @@ async def model_info(request: Request) -> dict[str, Any]:
     if pipeline.retriever:
         manifest = pipeline.retriever.manifest
         retrieval = {
-            k: manifest.get(k)
-            for k in ("version", "items", "users", "dim", "snapshot_id", "config_hash")
+            "source": pipeline.retriever.name,
+            "configured_source": request.app.state.settings.candidate_source,
+            **{
+                k: manifest.get(k)
+                for k in ("version", "items", "users", "dim", "factors", "snapshot_id")
+            },
+            "config_hash": manifest.get("config_hash"),
         }
     if pipeline.ranker:
         manifest = pipeline.ranker.manifest
@@ -220,6 +254,7 @@ async def model_info(request: Request) -> dict[str, Any]:
                 "features",
             )
         }
+        ranker["candidate_source"] = ranking_model.candidate_source(manifest)
     return {
         "model_version": pipeline.model_version,
         "artifact_version": pipeline.artifact_version,

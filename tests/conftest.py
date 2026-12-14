@@ -43,7 +43,7 @@ def fixture_artifact_path(events_path: Path, tmp_path_factory: pytest.TempPathFa
 
 @pytest.fixture(name="settings")
 def fixture_settings(artifact_path: Path, tmp_path: Path) -> Settings:
-    """Service settings pointing at the test artifact; Redis, retrieval and ranker off."""
+    """Service settings pointing at the test artifact; Redis, candidates and ranker off."""
     return Settings(
         _env_file=None,
         popularity_path=artifact_path,
@@ -51,7 +51,9 @@ def fixture_settings(artifact_path: Path, tmp_path: Path) -> Settings:
         model_version="test-model",
         allow_missing_artifact=False,
         retrieval_dir=tmp_path / "no-retrieval",
+        als_dir=tmp_path / "no-als",
         ranker_dir=tmp_path / "no-ranker",
+        als_ranker_dir=tmp_path / "no-ranker-als",
     )
 
 

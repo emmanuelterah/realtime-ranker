@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -32,14 +33,20 @@ class Settings(BaseSettings):
     breaker_failure_threshold: int = 5
     breaker_reset_s: float = 10.0
 
-    # Two-tower artifact root (with a LATEST pointer). Missing means popularity only.
+    # Which model supplies the ranker's candidates. If its artifact is missing or
+    # invalid, the other source is loaded instead; with neither, popularity only.
+    candidate_source: Literal["two_tower", "als"] = "two_tower"
+    # Two-tower and ALS artifact roots (each with a LATEST pointer).
     retrieval_dir: Path = Path("artifacts/retrieval")
+    als_dir: Path = Path("artifacts/als")
     retrieval_candidates: int = 100
     retrieval_ef_search: int = 128
     retrieval_history_len: int = 20
 
-    # Ranker artifact root (with a LATEST pointer). Missing means retrieval order.
+    # Ranker artifact roots (each with a LATEST pointer), one per candidate source; the
+    # one matching the source being served is loaded. Missing means retrieval order.
     ranker_dir: Path = Path("artifacts/ranker")
+    als_ranker_dir: Path = Path("artifacts/ranker_als")
     # Ranking is skipped when less than this much of the request budget remains.
     ranker_budget_ms: int = 15
 
