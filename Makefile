@@ -1,6 +1,7 @@
 .PHONY: help setup data popularity serve test test-fast lint type loadtest docker-up docker-down deploy \
 	ingest snapshot contracts evaluate pipeline kafka-produce kafka-ingest test-kafka \
 	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis \
+	als ranker-als \
 	retailrocket-fetch retailrocket-data retailrocket-ingest retailrocket-evaluate retailrocket \
 	retailrocket-tune retailrocket-seeds retailrocket-als
 
@@ -31,6 +32,9 @@ help:
 	@echo "retrieval   - train two-tower on the latest snapshot -> artifacts/retrieval"
 	@echo "evaluate-ranking - LambdaMART ranker vs two-tower, with NDCG@10 and ECE gates"
 	@echo "ranker      - train the ranker over artifacts/retrieval -> artifacts/ranker"
+	@echo "als         - fit ALS on the latest snapshot -> artifacts/als"
+	@echo "ranker-als  - train the ranker over artifacts/als -> artifacts/ranker_als"
+	@echo "              (serve it with RANKER_CANDIDATE_SOURCE=als)"
 	@echo "ranker-rounds - validation NDCG@10 by tree count, for choosing ranker.n_estimators"
 	@echo "features    - load the latest snapshot and events.jsonl into the online store (Redis on :6380)"
 	@echo "test-redis  - online store integration test (needs: docker compose up -d features-redis)"
@@ -118,6 +122,14 @@ evaluate-ranking:
 ranker: retrieval
 	uv run python -m ranker.training.build_ranker --root data/offline \
 		--config configs/ranking.yaml --retrieval artifacts/retrieval --out artifacts/ranker
+
+als:
+	uv run python -m ranker.training.build_als --root data/offline \
+		--config configs/retrieval.yaml --out artifacts/als
+
+ranker-als: als
+	uv run python -m ranker.training.build_ranker --source als --root data/offline \
+		--config configs/ranking.yaml --retrieval artifacts/als --out artifacts/ranker_als
 
 ranker-rounds:
 	uv run python scripts/ranker_rounds.py --split val
