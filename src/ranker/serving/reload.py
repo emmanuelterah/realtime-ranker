@@ -24,17 +24,11 @@ from ranker.common.config import Settings
 from ranker.common.logging import get_logger
 from ranker.common.metrics import MODEL_LOADED_AT, RELOAD_DURATION, RELOADS
 from ranker.common.schemas import RequestContext
-from ranker.serving.pipeline import (
-    REASON_PIPELINE_ERROR,
-    REASON_RANKER_ERROR,
-    REASON_RETRIEVAL_ERROR,
-    RankingPipeline,
-)
+from ranker.serving.pipeline import ERROR_REASONS, RankingPipeline
 
 Signature = tuple[object, ...]
 SMOKE_USERS = 20
 SMOKE_K = 10
-SMOKE_FAILURES = frozenset({REASON_RANKER_ERROR, REASON_RETRIEVAL_ERROR, REASON_PIPELINE_ERROR})
 
 
 def _stat(path: Path) -> tuple[int, int] | None:
@@ -89,7 +83,7 @@ def smoke_test(pipeline: RankingPipeline) -> str | None:
     users = retriever.users[:SMOKE_USERS] if retriever else [None]
     for user in users:
         result = pipeline.recommend(context, SMOKE_K, user_id=user, now=now)
-        if result.fallback_reason in SMOKE_FAILURES:
+        if result.fallback_reason in ERROR_REASONS:
             return f"user {user}: {result.fallback_reason}"
         if not result.items:
             return f"user {user}: no items"

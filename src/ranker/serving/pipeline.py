@@ -30,6 +30,8 @@ REASON_RANKER_ERROR = "ranker_error"
 REASON_RANKER_SKIPPED = "ranker_skipped"
 
 RANKER_BUCKET = "ranker"
+# Reasons that mean a component raised, as opposed to a deliberate fallback.
+ERROR_REASONS = frozenset({REASON_RANKER_ERROR, REASON_RETRIEVAL_ERROR, REASON_PIPELINE_ERROR})
 
 _TIER_REASON = {1: REASON_SURFACE_ONLY, 2: REASON_LOCALE_ONLY, 3: REASON_GLOBAL}
 
