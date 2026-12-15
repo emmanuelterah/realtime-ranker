@@ -430,6 +430,25 @@ against it. Whether 30–40% more category variety is worth 0.5% NDCG is a
 product decision that an A/B test would settle; offline, this shows the
 price.
 
+## Drift
+
+The drift monitor's thresholds come from this data
+([`drift.md`](../reports/retailrocket/drift.md); method in
+[Monitoring](monitoring.md#drift)). I fitted the ranker over two-tower
+candidates before the validation split and served every later request twice:
+from an online store kept up to date, and from stores whose writer stopped at
+the cutoff, 10 days later and 21 days later. PSI was computed per day.
+
+| | Healthy store | Writer stopped |
+|---|---|---|
+| Highest stable-feature PSI in a day | median 0.20, max 0.37 | 4.8 to 5.0 on the first day, 6 to 8 after a month |
+| Score PSI in a day | max 0.074 | about 0.1 on the first day, 0.3 to 0.6 after weeks |
+| Days over the thresholds (0.598 feature, 0.146 score) | 0 of 20 test-split days | every day, from the first |
+
+`item_age_days` is excluded as trending: it moves a day per day by
+construction, and sat at PSI 3.9 to 5.2 even when healthy. Six-hour windows
+put `hour_of_day` at up to 7.2, which is why windows last a day.
+
 ## Cost
 
 Measured in the cloud workspace (two cores, no GPU):
@@ -443,6 +462,7 @@ Measured in the cloud workspace (two cores, no GPU):
 | `make retailrocket-evaluate` (all three, each run twice by `--check`) | 110 min |
 | `make retailrocket-seeds` (retrieval and ranking, two seeds, once each) | 110 min |
 | `make retailrocket-als` (checked run, then two seeds) | 275 min |
+| `make retailrocket-drift` (one ranker fit, four replays) | 14 min |
 
 The first evaluation of both rankers together was killed at 6.3 GB. Each
 point-in-time ranker kept its own copy of the 1.7 million-event replay
@@ -506,6 +526,7 @@ make retailrocket-tune       # the validation-split search behind configs/retail
 make retailrocket-seeds      # retrieval and ranking repeated with seeds 1 and 2
 make retailrocket-als        # ranker over ALS vs two-tower candidates, then seeds 1 and 2
 make retailrocket-diverse    # diversity sweeps, then rankers with and without diversity, and seeds
+make retailrocket-drift      # feature and score PSI by day, online store healthy or stopped
 ```
 
 Any evaluation setting can be overridden for one run, and the override is

@@ -75,13 +75,16 @@ the wrong answer when events arrive out of order.
 feat:ref                    reference instant
 feat:t:<table>              hash, item -> referenced counter (9 tables)
 feat:first_seen             hash, item -> first event time
+feat:newest                 time of the newest event applied
+feat:heartbeat              wall time of the writer's last poll, every 10 s
 feat:u:<user>:h             sorted set of the last 20 positives, score = event time
 feat:u:<user>               hash: total, last
 feat:seen:<event_id>        dedupe marker, 7-day TTL
 ```
 
 One Lua script applies an event atomically. It sets the dedupe marker (or
-returns if it already exists), lowers `first_seen` if needed, adds the
+returns if it already exists), lowers `first_seen` and raises `newest` if
+needed, adds the
 positive to the user's sorted set and trims it to 20, updates `total` and
 `last`, and adds each counter delta. Python computes the deltas, so the script
 does no floating-point work beyond the additions.
@@ -126,7 +129,10 @@ it is the separate `features-redis` service.
 `python -m ranker.ingestion.features` follows the event stream (a JSONL file
 or the Kafka topic), validates each message with the same validator as
 ingestion, and writes batches of up to 2,000 events through one Redis pipeline.
-It commits source offsets only after a batch is written.
+It commits source offsets only after a batch is written. After every poll,
+with or without messages, it writes a heartbeat at most every 10 seconds, so
+serving can tell a dead writer from a quiet stream
+([Monitoring](monitoring.md#freshness)).
 
 With `--bootstrap`, it first loads every event in the latest snapshot, oldest
 first, which also sets the reference instant. The stream then repeats events
@@ -149,8 +155,9 @@ When `RANKER_FEATURES_REDIS_URL` is set and a retrieval artifact is loaded:
    unreachable, it starts anyway on artifact features.
 2. **Every 30 seconds** a background task re-reads them. Decoding runs in a
    worker thread so a large catalog does not stall the event loop. A failed
-   refresh keeps the previous aggregates. `ranker_feature_state_age_seconds`
-   shows how old they are.
+   refresh keeps the previous aggregates. The same read fetches the newest
+   event time and the writer heartbeat, and each is exported as a timestamp
+   gauge ([Monitoring](monitoring.md#freshness)).
 3. **On a cache miss** the handler reads the user's features, with a 5 ms
    timeout behind its own circuit breaker. The online history drives retrieval
    and the ranker's history features; the online count and last time drive

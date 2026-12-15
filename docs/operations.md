@@ -57,6 +57,7 @@ groups for the feature writer, which needs DuckDB and the Kafka client.
 | `test`, `test-fast` | Full suite; the suite without slow tests |
 | `lint` | ruff, pylint and the code-rule checker |
 | `type` | mypy |
+| `alerts` | promtool unit tests of the alert rules, in the Prometheus image (needs Docker) |
 | `loadtest` | Open-loop load test |
 | `ingest`, `snapshot`, `contracts`, `evaluate` | The data pipeline, one step each |
 | `pipeline` | `data` through `evaluate` |
@@ -67,6 +68,7 @@ groups for the feature writer, which needs DuckDB and the Kafka client.
 | `als` | Build the ALS candidate artifact, with an exact serving-parity check |
 | `ranker-als` | Build the ALS artifact, then a ranker over ALS candidates into `artifacts/ranker_als` |
 | `retailrocket-diverse` | Validation diversity sweeps for both rankers, then the test-split evaluation with and without diversity, and seeds 1 and 2 |
+| `retailrocket-drift` | Feature and score PSI by day on RetailRocket, with the online store healthy or stopped; sets the drift thresholds |
 | `ranker-rounds` | Validation NDCG@10 by tree count, for choosing the ranker's tree count |
 | `features` | Load the latest snapshot and `events.jsonl` into the feature store on port 6380 |
 | `test-redis` | Feature store integration test against `features-redis` |
@@ -89,17 +91,31 @@ groups for the feature writer, which needs DuckDB and the Kafka client.
 | `ranker_cache_breaker_state` | gauge | `breaker` | 0 closed, 1 half-open, 2 open; `redis` for the cache, `features` for the feature store |
 | `ranker_feature_errors_total` | counter | `op`, `reason` | Feature store reads that failed or were skipped by the breaker |
 | `ranker_feature_source_total` | counter | `source` | Requests whose user features came from `online` or `artifact` |
-| `ranker_feature_state_age_seconds` | gauge | — | Age of the item aggregates in use |
+| `ranker_feature_state_age_seconds` | gauge | — | Age of the item aggregates in use, updated by the refresh loop |
+| `ranker_feature_refresh_timestamp_seconds` | gauge | — | When this replica last read item features |
+| `ranker_feature_writer_heartbeat_timestamp_seconds` | gauge | — | The feature writer's last heartbeat, as of the last item read |
+| `ranker_feature_newest_event_timestamp_seconds` | gauge | — | Event time of the newest event in the online store, as of the last item read |
+| `ranker_artifact_data_timestamp_seconds` | gauge | `artifact` | Newest event behind the loaded `popularity`, `retrieval` and `ranker` artifacts |
+| `ranker_feature_psi` | gauge | `feature`, `kind` | PSI of a ranker feature in the last closed drift window; `kind` is `stable` or `trending` |
+| `ranker_score_psi` | gauge | — | PSI of calibrated ranker scores in the last closed drift window |
+| `ranker_drift_windows_total` | counter | — | Drift windows closed |
 | `ranker_ingest_events_total` | counter | `result` | Accepted, duplicate, or a rejection reason |
 | `ranker_ingest_batches_total` | counter | — | Batches written and committed |
 | `ranker_ingest_lag_seconds` | histogram | — | Ingestion time minus event time |
 
 Route templates rather than raw paths keep label cardinality bounded. The
-signals I would alert on first: fallback rate above 10% of responses, any
-`ranker_error` at all (the ranker should never raise), the `features` breaker
-open, any
-sustained `ranker_shed_total` growth, the breaker gauge at 2, and p99 above
-the 50 ms budget.
+ingestion metrics are registered by the ingestion and writer processes, which
+do not serve them yet, so Prometheus only scrapes the API.
+
+## Alerts
+
+`deploy/prometheus/alerts.yml` holds the rules, loaded by the Prometheus in
+Docker Compose: freshness (writer heartbeat, item refresh, newest event,
+artifact age), drift (feature and score PSI), and service health (any
+`ranker_error`, fallback rate above 10%, an open breaker, p99 above the 50 ms
+budget). [Monitoring](monitoring.md) explains each signal, the thresholds and
+the replay that measured them. `make alerts` runs the promtool tests in
+`deploy/prometheus/alerts_test.yml`.
 
 ## Logs
 
@@ -114,7 +130,7 @@ background thread. The per-request `recommend` line is described in the
 
 | Job | Checks |
 |---|---|
-| `test` | ruff, pylint, the code-rule checker, mypy, the full test suite with a Redis service for the feature store test, then a smoke test that builds an artifact, starts the API and calls it |
+| `test` | ruff, pylint, the code-rule checker, mypy, the promtool alert-rule tests, the full test suite with a Redis service for the feature store test, then a smoke test that builds an artifact, starts the API and calls it |
 | `data-pipeline` | Ingest, snapshot, contracts, baseline evaluation with `--check`, retrieval and ranking evaluations with gates and `--check`, the retrieval artifact build with its parity check, the ranker artifact build with its reload check, then a feature store bootstrap, a full replay that must apply zero events, and an API start that must load item features from it; reports uploaded |
 | `kafka` | Starts Redpanda and runs the Kafka integration test |
 | `image` | Builds the serving image, starts it, and checks `/readyz` and a recommendation; builds the `jobs` image and runs it |
@@ -133,7 +149,9 @@ function without a docstring and on any import that is not at module level.
 | Ranker artifact missing, corrupt, or built for another candidate source or version | Refuses it, serves retrieval order | Error log naming the reason; `/v1/model` shows `ranker: null` |
 | Ranker raises | Retrieval order for that request, not cached | `fallback_reason=ranker_error` |
 | Feature store down or slow | User reads time out after 5 ms; breaker opens after 5 failures; artifact features are used; item aggregates keep their last refresh | `ranker_feature_source_total{source="artifact"}`, `ranker_feature_errors_total`, `ranker_feature_state_age_seconds` growing |
-| Feature writer stopped | Features stop moving; serving is unaffected | Nothing in the service yet: it sees a reachable store with old data. A restart resumes from committed offsets. Freshness monitoring is in "Not built yet" |
+| Feature writer stopped | Features stop moving; serving is unaffected | `FeatureWriterDown` pages within about five minutes; `ranker_feature_psi` crosses the drift threshold in the next daily window. A restart resumes from committed offsets |
+| Producer stopped, writer alive | Features stop moving; serving is unaffected | `FeatureEventsStale` after the newest event is 90 minutes old |
+| Ranker inputs change meaning (upstream bug, new client values, retrain mismatch) | Ranks with them | `RankerFeatureDrift` naming the feature, or `RankerScoreDrift`, after the window closes |
 | Little budget left after retrieval | Retrieval order, not cached | `fallback_reason=ranker_skipped` |
 | Ranking raises | Global popularity, not cached | `fallback_reason=pipeline_error` |
 | Process saturated | Requests over budget skip ranking; above 256 in flight get 429 | `deadline_exceeded`, `ranker_shed_total` |

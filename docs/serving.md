@@ -77,7 +77,8 @@ user has stored history?
   │           (two-tower: user tower + HNSW search; ALS: fold-in + exact scores)
   │           ├─ drop excluded items
   │           ├─ ranker loaded and ≥ 15 ms left? LambdaMART order, calibrated scores,
-  │           │    then category diversity over the top k (if the decay is below 1)
+  │           │    then category diversity over the top k (if the decay is below 1);
+  │           │    features and scores counted into the drift window
   │           │    ├─ not enough time ─► retrieval order        → ranker_skipped
   │           │    └─ ranker raised ──► retrieval order        → ranker_error
   │           ├─ fewer than k left? top up from popularity  → topped_up
@@ -140,6 +141,16 @@ categories), it takes 0.10 ms at p50 and 0.23 ms at p99 for a top 10, and
 0.20 ms and 0.36 ms for a top 20. Another job was running on the machine at
 the time, so the tail is if anything overstated. With the decay at 1.0 it
 returns immediately.
+
+### Drift monitoring
+
+Each ranked request's feature rows and calibrated scores are counted into a
+24-hour window against the reference stored in the ranker artifact. When a
+window closes, the PSI of every feature and of the score is exported, and
+`/v1/model` reports the window settings, the trending features and the last
+window under `ranker.drift`. Counting takes 84 µs at p50 and 196 µs at p99 per
+request; if it raises, the ranking is served unchanged. The method, the
+thresholds and their measurement are in [Monitoring](monitoring.md).
 
 Rankers trained on ALS candidates are versioned `ranker_als-…`. The result
 cache is keyed by model version, so switching sources never serves results
@@ -338,6 +349,9 @@ The fix is more workers or replicas; the HPA in `deploy/k8s` scales on CPU.
 | `RANKER_ALS_RANKER_DIR` | `artifacts/ranker_als` | Root of rankers trained on ALS candidates |
 | `RANKER_CATEGORY_DECAY` | empty | Category diversity of the ranker's top k, in (0, 1]; 1.0 is off; empty uses the ranker artifact's |
 | `RANKER_RANKER_BUDGET_MS` | `15` | Minimum budget left for the ranker to run; below it, retrieval order is served |
+| `RANKER_DRIFT_WINDOW_S` | `86400` | Length of a drift window in seconds; 0 turns drift monitoring off |
+| `RANKER_DRIFT_MIN_REQUESTS` | `100` | A window with fewer sampled requests is dropped |
+| `RANKER_DRIFT_SAMPLE_EVERY` | `1` | Count one ranked request in this many |
 | `RANKER_FEATURES_REDIS_URL` | empty | Online feature store; empty means artifact features only |
 | `RANKER_FEATURES_PREFIX` | `feat` | Key prefix in the feature store |
 | `RANKER_FEATURES_TIMEOUT_MS` | `5` | Timeout for the per-request user read |

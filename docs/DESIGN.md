@@ -224,6 +224,7 @@ the consequences.
 | The ranker re-orders ALS candidates on RetailRocket | [ADR 0016](adr/0016-ranker-over-als-candidates.md) |
 | ALS candidates in serving, chosen per deployment with a load-time fallback | [ADR 0017](adr/0017-als-candidates-in-serving.md) |
 | Category diversity as a greedy decay on calibrated probabilities | [ADR 0018](adr/0018-category-diversity.md) |
+| Freshness timestamps and in-process PSI drift with alert rules | [ADR 0019](adr/0019-freshness-and-drift-monitoring.md) |
 
 ## 8. Testing
 
@@ -259,7 +260,7 @@ evaluation harness were shaped so each can be added without changing the API.
 |---|---|
 | Online features in Kubernetes | Manifests for the feature writer and a persistent, non-evicting Redis; today they run in Docker Compose only |
 | Redis Cluster support | Hash-tagged user keys and item tables sharded by item, so the feature store can outgrow one instance |
-| Drift and freshness monitoring | Age of the newest event in the feature store, PSI on key features, score distribution checks, feature freshness alerts, dashboards |
+| Dashboards and outcome monitoring | Grafana dashboards for the metrics and alert rules; click-through and conversion of served lists, joined from the event stream; a metrics endpoint for the ingestion and feature-writer processes |
 | Release safety | Shadow traffic, staged canary, automated rollback on guardrail breach, A/B analysis with a pre-registered primary metric |
 | Model hot reload | Swapping artifacts in a running process with an atomic pointer, keeping the previous version on failure |
 | Object storage for artifacts | Pulling artifacts by content hash from MinIO or S3 instead of baking them into the image |

@@ -274,6 +274,8 @@ artifacts/ranker/<version>/
   calibration.npz   isotonic knots (x, y)
   state.npz         FeatureState arrays; item ids stored as strings, no pickle
   vocab.json        categorical codes, categories, per-user aggregates
+  drift.json        bins and shares of every feature and the score on the calibration
+                    rows, and each feature's trend (see monitoring.md)
 artifacts/ranker/LATEST
 ```
 

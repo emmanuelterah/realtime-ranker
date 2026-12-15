@@ -130,6 +130,14 @@ logging on:
 With Redis unreachable the circuit breaker opens after five failures and
 the service keeps answering with no errors; see [Serving](docs/serving.md).
 
+Because it fails open, a stale feature store or a ranker fed the wrong inputs
+raises no errors either. Freshness gauges and a writer heartbeat cover the
+first, and PSI of every ranker feature and score against a reference stored
+with the ranker covers the second, with Prometheus alert rules for both. In a
+RetailRocket replay, no healthy test-split day crossed the drift thresholds,
+and a stopped feature writer crossed them in the first daily window
+([Monitoring](docs/monitoring.md)).
+
 ## Quickstart
 
 Requirements: Python 3.12 and [uv](https://docs.astral.sh/uv/).
@@ -188,6 +196,7 @@ On Linux, `uv sync` installs PyTorch from PyPI, which is the CUDA build (about
 | [Retrieval](docs/retrieval.md) | ALS, the two-tower model, hard negatives, the artifact format and HNSW serving |
 | [Ranking](docs/ranking.md) | The LambdaMART ranker, its features, the leakage-safe training window, calibration and serving |
 | [Online features](docs/features.md) | The Redis feature store, its counters, the writer, serving reads, parity and what fresh features changed |
+| [Monitoring](docs/monitoring.md) | Freshness signals, PSI drift against the ranker's training reference, alert rules, and the replay that set the thresholds |
 | [Operations](docs/operations.md) | Configuration, metrics, CI, local stack, failure handling |
 | [Decision records](docs/adr/README.md) | Each significant choice, the alternatives I rejected, and the consequences |
 | [Kubernetes](deploy/k8s/README.md) | Deploying the service to a cluster |
@@ -202,14 +211,14 @@ src/ranker/
   offline/     Parquet store, content-addressed snapshots
   training/    labels and splits, baselines, ALS, two-tower, ranker training, metrics, evaluation
   retrieval/   user-tower inference, HNSW index, artifact loading (no PyTorch)
-  ranking/     ranker features, feature state, artifact loading and scoring
+  ranking/     ranker features, feature state, artifact loading and scoring, drift reference
   online/      online feature store: event updates, memory and Redis backends
-  serving/     API, middleware, pipeline, popularity store, cache
+  serving/     API, middleware, pipeline, popularity store, cache, drift monitor
 configs/       evaluation and training configs, hashed into every report
 reports/       committed evaluation reports (synthetic at the top, RetailRocket in retailrocket/)
 tests/         unit, integration and point-in-time tests
 scripts/       load generator, code-rule checker, RetailRocket download
-deploy/        Kubernetes manifests, Prometheus config
+deploy/        Kubernetes manifests, Prometheus config and alert rules
 docs/          design, component guides, decision records
 ```
 
