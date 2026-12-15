@@ -26,3 +26,4 @@ things change, so the reasoning stays visible.
 | [0017](0017-als-candidates-in-serving.md) | ALS candidates in serving, chosen per deployment with a load-time fallback | Accepted |
 | [0018](0018-category-diversity.md) | Category diversity as a greedy decay on calibrated probabilities | Accepted |
 | [0019](0019-freshness-and-drift-monitoring.md) | Freshness timestamps and in-process PSI drift with alert rules | Accepted |
+| [0020](0020-hot-reload.md) | Hot reload by polling, with a settle period, checks and one-assignment swaps | Accepted |

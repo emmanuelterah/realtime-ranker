@@ -262,6 +262,103 @@ streams. Together with queued logging (below), this change took median
 latency from about 3.8 ms to 3.0 ms in the setup described under latency
 measurements.
 
+## Hot reload
+
+A model is retrained and published far more often than the service code
+changes. Before hot reload, a new artifact took effect only when the process
+restarted, which in Kubernetes means a rolling deploy, and the restart also
+emptied the result cache and the drift windows. Now the service picks up newly
+published artifacts by itself, every `RANKER_RELOAD_INTERVAL_S` (30 s by
+default; 0 turns it off).
+
+**Detecting a publish.** Each check reads the popularity file's size and
+modification time and the four `LATEST` pointers (two-tower, ALS and the two
+ranker roots). That costs a few `stat` calls. When this signature changes, the
+next check must see the same signature before anything is loaded. Publishing a
+retrieval artifact and the ranker trained on it is two writes; without this
+settle period, a check between them would load the new retriever with the old
+ranker, which refuses it as built for another retrieval version. Waiting one
+interval also means a popularity file still being written is not read.
+
+**Building and checking a candidate.** The new pipeline is built in a worker
+thread by the same `build_pipeline` start-up uses, so it gets the same
+checksums, feature-list check and ranker-to-retriever matching. Then:
+
+1. **Nothing may be lost.** If the serving pipeline has a component (popularity,
+   retrieval or ranker) that the candidate lacks, it is rejected. At start-up
+   it is right to serve whatever loads; at reload, something better is already
+   serving. Removing a component on purpose takes a restart.
+2. **It must answer.** A smoke test ranks the first 20 users the retriever
+   knows (or makes one popularity request without retrieval) and rejects the
+   candidate on any `ranker_error`, `retrieval_error`, `pipeline_error` or empty
+   list.
+3. **It must be new.** If every component has the version already serving,
+   nothing is swapped.
+
+**Swapping.** The candidate gets its own drift monitor, the online features
+handler starts refreshing it and hands it the current item aggregates, its
+data times go to the gauges, and then `app.state.pipeline` is replaced with one
+assignment on the event loop. A request reads the pipeline once at its start,
+so requests already running finish on the version they started with, and
+every later request uses the new one. The result cache is keyed by model
+version, so nothing cached under the old version is served afterwards.
+
+**Refusals.** A rejected or failed candidate is logged (`model reload refused;
+keeping the serving models`), counted in
+`ranker_model_reloads_total{result="rejected"|"failed"}`, shown in `/v1/model`
+under `reload.last_error`, and raises the `ModelReloadRefused` warning. The
+same signature is not tried again; the next publish is. Rolling back is
+publishing again: pointing `LATEST` at the previous version is just another
+change.
+
+### Measurements
+
+I measured reloads under load with the method of the
+[latency measurements](#latency-measurements): one uvicorn worker on CPU 0,
+the client on CPU 1, 200 requests per second open-loop for 40 seconds, the
+result cache off, INFO logging, and `RANKER_RELOAD_INTERVAL_S=1`. Twenty
+seconds in, the client published either a new ranker version, or a new
+retrieval version and a ranker built on it (copies of the artifacts under new
+version names). The "reload window" runs from the publish until one second
+after the first response from the new version, about 520 requests.
+
+| Artifacts | Publish | Reload (load and check) | First new response after the publish | Reload window p99 | Errors |
+|---|---|---:|---:|---:|---:|
+| Synthetic (400 items) | ranker | 0.09 s | 1.5 s | 8.9 ms | 0 |
+| Synthetic | retrieval and ranker | 0.06 s | 1.6 s | 7.8 ms | 0 |
+| RetailRocket (4,174 items, 17,370 users), 3 runs | ranker | 0.15–0.29 s | 1.57–1.75 s | 20.8–157.8 ms | 0 |
+| RetailRocket, 3 runs | retrieval and ranker | 0.15–0.25 s | 1.59–1.64 s | 20.3–82.7 ms | 0 |
+
+No run had a `ranker_error`, `retrieval_error`, `pipeline_error` or
+`deadline_exceeded` response, and after the swap every response came from the
+new version, apart from up to 16 per run that were in flight at that moment
+(the client keeps 50 connections, so sending order is not arrival order). The
+median inside the reload windows (4.3–5.2 ms) is about the same as before them
+(4.6–5.6 ms).
+
+The tail does rise. To see by how much, I cut a 40-second RetailRocket run
+without any reload into windows of the same length: their p99 ranged from
+8.2 to 145.8 ms, with a median of 10.7 ms. The six reload windows have a
+median p99 of 34.5 ms. Building and checking a RetailRocket candidate takes
+about 75 ms of CPU on its own (36 ms to build, 38 ms for the smoke test), and on
+a worker with one core that time is taken from requests. Reloads happen when a
+model is published, not every interval, so this is a cost of a few hundred
+milliseconds per publish.
+
+Memory is released. On the RetailRocket artifacts the worker grew from 195 MB
+to 226 MB at the first reload, while two pipelines briefly coexisted, and then
+stayed at 235 MB through 20 reloads that alternated between two
+retrieval-and-ranker pairs. A test checks that a replaced pipeline is garbage
+collected.
+
+### Where artifacts come from
+
+Docker Compose mounts `./artifacts` into the API container, so running a build
+target on the host publishes to a running service. The Kubernetes image bakes
+artifacts in, so there a new model still means a new image; pulling artifacts
+from object storage into a local directory is in "Not built yet", and the
+reload needs nothing more than that directory changing.
+
 ## Request log
 
 Each recommend call writes one JSON line:
@@ -349,6 +446,7 @@ The fix is more workers or replicas; the HPA in `deploy/k8s` scales on CPU.
 | `RANKER_ALS_RANKER_DIR` | `artifacts/ranker_als` | Root of rankers trained on ALS candidates |
 | `RANKER_CATEGORY_DECAY` | empty | Category diversity of the ranker's top k, in (0, 1]; 1.0 is off; empty uses the ranker artifact's |
 | `RANKER_RANKER_BUDGET_MS` | `15` | Minimum budget left for the ranker to run; below it, retrieval order is served |
+| `RANKER_RELOAD_INTERVAL_S` | `30` | Seconds between checks for newly published artifacts; 0 turns hot reload off |
 | `RANKER_DRIFT_WINDOW_S` | `86400` | Length of a drift window in seconds; 0 turns drift monitoring off |
 | `RANKER_DRIFT_MIN_REQUESTS` | `100` | A window with fewer sampled requests is dropped |
 | `RANKER_DRIFT_SAMPLE_EVERY` | `1` | Count one ranked request in this many |

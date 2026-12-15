@@ -130,6 +130,11 @@ logging on:
 With Redis unreachable the circuit breaker opens after five failures and
 the service keeps answering with no errors; see [Serving](docs/serving.md).
 
+Newly published artifacts are picked up without a restart: a candidate is
+built and smoke-tested in the background and swapped in with one assignment,
+or refused while the current models keep serving
+([Serving](docs/serving.md#hot-reload)).
+
 Because it fails open, a stale feature store or a ranker fed the wrong inputs
 raises no errors either. Freshness gauges and a writer heartbeat cover the
 first, and PSI of every ranker feature and score against a reference stored
@@ -189,7 +194,7 @@ On Linux, `uv sync` installs PyTorch from PyPI, which is the CUDA build (about
 | Document | What it covers |
 |---|---|
 | [Design](docs/DESIGN.md) | The problem, requirements, architecture, and how the pieces fit together |
-| [Serving](docs/serving.md) | API contract, pipeline, fallback ladder, caching, deadlines, load shedding, logging, latency methodology |
+| [Serving](docs/serving.md) | API contract, pipeline, fallback ladder, caching, deadlines, load shedding, hot reload, logging, latency methodology |
 | [Data pipeline](docs/data-pipeline.md) | Event schema, ingestion guarantees, offline store, snapshots, contracts |
 | [Evaluation](docs/evaluation.md) | Labels, splits, leakage controls, metrics, gates, reproducibility |
 | [Real-data evaluation](docs/retailrocket.md) | RetailRocket: the subset, synthesized slates, results, what real data changed, cost |

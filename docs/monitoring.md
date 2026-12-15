@@ -201,9 +201,11 @@ ranking anyway; a test checks that the served order is unchanged.
 | `HighFallbackRate` | over 10% of recommendations from a fallback, for 10 min | warning |
 | `BreakerOpen` | a circuit breaker open for 5 min | warning |
 | `LatencyBudget` | recommend p99 above 50 ms, for 10 min | warning |
+| `ModelReloadRefused` | a published model refused by hot reload in the last hour | warning |
 
-The last four are the signals the operations guide already named as the ones
-I would alert on first; they are now rules.
+`RankerErrors` through `LatencyBudget` are the signals the operations guide
+already named as the ones I would alert on first; they are now rules.
+`ModelReloadRefused` belongs to [hot reload](serving.md#hot-reload).
 
 Timestamp gauges read 0 until they are first set, and a service without an
 online store never sets them, so the freshness rules drop zero-valued series
@@ -214,7 +216,7 @@ delay a day-old signal.
 
 `deploy/prometheus/alerts_test.yml` holds promtool unit tests: the writer-down
 timeline, silence without an online store, a trending feature ignored while a
-stable one fires, and a ranker error paging. `make alerts` runs them in the
+stable one fires, a ranker error paging, and a refused reload warning. `make alerts` runs them in the
 Prometheus image, and CI runs `make alerts`. A unit test checks that every
 metric a rule names is one the service exports, so a renamed metric cannot
 silently disable an alert. Docker Compose mounts the rules into Prometheus.
