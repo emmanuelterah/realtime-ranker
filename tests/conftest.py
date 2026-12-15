@@ -103,7 +103,7 @@ def _ranker(events_path: Path, root: Path, version: str, manifest: dict) -> Path
         state=FeatureState.build(events, [], as_of),
         codes=build_codes(events, {}),
         categories={},
-        manifest={**manifest, "snapshot_id": "test"},
+        manifest={**manifest, "snapshot_id": "test", "trained_through": as_of.isoformat()},
         drift=trained.reference,
     ).save(root)
     return root

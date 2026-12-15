@@ -103,3 +103,26 @@ FEATURE_NEWEST_EVENT = Gauge(
     "ranker_feature_newest_event_timestamp_seconds",
     "Event time of the newest event in the online store, as of the last item feature read",
 )
+
+ARTIFACT_DATA_TIME = Gauge(
+    "ranker_artifact_data_timestamp_seconds",
+    "Event time of the newest event a loaded artifact was built from",
+    ["artifact"],
+)
+
+FEATURE_PSI = Gauge(
+    "ranker_feature_psi",
+    "PSI of a ranker feature over the last complete drift window against its training "
+    "reference; kind is trending for features that drift by construction, else stable",
+    ["feature", "kind"],
+)
+
+SCORE_PSI = Gauge(
+    "ranker_score_psi",
+    "PSI of calibrated ranker scores over the last complete drift window against training",
+)
+
+DRIFT_WINDOWS = Counter(
+    "ranker_drift_windows_total",
+    "Drift windows completed (PSI recomputed)",
+)

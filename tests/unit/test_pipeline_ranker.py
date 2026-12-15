@@ -15,6 +15,7 @@ from ranker.ranking.diversity import diversify
 from ranker.ranking.features import RequestFeatures
 from ranker.retrieval.artifact import load, resolve
 from ranker.retrieval.retriever import Retriever
+from ranker.serving.drift import DriftMonitor
 from ranker.serving.pipeline import (
     RANKER_BUCKET,
     REASON_RANKER_ERROR,
@@ -141,3 +142,35 @@ def test_decay_comes_from_the_manifest_unless_overridden(parts) -> None:  # type
     assert overridden.category_decay == 1.0
     with pytest.raises(ValueError, match="category_decay"):
         RankingPipeline(store, "m", retriever, 20, tuned, category_decay=0.0)
+
+
+class _BrokenMonitor(DriftMonitor):
+    """A monitor whose every observation raises."""
+
+    def observe(self, x: np.ndarray, scores: np.ndarray, at: float) -> None:
+        """Raise."""
+        del x, scores, at
+        raise RuntimeError("monitor broke")
+
+
+def test_ranked_requests_feed_the_drift_monitor(parts) -> None:  # type: ignore[no-untyped-def]
+    """Each ranked request adds its candidates' rows; popularity fallbacks add nothing."""
+    store, retriever, artifact = parts
+    assert artifact.drift is not None
+    monitor = DriftMonitor(artifact.drift, window_s=3600)
+    pipeline = RankingPipeline(store, "m", retriever, 20, artifact, drift=monitor)
+    result = pipeline.recommend(CONTEXT, 10, user_id=USER, now=NOW)
+    pipeline.recommend(CONTEXT, 10, user_id="brand-new", now=NOW)
+    info = monitor.info()
+    assert info["requests_in_window"] == 1
+    assert result.candidate_count == 20
+
+
+def test_a_failing_drift_monitor_does_not_change_the_ranking(parts) -> None:  # type: ignore[no-untyped-def]
+    """Ranking with a monitor that raises serves exactly the unmonitored order."""
+    store, retriever, artifact = parts
+    broken = _BrokenMonitor(artifact.drift, window_s=1)
+    pipeline = RankingPipeline(store, "m", retriever, 20, artifact, drift=broken)
+    monitored = pipeline.recommend(CONTEXT, 10, user_id=USER, now=NOW)
+    plain = _pipeline(parts).recommend(CONTEXT, 10, user_id=USER, now=NOW)
+    assert monitored == plain

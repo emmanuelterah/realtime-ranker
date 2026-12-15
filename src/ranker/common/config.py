@@ -52,6 +52,12 @@ class Settings(BaseSettings):
     category_decay: float | None = None
     # Ranking is skipped when less than this much of the request budget remains.
     ranker_budget_ms: int = 15
+    # Drift: PSI of ranker inputs and scores over consecutive windows of this many seconds
+    # (0 turns it off). A window with fewer sampled requests than the minimum is dropped;
+    # one ranked request in ``drift_sample_every`` is sampled.
+    drift_window_s: float = 86_400.0
+    drift_min_requests: int = 100
+    drift_sample_every: int = 1
 
     # Online feature store. Empty means features and history come from the artifacts.
     features_redis_url: str = ""

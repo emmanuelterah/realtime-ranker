@@ -6,6 +6,7 @@ import hashlib
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
@@ -15,6 +16,7 @@ from ranker import __version__
 from ranker.common.config import Settings
 from ranker.common.logging import configure_logging, get_logger
 from ranker.common.metrics import (
+    ARTIFACT_DATA_TIME,
     CACHE_EVENTS,
     FALLBACK_COUNT,
     FEATURE_SOURCE,
@@ -29,6 +31,7 @@ from ranker.retrieval import als
 from ranker.retrieval.artifact import ArtifactError, load, resolve
 from ranker.retrieval.retriever import CandidateRetriever, Retriever
 from ranker.serving.cache import ResultCache, build_cache
+from ranker.serving.drift import DriftMonitor
 from ranker.serving.middleware import ObserveMiddleware
 from ranker.serving.online import OnlineFeatures, build_online_features
 from ranker.serving.pipeline import (
@@ -113,6 +116,45 @@ def load_retriever(cfg: Settings) -> CandidateRetriever | None:
     return None
 
 
+def build_drift(cfg: Settings, ranker: RankerArtifact | None) -> DriftMonitor | None:
+    """A drift monitor for ``ranker`` if it carries a reference and ``drift_window_s`` > 0."""
+    if ranker is None or ranker.drift is None or cfg.drift_window_s <= 0:
+        return None
+    return DriftMonitor(
+        ranker.drift, cfg.drift_window_s, cfg.drift_min_requests, cfg.drift_sample_every
+    )
+
+
+def _timestamp(value: object) -> float | None:
+    """Epoch seconds of an ISO 8601 string (naive means UTC); ``None`` if absent or invalid."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)).timestamp()
+
+
+def record_data_times(pipeline: RankingPipeline) -> dict[str, float]:
+    """Set the artifact data-time gauge for each loaded artifact and return the values."""
+    times = {
+        "popularity": _timestamp(pipeline.artifact_meta.get("as_of")),
+        "retrieval": (
+            _timestamp(pipeline.retriever.manifest.get("trained_through"))
+            if pipeline.retriever
+            else None
+        ),
+        "ranker": (
+            _timestamp(pipeline.ranker.manifest.get("trained_through")) if pipeline.ranker else None
+        ),
+    }
+    present = {name: ts for name, ts in times.items() if ts is not None}
+    for name, ts in present.items():
+        ARTIFACT_DATA_TIME.labels(name).set(ts)
+    return present
+
+
 router = APIRouter()
 
 
@@ -123,14 +165,17 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     store = PopularityStore.load(cfg.popularity_path, allow_missing=cfg.allow_missing_artifact)
     cache = build_cache(cfg)
     retriever = load_retriever(cfg)
+    ranker = load_ranker(cfg, retriever)
     pipeline = RankingPipeline(
         store,
         cfg.model_version,
         retriever,
         cfg.retrieval_candidates,
-        load_ranker(cfg, retriever),
+        ranker,
         category_decay=cfg.category_decay,
+        drift=build_drift(cfg, ranker),
     )
+    record_data_times(pipeline)
     online = build_online_features(cfg, pipeline)
     if online is not None:
         await online.start()
@@ -238,7 +283,15 @@ async def model_info(request: Request) -> dict[str, Any]:
             "configured_source": request.app.state.settings.candidate_source,
             **{
                 k: manifest.get(k)
-                for k in ("version", "items", "users", "dim", "factors", "snapshot_id")
+                for k in (
+                    "version",
+                    "items",
+                    "users",
+                    "dim",
+                    "factors",
+                    "snapshot_id",
+                    "trained_through",
+                )
             },
             "config_hash": manifest.get("config_hash"),
         }
@@ -253,10 +306,12 @@ async def model_info(request: Request) -> dict[str, Any]:
                 "config_hash",
                 "trees",
                 "features",
+                "trained_through",
             )
         }
         ranker["candidate_source"] = ranking_model.candidate_source(manifest)
         ranker["category_decay"] = pipeline.category_decay
+        ranker["drift"] = pipeline.drift.info() if pipeline.drift else None
     return {
         "model_version": pipeline.model_version,
         "artifact_version": pipeline.artifact_version,

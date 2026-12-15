@@ -1,4 +1,4 @@
-"""Tests for drift: binning, PSI, the training reference and time windows."""
+"""Tests for drift: binning, PSI, the training reference and the serving monitor."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import math
 
 import numpy as np
 import pytest
+from prometheus_client import REGISTRY
 
 from ranker.ranking.drift import (
     MIN_SHARE,
@@ -20,6 +21,7 @@ from ranker.ranking.drift import (
     worst,
 )
 from ranker.ranking.features import CATEGORICAL, FEATURE_NAMES
+from ranker.serving.drift import DriftMonitor
 
 
 def _rows(rng: np.random.Generator, n: int, shift: float = 0.0) -> np.ndarray:
@@ -139,3 +141,33 @@ def test_windows_close_on_time_and_drop_thin_ones() -> None:
     assert windows.current.requests == 1
     observe(200.0)
     assert observe(201.0) is None and windows.dropped == 1 and windows.closed == 1
+
+
+def test_monitor_exports_psi_when_a_window_closes() -> None:
+    """Gauges are set from each closed window, trending features labelled as such."""
+    reference = _reference()
+    monitor = DriftMonitor(reference, window_s=10.0)
+    rng = np.random.default_rng(2)
+    count = REGISTRY.get_sample_value("ranker_drift_windows_total") or 0.0
+    for at in (0.0, 1.0, 2.0):
+        monitor.observe(_rows(rng, 50, shift=2.0), rng.uniform(size=50), at)
+    assert monitor.last is None and monitor.info()["requests_in_window"] == 3
+    monitor.observe(_rows(rng, 50), rng.uniform(size=50), 11.0)
+    assert monitor.last is not None
+    assert REGISTRY.get_sample_value("ranker_drift_windows_total") == count + 1
+    labels = {"feature": "retrieval_score", "kind": "stable"}
+    gauge = REGISTRY.get_sample_value("ranker_feature_psi", labels)
+    assert gauge == pytest.approx(monitor.last.psi["retrieval_score"])
+    trending = {"feature": "item_age_days", "kind": "trending"}
+    assert REGISTRY.get_sample_value("ranker_feature_psi", trending) is not None
+    info = monitor.info()
+    assert info["requests_in_window"] == 1 and info["trending"] == ["item_age_days"]
+    assert info["last"]["max_feature_psi"] > 0.25 and info["last"]["max_feature"] != "item_age_days"
+
+
+def test_monitor_rejects_an_empty_window() -> None:
+    """A non-positive window or a sampling interval below one is a configuration error."""
+    with pytest.raises(ValueError, match="window_s"):
+        DriftMonitor(_reference(), window_s=0)
+    with pytest.raises(ValueError, match="sample_every"):
+        DriftMonitor(_reference(), window_s=1, sample_every=0)

@@ -12,6 +12,7 @@ from ranker.ranking.diversity import diversify
 from ranker.ranking.features import FeatureState, FeatureView, RequestFeatures
 from ranker.ranking.model import RankerArtifact
 from ranker.retrieval.retriever import CandidateRetriever
+from ranker.serving.drift import DriftMonitor
 from ranker.serving.popularity import PopularityStore
 
 # Fallback reasons (metric labels).
@@ -85,11 +86,13 @@ class RankingPipeline:
         ranker: RankerArtifact | None = None,
         *,
         category_decay: float | None = None,
+        drift: DriftMonitor | None = None,
     ) -> None:
         """Serve from ``retriever`` (re-ranked by ``ranker`` if given), else from ``store``.
 
         The ranker's order is diversified by ``category_decay``, or if that is ``None``
-        by the decay recorded in the ranker's manifest (1.0, off, if absent).
+        by the decay recorded in the ranker's manifest (1.0, off, if absent). Every ranked
+        request's features and scores go to ``drift`` if given.
         """
         if category_decay is not None and not 0.0 < category_decay <= 1.0:
             raise ValueError("category_decay must be in (0, 1]")
@@ -98,6 +101,7 @@ class RankingPipeline:
         self._candidates = candidates
         self._ranker = ranker if retriever else None
         self._decay_override = category_decay
+        self.drift = drift if self._ranker else None
         self._item_state: FeatureState | None = None
         if self._ranker:
             self.model_version = self._ranker.version
@@ -243,11 +247,17 @@ class RankingPipeline:
                 ts=now,
                 history=user.history if user else tuple(self._retriever.history_items(user_id)),
             )
-            raw = self._ranker.raw_scores(request, retrieved, self._view(user_id, user))
+            x = self._ranker.features(request, retrieved, self._view(user_id, user))
+            raw = self._ranker.predict(x)
             probs = self._ranker.calibrator(raw)
         except Exception:  # pylint: disable=broad-exception-caught
             get_logger().exception("ranker failed; serving retrieval order")
             return by_retrieval, source, REASON_RANKER_ERROR
+        if self.drift is not None:
+            try:
+                self.drift.observe(x, probs, now.timestamp())
+            except Exception:  # pylint: disable=broad-exception-caught
+                get_logger().exception("drift monitor failed; ranking unaffected")
         order = sorted(range(len(retrieved)), key=lambda i: (-raw[i], i))
         decay = self.category_decay
         if decay < 1.0:

@@ -461,3 +461,22 @@ def test_model_info_reports_the_category_decay(
         assert app.get("/v1/model").json()["ranker"]["category_decay"] == 0.6
         body = app.post("/v1/recommend", json={"user_id": "u_000001", "k": 5}).json()
         assert {i["source"] for i in body["items"]} == {"ranker"}
+
+
+def test_model_info_reports_drift_and_data_times(
+    settings: Settings, retrieval_dir: Path, ranker_dir: Path
+) -> None:
+    """Drift windows and artifact data times are reported; a zero window turns drift off."""
+    drift = {"drift_window_s": 1e-6, "drift_min_requests": 1}
+    with _client(settings, **_ranked(retrieval_dir, ranker_dir), **drift) as app:
+        for user in ("u_000001", "u_000002"):
+            app.post("/v1/recommend", json={"user_id": user, "k": 5})
+        ranker = app.get("/v1/model").json()["ranker"]
+        assert ranker["trained_through"] is not None
+        assert ranker["drift"]["window_s"] == 1e-6 and ranker["drift"]["windows"] == 1
+        metrics = app.get("/metrics").text
+        assert 'ranker_artifact_data_timestamp_seconds{artifact="ranker"}' in metrics
+        assert 'ranker_artifact_data_timestamp_seconds{artifact="popularity"}' in metrics
+        assert "ranker_score_psi" in metrics
+    with _client(settings, **_ranked(retrieval_dir, ranker_dir), drift_window_s=0) as app:
+        assert app.get("/v1/model").json()["ranker"]["drift"] is None
