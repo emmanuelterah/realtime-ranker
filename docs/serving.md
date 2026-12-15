@@ -351,6 +351,79 @@ stayed at 235 MB through 20 reloads that alternated between two
 retrieval-and-ranker pairs. A test checks that a replaced pipeline is garbage
 collected.
 
+### Shadow trials
+
+The checks above catch a candidate that cannot load or cannot answer. They do
+not catch one that answers differently: a training run that lost an input,
+a calibration that moved, a model that ranks the same candidates in another
+order. With `RANKER_SHADOW_REQUESTS` above 0, a candidate that passes the
+checks does not serve yet. It ranks live requests in the shadow first, and
+only a passing trial swaps it in.
+
+- **What it ranks.** After a freshly ranked, undegraded response is sent, one
+  such request in `RANKER_SHADOW_SAMPLE_EVERY` is ranked again by the candidate,
+  with the same context, exclusions, user and online user features. Cached
+  and degraded responses are skipped, since there is nothing comparable to
+  compare. The served response is never touched: the candidate runs as a
+  background task after the response has gone.
+- **What it measures.** For each request, the share of the served top k that
+  the candidate also put in its top k; all served and candidate scores; whether
+  the candidate hit an error; and its time to rank.
+- **The verdict**, after `RANKER_SHADOW_REQUESTS` requests: the candidate fails
+  if its error rate is above `RANKER_SHADOW_MAX_ERROR_RATE` (0), its mean
+  overlap is below `RANKER_SHADOW_MIN_OVERLAP` (0.5), the PSI of its scores in
+  deciles of the served scores is above `RANKER_SHADOW_MAX_SCORE_PSI` (0.25), or
+  its p99 is above `RANKER_SHADOW_MAX_P99_MS` (50). A trial still short of
+  requests after `RANKER_SHADOW_TIMEOUT_S` (1 h) fails.
+- **Afterwards.** A pass swaps the candidate in as any reload does. A fail is a
+  refusal like any other: logged, shown in `/v1/model`, counted as `rejected`,
+  and raising `ModelReloadRefused`. A newer publish during a trial replaces
+  the trial. `/v1/model` shows the running trial under `reload.shadow`.
+
+The trial judges whether a candidate behaves like the model serving now, not
+whether it is better. A deliberate change of model can fail it; the operator
+then loosens the bound for that rollout. Whether a model is better is a
+question for offline gates and, eventually, an A/B test.
+
+Shadow trials are off by default, because how long one takes depends on
+traffic: at 200 requests per second and 1 in 4 sampled, 2,000 requests take
+40 seconds; at 1 request per second they take over two hours and the trial
+times out.
+
+**What the trial sees.** I served the RetailRocket two-tower ranker as in the
+measurements above, published one candidate 10 seconds into the run, and let a
+trial of 2,000 requests run with the bounds opened wide, so that every trial
+reported its measures. The candidates were the same model under another
+version name, and three rankers built with `build_ranker` on the same snapshot
+and retrieval artifact: one with another LightGBM seed (a retrain that
+differs only by chance), one with 5 trees instead of 150 (an underfit run),
+and one built without the catalog file (a training run that silently lost
+an input). Validation NDCG@10 is from each build's own calibration window.
+
+| Candidate | Validation NDCG@10 | Overlap of the top 10 | Score PSI | Errors | Verdict at the defaults |
+|---|---:|---:|---:|---:|---|
+| Same model (1 run) | 0.669 | 1.000 | 0.000 | 0 | pass |
+| Another seed (4 runs) | 0.670 | 0.952–0.953 | 0.148–0.185 | 0 | pass |
+| 5 trees (2 runs) | 0.661 | 0.847–0.850 | 0.111–0.179 | 0 | pass |
+| No catalog (2 runs) | 0.669 | 0.836–0.838 | 0.921–0.929 | 0 | **fail**: score PSI |
+
+The measures repeat closely between runs. The catalog-less ranker is the case
+the trial is for: its validation NDCG matches the serving model's, so an
+offline gate would let it through, but without categories its calibrated
+scores sit elsewhere (PSI 0.92), and category diversity has nothing to work
+with. The score bound of 0.25 sits above every healthy retrain I measured
+(at most 0.185) and far below this one. The 5-tree ranker passes: it is only
+slightly worse, and the trial cannot tell slightly worse from different. The
+overlap bound of 0.5 is for gross failures; no candidate here came near it.
+
+**What it costs.** Ranking a sampled request again doubles the work for that
+request, on the same core. Sampling every request at 200 requests per second
+saturated the worker: in six runs the served p99 during the trial was between
+72 ms and 1.04 s (16–112 ms before it), the p50 reached 76 ms in one run, and
+one run had 4 client timeouts. Sampling 1 in 4 (the default) left serving where it was, a p50 of
+4.6–4.8 ms and a p99 of 8.7–14.2 ms during five trials, against 4.5–5.1 ms
+and 8.0–98 ms before them.
+
 ### Where artifacts come from
 
 Docker Compose mounts `./artifacts` into the API container, so running a build
@@ -447,6 +520,13 @@ The fix is more workers or replicas; the HPA in `deploy/k8s` scales on CPU.
 | `RANKER_CATEGORY_DECAY` | empty | Category diversity of the ranker's top k, in (0, 1]; 1.0 is off; empty uses the ranker artifact's |
 | `RANKER_RANKER_BUDGET_MS` | `15` | Minimum budget left for the ranker to run; below it, retrieval order is served |
 | `RANKER_RELOAD_INTERVAL_S` | `30` | Seconds between checks for newly published artifacts; 0 turns hot reload off |
+| `RANKER_SHADOW_REQUESTS` | `0` | Requests a reloaded candidate must rank in a shadow trial before it serves; 0 swaps without a trial |
+| `RANKER_SHADOW_SAMPLE_EVERY` | `4` | Shadow-rank one eligible request in this many |
+| `RANKER_SHADOW_MIN_OVERLAP` | `0.5` | Minimum mean share of the served top k that the candidate also ranks in its top k |
+| `RANKER_SHADOW_MAX_SCORE_PSI` | `0.25` | Maximum PSI of the candidate's scores against the served scores |
+| `RANKER_SHADOW_MAX_ERROR_RATE` | `0` | Maximum share of shadow requests on which the candidate hits an error |
+| `RANKER_SHADOW_MAX_P99_MS` | `50` | Maximum p99 of the candidate's ranking time |
+| `RANKER_SHADOW_TIMEOUT_S` | `3600` | A trial short of requests after this long fails |
 | `RANKER_DRIFT_WINDOW_S` | `86400` | Length of a drift window in seconds; 0 turns drift monitoring off |
 | `RANKER_DRIFT_MIN_REQUESTS` | `100` | A window with fewer sampled requests is dropped |
 | `RANKER_DRIFT_SAMPLE_EVERY` | `1` | Count one ranked request in this many |

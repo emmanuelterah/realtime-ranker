@@ -102,6 +102,8 @@ groups for the feature writer, which needs DuckDB and the Kafka client.
 | `ranker_model_reloads_total` | counter | `result` | Hot reload attempts on changed artifacts: `swapped`, `unchanged`, `rejected`, `failed` |
 | `ranker_model_reload_duration_seconds` | gauge | — | Load and check time of the last attempt |
 | `ranker_model_loaded_timestamp_seconds` | gauge | — | When the serving models were loaded, at start-up or by the last reload |
+| `ranker_shadow_requests_total` | counter | — | Requests ranked again by a shadow candidate |
+| `ranker_shadow_overlap` | gauge | — | Mean top-k overlap of the running shadow trial |
 | `ranker_ingest_events_total` | counter | `result` | Accepted, duplicate, or a rejection reason |
 | `ranker_ingest_batches_total` | counter | — | Batches written and committed |
 | `ranker_ingest_lag_seconds` | histogram | — | Ingestion time minus event time |
@@ -156,6 +158,7 @@ function without a docstring and on any import that is not at module level.
 | Producer stopped, writer alive | Features stop moving; serving is unaffected | `FeatureEventsStale` after the newest event is 90 minutes old |
 | Ranker inputs change meaning (upstream bug, new client values, retrain mismatch) | Ranks with them | `RankerFeatureDrift` naming the feature, or `RankerScoreDrift`, after the window closes |
 | A broken or incomplete artifact published while serving | Hot reload refuses it and keeps serving the current models; the same publish is not retried | `ModelReloadRefused`; `/v1/model` `reload.last_error`; error log `model reload refused` |
+| A model that loads and answers but behaves differently (with shadow trials on) | Its shadow trial fails and the current models keep serving | `ModelReloadRefused`; `reload.last_error` names the measure that failed |
 | Little budget left after retrieval | Retrieval order, not cached | `fallback_reason=ranker_skipped` |
 | Ranking raises | Global popularity, not cached | `fallback_reason=pipeline_error` |
 | Process saturated | Requests over budget skip ranking; above 256 in flight get 429 | `deadline_exceeded`, `ranker_shed_total` |

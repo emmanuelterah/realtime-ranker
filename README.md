@@ -133,7 +133,11 @@ the service keeps answering with no errors; see [Serving](docs/serving.md).
 Newly published artifacts are picked up without a restart: a candidate is
 built and smoke-tested in the background and swapped in with one assignment,
 or refused while the current models keep serving
-([Serving](docs/serving.md#hot-reload)).
+([Serving](docs/serving.md#hot-reload)). Optionally, a candidate first ranks a
+sample of live requests in the shadow and serves only if its lists and scores
+stay close to the current model's; on RetailRocket this caught a ranker
+trained without the catalog, whose validation NDCG matched the serving
+model's.
 
 Because it fails open, a stale feature store or a ranker fed the wrong inputs
 raises no errors either. Freshness gauges and a writer heartbeat cover the
