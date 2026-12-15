@@ -4,7 +4,7 @@
 	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis \
 	als ranker-als \
 	retailrocket-fetch retailrocket-data retailrocket-ingest retailrocket-evaluate retailrocket \
-	retailrocket-tune retailrocket-seeds retailrocket-als retailrocket-diverse
+	retailrocket-tune retailrocket-seeds retailrocket-als retailrocket-diverse retailrocket-drift
 
 RR := data/retailrocket
 RR_EVAL := uv run python -m ranker.training.evaluate --root $(RR)/offline \
@@ -53,6 +53,7 @@ help:
 	@echo "retailrocket-seeds    - retrieval and ranking evaluations repeated with seeds 1 and 2"
 	@echo "retailrocket-als      - ranker over ALS vs two-tower candidates, then seeds 1 and 2"
 	@echo "retailrocket-diverse  - both rankers with and without category diversity, then seeds 1 and 2"
+	@echo "retailrocket-drift    - feature and score PSI over time, online store healthy or stopped"
 
 setup:
 	uv sync
@@ -214,3 +215,6 @@ retailrocket-diverse:
 			--set als.seed=$$seed --set two_tower.seed=$$seed --set ranker.seed=$$seed \
 			--out reports/retailrocket/seeds/ranking_diverse_seed$$seed || exit 1; \
 	done
+
+retailrocket-drift:
+	uv run python scripts/drift_replay.py
