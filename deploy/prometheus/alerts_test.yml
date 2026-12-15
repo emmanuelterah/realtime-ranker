@@ -82,3 +82,23 @@ tests:
               severity: page
             exp_annotations:
               summary: "The ranker raised on 1 requests in 10 minutes"
+
+  # A refused reload warns for the hour after it; swaps do not.
+  - interval: 1m
+    input_series:
+      - series: 'ranker_model_reloads_total{instance="api-1",result="swapped"}'
+        values: "0 1 1 1 1"
+      - series: 'ranker_model_reloads_total{instance="api-1",result="rejected"}'
+        values: "0 0 0 1 1"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ModelReloadRefused
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: ModelReloadRefused
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "A published model was refused by hot reload; the previous models are still serving"
+              description: "See /v1/model reload.last_error and the 'model reload refused' log line."

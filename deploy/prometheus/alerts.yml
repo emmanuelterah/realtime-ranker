@@ -70,6 +70,14 @@ groups:
 
   - name: ranker-health
     rules:
+      - alert: ModelReloadRefused
+        expr: sum(increase(ranker_model_reloads_total{result=~"rejected|failed"}[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A published model was refused by hot reload; the previous models are still serving"
+          description: "See /v1/model reload.last_error and the 'model reload refused' log line."
+
       - alert: RankerErrors
         expr: sum(increase(ranker_fallback_total{reason="ranker_error"}[10m])) > 0
         labels:
