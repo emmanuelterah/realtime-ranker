@@ -151,3 +151,11 @@ def test_user_overlay_replaces_only_user_aggregates() -> None:
     assert overlay.surface_pop("home_feed", "i1") == view.surface_pop("home_feed", "i1")
     rows = _rows(overlay, ())
     assert set(rows[:, FEATURE_NAMES.index("user_total_positives")]) == {42}
+
+
+def test_newest_is_the_latest_event_time_whatever_the_order() -> None:
+    """``newest`` tracks the maximum event time applied, not the last one."""
+    store = MemoryFeatureStore(T0)
+    assert store.newest is None
+    store.apply_all(reversed(EVENTS))
+    assert store.newest == max(e["ts"] for e in EVENTS).timestamp()

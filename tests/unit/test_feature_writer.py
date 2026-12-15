@@ -27,9 +27,10 @@ class FakeStore:
     """The writer-facing part of ``RedisFeatureStore`` over a ``MemoryFeatureStore``."""
 
     def __init__(self) -> None:
-        """Start with no reference instant."""
+        """Start with no reference instant and no heartbeats."""
         self.ref: float | None = None
         self.memory: MemoryFeatureStore | None = None
+        self.beats: list[float] = []
 
     async def init_ref(self, default: Any) -> float:
         """Set the reference once."""
@@ -43,6 +44,10 @@ class FakeStore:
         """Apply events; the number that were new."""
         assert self.memory is not None
         return self.memory.apply_all(events)
+
+    async def heartbeat(self, at: float) -> None:
+        """Record a heartbeat."""
+        self.beats.append(at)
 
 
 def _write(path: Path, rows: list[Any]) -> None:
@@ -64,6 +69,17 @@ async def test_writer_applies_valid_events_and_skips_the_rest(tmp_path: Path) ->
     assert store.memory is not None
     user = store.memory.user("u1")
     assert user is not None and user.history == ("b", "a") and user.total == 2
+
+
+@pytest.mark.asyncio
+async def test_writer_heartbeats_at_most_once_per_interval(tmp_path: Path) -> None:
+    """Every poll within one ``heartbeat_s`` interval records a single heartbeat."""
+    path = tmp_path / "events.jsonl"
+    _write(path, EVENTS)
+    store = FakeStore()
+    writer = FeatureWriter(FileSource(path), store, Validator(), batch_size=1, heartbeat_s=3600)  # type: ignore[arg-type]
+    await writer.run()
+    assert len(store.beats) == 1
 
 
 def test_snapshot_events_are_complete_and_ordered(tmp_path: Path) -> None:

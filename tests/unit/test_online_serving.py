@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 import redis.asyncio as aioredis
+from prometheus_client import REGISTRY
 
 from ranker.common.breaker import BreakerState, CircuitBreaker
 from ranker.common.schemas import RequestContext
 from ranker.online.redis_store import RedisFeatureStore
 from ranker.online.store import MemoryFeatureStore, UserFeatures, UserOverlay
 from ranker.ranking import model as ranking_model
-from ranker.ranking.features import RequestFeatures
+from ranker.ranking.features import FeatureState, RequestFeatures
 from ranker.retrieval.artifact import load, resolve
 from ranker.retrieval.retriever import Retriever
 from ranker.serving.online import OnlineFeatures
@@ -98,3 +101,42 @@ def test_online_features_score_like_the_artifact_would(pipeline: RankingPipeline
     raw = ranker.raw_scores(request, cands, UserOverlay(store.state(NOW), 3, user.last))
     expected = [cands[i][0] for i in sorted(range(len(cands)), key=lambda i: (-raw[i], i))][:10]
     assert [i.item_id for i in result.items] == expected
+
+
+class _MemoryBackedStore:
+    """The store interface serving refreshes from, answered by a memory store."""
+
+    def __init__(self, memory: MemoryFeatureStore) -> None:
+        """Answer from ``memory``."""
+        self._memory = memory
+
+    async def state(self, as_of: Any) -> FeatureState:
+        """The memory store's state at ``as_of``."""
+        return self._memory.state(as_of)
+
+    async def freshness(self) -> tuple[float | None, float | None]:
+        """The memory store's newest event time and a fixed heartbeat."""
+        return self._memory.newest, 1_700_000_000.0
+
+    async def close(self) -> None:
+        """Nothing to close."""
+
+
+@pytest.mark.asyncio
+async def test_refresh_exports_the_newest_event_and_refresh_times(
+    pipeline: RankingPipeline,
+) -> None:
+    """A successful refresh records the newest event time, writer heartbeat and refresh time."""
+    memory = MemoryFeatureStore(NOW)
+    event = {"event_id": "e1", "event_type": "view", "user_id": "u", "item_id": "i1"}
+    memory.apply({**event, "ts": NOW - timedelta(minutes=3)})
+    online = OnlineFeatures(_MemoryBackedStore(memory), pipeline, refresh_s=60)  # type: ignore[arg-type]
+    before = time.time()
+    assert await online.refresh() is True
+    newest = (NOW - timedelta(minutes=3)).timestamp()
+    assert online.newest_event == newest and online.writer_heartbeat == 1_700_000_000.0
+    beat = REGISTRY.get_sample_value("ranker_feature_writer_heartbeat_timestamp_seconds")
+    assert beat == 1_700_000_000.0
+    assert REGISTRY.get_sample_value("ranker_feature_newest_event_timestamp_seconds") == newest
+    refreshed = REGISTRY.get_sample_value("ranker_feature_refresh_timestamp_seconds")
+    assert refreshed is not None and refreshed >= before

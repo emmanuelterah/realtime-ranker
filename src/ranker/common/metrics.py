@@ -88,3 +88,18 @@ FEATURE_STATE_AGE = Gauge(
     "ranker_feature_state_age_seconds",
     "Seconds since the item features in use were read from the online store",
 )
+
+FEATURE_REFRESHED = Gauge(
+    "ranker_feature_refresh_timestamp_seconds",
+    "Wall time of the last successful read of item features from the online store",
+)
+
+FEATURE_WRITER_HEARTBEAT = Gauge(
+    "ranker_feature_writer_heartbeat_timestamp_seconds",
+    "Wall time of the feature writer's last heartbeat, as of the last item feature read",
+)
+
+FEATURE_NEWEST_EVENT = Gauge(
+    "ranker_feature_newest_event_timestamp_seconds",
+    "Event time of the newest event in the online store, as of the last item feature read",
+)

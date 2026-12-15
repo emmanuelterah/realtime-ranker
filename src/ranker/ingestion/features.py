@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import math
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -92,13 +93,17 @@ class FeatureWriter:
         *,
         batch_size: int = BATCH,
         poll_timeout_s: float = 1.0,
+        heartbeat_s: float = 10.0,
     ) -> None:
-        """Write batches of up to ``batch_size`` messages."""
+        """Write batches of up to ``batch_size`` messages; record a heartbeat in the store at
+        most every ``heartbeat_s`` seconds, whether or not messages arrive."""
         self._source = source
         self._store = store
         self._validator = validator
         self._batch_size = batch_size
         self._poll_timeout = poll_timeout_s
+        self._heartbeat_s = heartbeat_s
+        self._beat_at = -math.inf
         self.stats = WriterStats()
 
     async def run(self, *, idle_timeout_s: float | None = None) -> WriterStats:
@@ -113,6 +118,7 @@ class FeatureWriter:
                     last_message = time.monotonic()
                     await self._write(messages)
                     self._source.commit(messages)
+                await self._beat()
                 quiet_s = time.monotonic() - last_message
                 idle = idle_timeout_s is not None and quiet_s >= idle_timeout_s
                 if self._source.exhausted or idle:
@@ -121,6 +127,12 @@ class FeatureWriter:
             self._source.close()
         get_logger().info("feature writer finished", extra={"fields": self.stats.__dict__})
         return self.stats
+
+    async def _beat(self) -> None:
+        """Write a heartbeat if ``heartbeat_s`` has passed since the last one."""
+        if time.monotonic() - self._beat_at >= self._heartbeat_s:
+            await self._store.heartbeat(time.time())
+            self._beat_at = time.monotonic()
 
     async def _write(self, messages: list[Any]) -> None:
         """Validate a batch and apply the valid events."""

@@ -3,6 +3,8 @@
     <prefix>:ref                  reference instant (epoch seconds) for every counter
     <prefix>:t:<table>            hash: item (or surface|item, locale|item) -> referenced counter
     <prefix>:first_seen           hash: item -> first event time
+    <prefix>:newest               time of the newest event applied
+    <prefix>:heartbeat            wall time of the feature writer's last poll
     <prefix>:u:<user>:h           sorted set of the last N positives, score = time
     <prefix>:u:<user>             hash: total, last
     <prefix>:seen:<event_id>      dedupe marker with a TTL
@@ -38,6 +40,8 @@ if not redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1]) then return 0 end
 local item, ts = ARGV[2], tonumber(ARGV[4])
 local first = redis.call('HGET', KEYS[4], item)
 if (not first) or tonumber(first) > ts then redis.call('HSET', KEYS[4], item, ARGV[4]) end
+local newest = redis.call('GET', KEYS[5])
+if (not newest) or tonumber(newest) < ts then redis.call('SET', KEYS[5], ARGV[4]) end
 if ARGV[6] == '1' then
   redis.call('ZADD', KEYS[2], ts, ARGV[3])
   redis.call('ZREMRANGEBYRANK', KEYS[2], 0, -(tonumber(ARGV[5]) + 1))
@@ -45,8 +49,8 @@ if ARGV[6] == '1' then
   local last = redis.call('HGET', KEYS[3], 'last')
   if (not last) or tonumber(last) < ts then redis.call('HSET', KEYS[3], 'last', ARGV[4]) end
 end
-for i = 5, #KEYS do
-  redis.call('HINCRBYFLOAT', KEYS[i], ARGV[2 * i - 3], ARGV[2 * i - 2])
+for i = 6, #KEYS do
+  redis.call('HINCRBYFLOAT', KEYS[i], ARGV[2 * i - 5], ARGV[2 * i - 4])
 end
 return 1
 """
@@ -110,6 +114,7 @@ class RedisFeatureStore:
                 self._key("u", u.user_id, "h"),
                 self._key("u", u.user_id),
                 self._key("first_seen"),
+                self._key("newest"),
                 *(self._key("t", table) for table, _, _ in u.counters),
             ]
             args: list[Any] = [
@@ -167,6 +172,19 @@ class RedisFeatureStore:
             return None
         history = tuple(_text(m).rsplit(SEP, 1)[1] for m in members)
         return UserFeatures(history, int(_text(total)), float(_text(last)))
+
+    async def heartbeat(self, at: float) -> None:
+        """Record that the writer was alive at epoch seconds ``at``."""
+        await self._client.set(self._key("heartbeat"), repr(at))
+
+    async def freshness(self) -> tuple[float | None, float | None]:
+        """(newest event time, writer heartbeat), each ``None`` if never written. Raises on
+        Redis errors."""
+        newest, beat = await self._client.mget(self._key("newest"), self._key("heartbeat"))
+        return (
+            None if newest is None else float(_text(newest)),
+            None if beat is None else float(_text(beat)),
+        )
 
     async def state(self, as_of: datetime | float) -> FeatureState:
         """Every item aggregate decayed to ``as_of``. Raises on Redis errors.

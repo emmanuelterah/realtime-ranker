@@ -13,7 +13,13 @@ import redis.asyncio as aioredis
 from ranker.common.breaker import CircuitBreaker
 from ranker.common.config import Settings
 from ranker.common.logging import get_logger
-from ranker.common.metrics import FEATURE_ERRORS, FEATURE_STATE_AGE
+from ranker.common.metrics import (
+    FEATURE_ERRORS,
+    FEATURE_NEWEST_EVENT,
+    FEATURE_REFRESHED,
+    FEATURE_STATE_AGE,
+    FEATURE_WRITER_HEARTBEAT,
+)
 from ranker.online.redis_store import RedisFeatureStore
 from ranker.online.store import UserFeatures
 from ranker.serving.pipeline import RankingPipeline
@@ -33,6 +39,8 @@ class OnlineFeatures:
         self._refresh_s = refresh_s
         self._task: asyncio.Task[None] | None = None
         self.refreshed_at: float | None = None
+        self.newest_event: float | None = None
+        self.writer_heartbeat: float | None = None
 
     async def start(self) -> None:
         """Load item aggregates once, then keep refreshing them in the background."""
@@ -40,10 +48,12 @@ class OnlineFeatures:
         self._task = asyncio.create_task(self._loop())
 
     async def refresh(self) -> bool:
-        """Replace the pipeline's item aggregates with a fresh read; ``False`` on failure."""
+        """Replace the pipeline's item aggregates, the newest event time and the writer
+        heartbeat with a fresh read; ``False`` on failure."""
         try:
             now = datetime.now(UTC)
             state = await asyncio.wait_for(self.store.state(now), timeout=REFRESH_TIMEOUT_S)
+            newest, beat = await asyncio.wait_for(self.store.freshness(), timeout=REFRESH_TIMEOUT_S)
         except Exception as exc:  # pylint: disable=broad-exception-caught
             FEATURE_ERRORS.labels("state", type(exc).__name__).inc()
             get_logger().warning(
@@ -54,6 +64,13 @@ class OnlineFeatures:
         self._pipeline.set_item_state(state)
         self.refreshed_at = time.time()
         FEATURE_STATE_AGE.set(0.0)
+        FEATURE_REFRESHED.set(self.refreshed_at)
+        if newest is not None:
+            self.newest_event = newest
+            FEATURE_NEWEST_EVENT.set(newest)
+        if beat is not None:
+            self.writer_heartbeat = beat
+            FEATURE_WRITER_HEARTBEAT.set(beat)
         return True
 
     async def _loop(self) -> None:
@@ -76,6 +93,8 @@ class OnlineFeatures:
             "ref": self.store.ref,
             "items": len(state.item_index) if state else 0,
             "refreshed_at": self.refreshed_at,
+            "newest_event": self.newest_event,
+            "writer_heartbeat": self.writer_heartbeat,
             "breaker": str(self.store.breaker.state),
         }
 

@@ -69,6 +69,9 @@ async def test_redis_matches_memory_whatever_the_order() -> None:
     try:
         assert await store.apply_many(shuffled) == len(events)
         assert await store.apply_many(shuffled[:40]) == 0
+        assert await store.freshness() == (memory.newest, None)
+        await store.heartbeat(1_700_000_000.5)
+        assert await store.freshness() == (memory.newest, 1_700_000_000.5)
         state = await store.state(AS_OF)
         for n in range(5):
             assert await store.user(f"u{n}") == memory.user(f"u{n}")

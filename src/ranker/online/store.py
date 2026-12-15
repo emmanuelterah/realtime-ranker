@@ -196,7 +196,8 @@ class OnlineView:
 
 
 class MemoryFeatureStore:
-    """In-process online store, for offline replay and tests. Deduplicates by event id."""
+    """In-process online store, for offline replay and tests. Deduplicates by event id;
+    ``newest`` is the time of the newest event applied."""
 
     def __init__(self, ref: datetime | float, history_len: int = 20) -> None:
         """Counters referenced at ``ref``; keep the last ``history_len`` positives per user."""
@@ -205,6 +206,7 @@ class MemoryFeatureStore:
         self.tables: dict[str, dict[str, float]] = {name: {} for name in TABLE_HALF_LIFE}
         self.first_seen: dict[str, float] = {}
         self.users: dict[str, _UserRecord] = {}
+        self.newest: float | None = None
         self._seen: set[str] = set()
 
     def apply(self, event: Mapping[str, Any]) -> bool:
@@ -218,6 +220,7 @@ class MemoryFeatureStore:
             values[key] = values.get(key, 0.0) + delta
         item = update.item_id
         self.first_seen[item] = min(self.first_seen.get(item, math.inf), update.ts)
+        self.newest = update.ts if self.newest is None else max(self.newest, update.ts)
         if update.positive:
             record = self.users.setdefault(update.user_id, _UserRecord())
             bisect.insort(record.entries, (update.ts, update.event_id, item))
