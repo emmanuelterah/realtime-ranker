@@ -126,3 +126,19 @@ DRIFT_WINDOWS = Counter(
     "ranker_drift_windows_total",
     "Drift windows completed (PSI recomputed)",
 )
+
+RELOADS = Counter(
+    "ranker_model_reloads_total",
+    "Hot reload attempts on changed artifacts, by result (swapped, unchanged, rejected, failed)",
+    ["result"],
+)
+
+RELOAD_DURATION = Gauge(
+    "ranker_model_reload_duration_seconds",
+    "Time the last reload attempt took to load and check its candidate",
+)
+
+MODEL_LOADED_AT = Gauge(
+    "ranker_model_loaded_timestamp_seconds",
+    "Wall time the serving models were loaded, at start-up or by the last reload",
+)

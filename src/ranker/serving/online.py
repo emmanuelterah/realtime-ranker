@@ -81,6 +81,12 @@ class OnlineFeatures:
             if self.refreshed_at is not None:
                 FEATURE_STATE_AGE.set(time.time() - self.refreshed_at)
 
+    def attach(self, pipeline: RankingPipeline) -> None:
+        """Refresh ``pipeline`` from now on, handing it the current item aggregates."""
+        if self._pipeline.item_state is not None:
+            pipeline.set_item_state(self._pipeline.item_state)
+        self._pipeline = pipeline
+
     async def user(self, user_id: str) -> UserFeatures | None:
         """The user's online features; ``None`` if absent or unavailable."""
         return await self.store.user(user_id)

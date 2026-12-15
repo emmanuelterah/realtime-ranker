@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     drift_min_requests: int = 100
     drift_sample_every: int = 1
 
+    # Seconds between checks for newly published artifacts; 0 turns hot reload off.
+    reload_interval_s: float = 30.0
+
     # Online feature store. Empty means features and history come from the artifacts.
     features_redis_url: str = ""
     features_prefix: str = "feat"

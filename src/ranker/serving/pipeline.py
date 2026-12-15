@@ -109,6 +109,11 @@ class RankingPipeline:
             self.model_version = retriever.version if retriever else model_version
 
     @property
+    def store(self) -> PopularityStore:
+        """The popularity store."""
+        return self._store
+
+    @property
     def ranker(self) -> RankerArtifact | None:
         """The loaded ranker, if any."""
         return self._ranker

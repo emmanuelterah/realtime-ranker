@@ -45,6 +45,7 @@ from ranker.serving.pipeline import (
     RecommendResult,
 )
 from ranker.serving.popularity import PopularityStore
+from ranker.serving.reload import ModelReloader
 
 RECOMMEND_PATH = "/v1/recommend"
 # Degraded results that must not be cached, so the next request retries ranking.
@@ -158,29 +159,56 @@ def record_data_times(pipeline: RankingPipeline) -> dict[str, float]:
 router = APIRouter()
 
 
-@asynccontextmanager
-async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-    """Load the artifacts and cache; close the cache on shutdown."""
-    cfg: Settings = application.state.settings
+def build_pipeline(cfg: Settings) -> RankingPipeline:
+    """A pipeline over the artifacts on disk now, without a drift monitor."""
     store = PopularityStore.load(cfg.popularity_path, allow_missing=cfg.allow_missing_artifact)
-    cache = build_cache(cfg)
     retriever = load_retriever(cfg)
-    ranker = load_ranker(cfg, retriever)
-    pipeline = RankingPipeline(
+    return RankingPipeline(
         store,
         cfg.model_version,
         retriever,
         cfg.retrieval_candidates,
-        ranker,
+        load_ranker(cfg, retriever),
         category_decay=cfg.category_decay,
-        drift=build_drift(cfg, ranker),
     )
+
+
+def install(application: FastAPI, pipeline: RankingPipeline) -> None:
+    """Make ``pipeline`` the one requests use: attach its drift monitor and the online
+    features, record its data times, then swap it in."""
+    cfg: Settings = application.state.settings
+    pipeline.drift = build_drift(cfg, pipeline.ranker)
     record_data_times(pipeline)
+    online: OnlineFeatures | None = application.state.online
+    if online is not None:
+        online.attach(pipeline)
+    application.state.pipeline = pipeline
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    """Load the artifacts and cache, start feature refresh and hot reload; stop them and
+    close the cache on shutdown."""
+    cfg: Settings = application.state.settings
+    cache = build_cache(cfg)
+    application.state.online = None
+    install(application, build_pipeline(cfg))
+    pipeline: RankingPipeline = application.state.pipeline
+    store = pipeline.store
     online = build_online_features(cfg, pipeline)
     if online is not None:
         await online.start()
-    application.state.pipeline = pipeline
     application.state.online = online
+    reloader = None
+    if cfg.reload_interval_s > 0:
+        reloader = ModelReloader(
+            cfg,
+            lambda: build_pipeline(cfg),
+            lambda: application.state.pipeline,
+            lambda candidate: install(application, candidate),
+        )
+        reloader.start()
+    application.state.reloader = reloader
     application.state.cache = cache
     application.state.started_at = time.time()
     if store.loaded:
@@ -202,6 +230,8 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        if reloader is not None:
+            await reloader.close()
         await cache.close()
         if online is not None:
             await online.close()
@@ -321,6 +351,7 @@ async def model_info(request: Request) -> dict[str, Any]:
         "retrieval": retrieval,
         "ranker": ranker,
         "features": request.app.state.online.info() if request.app.state.online else None,
+        "reload": request.app.state.reloader.info() if request.app.state.reloader else None,
     }
 
 
