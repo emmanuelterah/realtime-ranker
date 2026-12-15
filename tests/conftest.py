@@ -104,6 +104,7 @@ def _ranker(events_path: Path, root: Path, version: str, manifest: dict) -> Path
         codes=build_codes(events, {}),
         categories={},
         manifest={**manifest, "snapshot_id": "test"},
+        drift=trained.reference,
     ).save(root)
     return root
 

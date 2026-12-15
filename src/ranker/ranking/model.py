@@ -1,11 +1,13 @@
 """Ranker artifact: a LightGBM LambdaMART model, its calibration and its feature state.
 
-    <root>/<version>/{manifest.json, model.txt, calibration.npz, state.npz, vocab.json}
+    <root>/<version>/{manifest.json, model.txt, calibration.npz, state.npz, vocab.json,
+                      drift.json}
     <root>/LATEST
 
 Every file's SHA-256 is in the manifest; a mismatch, or a candidate source or
 retrieval version other than the one the ranker was trained on, refuses the load.
-A manifest without ``candidate_source`` predates ALS candidates and means two-tower.
+A manifest without ``candidate_source`` predates ALS candidates and means two-tower;
+an artifact without ``drift.json`` has no drift reference.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import numpy as np
 
 from ranker.common.artifacts import LATEST, MANIFEST, latest, publish
 from ranker.common.hashing import sha256_file
+from ranker.ranking.drift import DriftReference
 from ranker.ranking.features import (
     FEATURE_NAMES,
     HALF_LIVES_DAYS,
@@ -62,6 +65,22 @@ class RankerArtifact:
     codes: Codes
     categories: dict[str, str]
     manifest: dict[str, Any]
+    drift: DriftReference | None = None
+
+    def features(
+        self,
+        request: RequestFeatures,
+        candidates: Sequence[tuple[str, float, int]],
+        view: FeatureView | None = None,
+    ) -> np.ndarray:
+        """Feature rows, one per candidate; aggregates from ``view`` or the artifact's state."""
+        return feature_matrix(view or self.state, self.codes, self.categories, request, candidates)
+
+    def predict(self, x: np.ndarray) -> np.ndarray:
+        """Uncalibrated LambdaMART scores for feature rows ``x``."""
+        if x.size == 0:
+            return np.empty(0)
+        return np.asarray(self.booster.predict(x, num_threads=1), dtype=np.float64)
 
     def raw_scores(
         self,
@@ -73,8 +92,7 @@ class RankerArtifact:
         artifact's own state."""
         if not candidates:
             return np.empty(0)
-        x = feature_matrix(view or self.state, self.codes, self.categories, request, candidates)
-        return np.asarray(self.booster.predict(x, num_threads=1), dtype=np.float64)
+        return self.predict(self.features(request, candidates, view))
 
     def score(
         self, request: RequestFeatures, candidates: Sequence[tuple[str, float, int]]
@@ -103,6 +121,10 @@ class RankerArtifact:
             impressions_7d=s.impressions_7d,
             first_seen=s.first_seen,
         )
+        if self.drift is not None:
+            (tmp / "drift.json").write_text(
+                json.dumps(self.drift.to_json(), sort_keys=True), encoding="utf-8"
+            )
         users = sorted(s.user_total)
         (tmp / "vocab.json").write_text(
             json.dumps(
@@ -185,6 +207,10 @@ def load(
     )
     with np.load(directory / "calibration.npz") as z:
         calibrator = Calibrator(z["x"], z["y"])
+    drift = None
+    if "drift.json" in manifest.get("files", {}):
+        raw = json.loads((directory / "drift.json").read_text(encoding="utf-8"))
+        drift = DriftReference.from_json(raw)
     return RankerArtifact(
         version=manifest["version"],
         booster=lgb.Booster(model_file=str(directory / "model.txt")),
@@ -193,4 +219,5 @@ def load(
         codes=Codes(vocab["codes"]),
         categories=vocab["categories"],
         manifest=manifest,
+        drift=drift,
     )

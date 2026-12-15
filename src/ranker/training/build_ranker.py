@@ -142,6 +142,7 @@ def main(argv: list[str] | None = None) -> None:
             "features": cfg.ranker.features,
             "diagnostics": trained.diagnostics,
         },
+        drift=trained.reference,
     )
     directory = artifact.save(args.out)
     loaded = load(directory, retrieval_version=retriever.version, source=args.source)

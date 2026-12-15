@@ -22,6 +22,7 @@ from sklearn.isotonic import IsotonicRegression
 
 from ranker.online.store import MemoryFeatureStore
 from ranker.ranking.diversity import diversify
+from ranker.ranking.drift import DriftReference
 from ranker.ranking.features import (
     CATEGORICAL,
     FEATURE_NAMES,
@@ -192,11 +193,12 @@ class GroupedRows:
 
 @dataclass
 class TrainedRanker:
-    """A trained booster with its calibration and training diagnostics."""
+    """A trained booster with its calibration, drift reference and training diagnostics."""
 
     booster: lgb.Booster
     calibrator: Calibrator
     diagnostics: dict[str, Any]
+    reference: DriftReference
 
 
 def lgb_params(cfg: RankerConfig) -> dict[str, Any]:
@@ -238,8 +240,8 @@ def lgb_datasets(train: GroupedRows, valid: GroupedRows) -> tuple[lgb.Dataset, l
 
 
 def train_ranker(train: GroupedRows, valid: GroupedRows, cfg: RankerConfig) -> TrainedRanker:
-    """Train ``cfg.n_estimators`` trees on ``train``, then fit isotonic calibration on
-    ``valid``."""
+    """Train ``cfg.n_estimators`` trees on ``train``, then fit isotonic calibration and the
+    drift reference on ``valid`` (with ``train`` as the older rows for its trend)."""
     dtrain, dvalid = lgb_datasets(train, valid)
     evals: dict[str, Any] = {}
     booster = lgb.train(
@@ -270,7 +272,9 @@ def train_ranker(train: GroupedRows, valid: GroupedRows, cfg: RankerConfig) -> T
         "importance_gain": {FEATURE_NAMES[i]: round(float(gain[i]), 3) for i in order},
         "mean_abs_shap": {FEATURE_NAMES[i]: round(float(shap[i]), 6) for i in order},
     }
-    return TrainedRanker(booster, calibrator, diagnostics)
+    scores = calibrator(np.asarray(raw, dtype=np.float64))
+    reference = DriftReference.fit(valid.x, scores, older=train.x)
+    return TrainedRanker(booster, calibrator, diagnostics, reference)
 
 
 def split_by_time(
@@ -378,19 +382,31 @@ class RankerModel:
             )
         return train_rows, valid_rows
 
-    def scored(self, request: EvalRequest) -> list[tuple[str, float, float]] | None:
-        """(item, raw score, calibrated probability) for each candidate, best first."""
+    def candidate_rows(
+        self, request: EvalRequest, source: FeatureSource | None = None
+    ) -> tuple[list[str], np.ndarray, np.ndarray] | None:
+        """Candidates in retrieval order, their feature rows and raw scores; features from
+        ``source`` or the fitted one. ``None`` without candidates."""
         assert self.retriever is not None and self.source is not None and self.trained is not None
         hits = self.retriever.candidates(request, self._cfg.ranker.candidates)
         if not hits:
             return None
         cands = [(item, score, rank) for rank, (item, score) in enumerate(hits, start=1)]
-        view, rf = self.source.features(request)
+        view, rf = (source or self.source).features(request)
         x = feature_matrix(view, self.codes, self._categories, rf, cands)
         raw = np.asarray(self.trained.booster.predict(x, num_threads=1), dtype=np.float64)
+        return [item for item, _, _ in cands], x, raw
+
+    def scored(self, request: EvalRequest) -> list[tuple[str, float, float]] | None:
+        """(item, raw score, calibrated probability) for each candidate, best first."""
+        rows = self.candidate_rows(request)
+        if rows is None:
+            return None
+        assert self.trained is not None
+        items, _, raw = rows
         probs = self.trained.calibrator(raw)
-        order = sorted(range(len(cands)), key=lambda i: (-raw[i], i))
-        return [(cands[i][0], float(raw[i]), float(probs[i])) for i in order]
+        order = sorted(range(len(items)), key=lambda i: (-raw[i], i))
+        return [(items[i], float(raw[i]), float(probs[i])) for i in order]
 
     def rank(self, request: EvalRequest, k: int) -> list[str]:
         """Top ``k`` re-ranked candidates; fallback when there is no usable history."""

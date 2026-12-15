@@ -83,3 +83,21 @@ def test_missing_pointer_is_refused(tmp_path: Path) -> None:
     """No LATEST means no ranker."""
     with pytest.raises(RankerArtifactError):
         resolve(tmp_path)
+
+
+def test_drift_reference_round_trips(ranker_dir: Path) -> None:
+    """The saved drift reference loads with the same bins for every feature."""
+    loaded = load(resolve(ranker_dir))
+    assert loaded.drift is not None
+    assert len(loaded.drift.features) == len(loaded.manifest["features"])
+    assert loaded.drift.rows > 0
+
+
+def test_artifact_without_a_drift_reference_still_loads(ranker_dir: Path, tmp_path: Path) -> None:
+    """An artifact saved before drift references loads with ``drift`` set to ``None``."""
+    copy = _copy(ranker_dir, tmp_path)
+    (copy / "drift.json").unlink()
+    manifest = json.loads((copy / "manifest.json").read_text(encoding="utf-8"))
+    del manifest["files"]["drift.json"]
+    (copy / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert load(copy).drift is None
