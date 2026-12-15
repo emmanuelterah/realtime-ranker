@@ -61,6 +61,16 @@ class Settings(BaseSettings):
 
     # Seconds between checks for newly published artifacts; 0 turns hot reload off.
     reload_interval_s: float = 30.0
+    # Shadow scoring of a reloaded candidate before it serves: the number of requests it
+    # must rank (0 swaps without a trial), one in ``shadow_sample_every`` offered, and the
+    # bounds it must meet. A trial short of requests after the timeout fails.
+    shadow_requests: int = 0
+    shadow_sample_every: int = 4
+    shadow_min_overlap: float = 0.5
+    shadow_max_score_psi: float = 0.25
+    shadow_max_error_rate: float = 0.0
+    shadow_max_p99_ms: float = 50.0
+    shadow_timeout_s: float = 3600.0
 
     # Online feature store. Empty means features and history come from the artifacts.
     features_redis_url: str = ""

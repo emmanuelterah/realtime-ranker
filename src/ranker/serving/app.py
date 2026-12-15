@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from ranker import __version__
@@ -46,6 +46,7 @@ from ranker.serving.pipeline import (
 )
 from ranker.serving.popularity import PopularityStore
 from ranker.serving.reload import ModelReloader
+from ranker.serving.shadow import ShadowCriteria
 
 RECOMMEND_PATH = "/v1/recommend"
 # Degraded results that must not be cached, so the next request retries ranking.
@@ -173,6 +174,21 @@ def build_pipeline(cfg: Settings) -> RankingPipeline:
     )
 
 
+def shadow_criteria(cfg: Settings) -> ShadowCriteria | None:
+    """The shadow trial a reloaded candidate must pass; ``None`` if ``shadow_requests`` is 0."""
+    if cfg.shadow_requests <= 0:
+        return None
+    return ShadowCriteria(
+        requests=cfg.shadow_requests,
+        sample_every=cfg.shadow_sample_every,
+        min_overlap=cfg.shadow_min_overlap,
+        max_score_psi=cfg.shadow_max_score_psi,
+        max_error_rate=cfg.shadow_max_error_rate,
+        max_p99_ms=cfg.shadow_max_p99_ms,
+        timeout_s=cfg.shadow_timeout_s,
+    )
+
+
 def install(application: FastAPI, pipeline: RankingPipeline) -> None:
     """Make ``pipeline`` the one requests use: attach its drift monitor and the online
     features, record its data times, then swap it in."""
@@ -206,6 +222,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             lambda: build_pipeline(cfg),
             lambda: application.state.pipeline,
             lambda candidate: install(application, candidate),
+            shadow_criteria(cfg),
         )
         reloader.start()
     application.state.reloader = reloader
@@ -410,9 +427,13 @@ def _rank(
 
 @router.post(RECOMMEND_PATH, response_model=RecommendResponse)
 async def recommend(
-    req: RecommendRequest, request: Request, response: Response
+    req: RecommendRequest, request: Request, response: Response, background: BackgroundTasks
 ) -> RecommendResponse:
-    """Ranked items from cache, else the pipeline; global popularity on error or deadline."""
+    """Ranked items from cache, else the pipeline; global popularity on error or deadline.
+
+    A freshly ranked, undegraded response may also be ranked by a shadow candidate after
+    it is sent.
+    """
     cfg: Settings = request.app.state.settings
     pipeline: RankingPipeline = request.app.state.pipeline
     cache: ResultCache = request.app.state.cache
@@ -449,6 +470,13 @@ async def recommend(
             and time.perf_counter() < deadline
         ):
             await cache.set(key, _to_cache(result))
+        reloader: ModelReloader | None = request.app.state.reloader
+        trial = reloader.trial if reloader else None
+        undegraded = result.fallback_reason not in FALLBACK_NOT_CACHED
+        if trial is not None and undegraded and trial.wants():
+            background.add_task(
+                trial.observe, req.context, req.k, req.exclude_items, req.user_id, user, result
+            )
 
     elapsed_ms = (time.perf_counter() - started) * 1000
     RECOMMEND_LATENCY.observe(elapsed_ms / 1000)

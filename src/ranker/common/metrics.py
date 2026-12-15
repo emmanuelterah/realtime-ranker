@@ -142,3 +142,13 @@ MODEL_LOADED_AT = Gauge(
     "ranker_model_loaded_timestamp_seconds",
     "Wall time the serving models were loaded, at start-up or by the last reload",
 )
+
+SHADOW_REQUESTS = Counter(
+    "ranker_shadow_requests_total",
+    "Requests ranked by a shadow candidate after the served response was sent",
+)
+
+SHADOW_OVERLAP = Gauge(
+    "ranker_shadow_overlap",
+    "Mean share of served top-k items the current shadow candidate also ranked in its top k",
+)
