@@ -40,6 +40,9 @@ jobs:
       - name: Types
         run: uv run mypy
 
+      - name: Alert rules
+        run: make alerts
+
       - name: Tests
         env:
           RANKER_REDIS_IT: redis://localhost:6379/15

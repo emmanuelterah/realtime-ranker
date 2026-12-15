@@ -1,0 +1,106 @@
+# Alert rules for the ranker. Thresholds and their measurements: docs/monitoring.md.
+# Rule tests: deploy/prometheus/alerts_test.yml (promtool test rules).
+# Timestamp gauges read 0 until first set (and stay 0 without an online store), so
+# `> 0` drops those series before ages are computed.
+
+groups:
+  - name: ranker-freshness
+    rules:
+      - alert: FeatureWriterDown
+        expr: time() - max(ranker_feature_writer_heartbeat_timestamp_seconds > 0) > 120
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Feature writer has not written a heartbeat for over 2 minutes"
+          description: "Online features are no longer updated; serving keeps the last item refresh and reads users from Redis as they were."
+
+      - alert: ItemFeaturesNotRefreshed
+        expr: time() - min(ranker_feature_refresh_timestamp_seconds > 0) > 300
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "A replica has not read item features from the online store for over 5 minutes"
+          description: "The replica is ranking with item aggregates older than ten refresh intervals."
+
+      - alert: ItemFeatureReadsFailing
+        expr: sum(increase(ranker_feature_errors_total{op="state"}[10m])) >= 3
+        labels:
+          severity: warning
+        annotations:
+          summary: "Item feature reads from the online store failed {{ $value | printf \"%.0f\" }} times in 10 minutes"
+          description: "Also covers a replica whose first read failed, which has no refresh time to age."
+
+      - alert: FeatureEventsStale
+        expr: time() - max(ranker_feature_newest_event_timestamp_seconds > 0) > 3600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No new event has reached the online store for over 90 minutes"
+          description: "The writer is alive but nothing new is arriving: check the producer and the topic."
+
+      - alert: ArtifactDataOld
+        expr: time() - max by (artifact) (ranker_artifact_data_timestamp_seconds) > 7 * 86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "The {{ $labels.artifact }} artifact was built from data over 7 days old"
+          description: "Retrain and redeploy; the model has not seen the last week of behaviour."
+
+  - name: ranker-drift
+    rules:
+      - alert: RankerFeatureDrift
+        expr: max by (feature) (ranker_feature_psi{kind="stable"}) > 0.6
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ranker input {{ $labels.feature }} has drifted from training (PSI {{ $value | printf \"%.2f\" }})"
+          description: "PSI over the last 24 h window is above 0.6, twice the highest value healthy RetailRocket traffic reached."
+
+      - alert: RankerScoreDrift
+        expr: max(ranker_score_psi) > 0.15
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ranker scores have drifted from training (PSI {{ $value | printf \"%.2f\" }})"
+          description: "Calibrated scores over the last 24 h window differ from the calibration rows."
+
+  - name: ranker-health
+    rules:
+      - alert: RankerErrors
+        expr: sum(increase(ranker_fallback_total{reason="ranker_error"}[10m])) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: "The ranker raised on {{ $value | printf \"%.0f\" }} requests in 10 minutes"
+
+      - alert: HighFallbackRate
+        expr: |
+          sum(rate(ranker_fallback_total[5m]))
+            / sum(rate(ranker_requests_total{endpoint="/v1/recommend"}[5m])) > 0.10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Over 10% of recommendations come from a fallback path"
+
+      - alert: BreakerOpen
+        expr: max by (breaker) (ranker_cache_breaker_state) == 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The {{ $labels.breaker }} circuit breaker has been open for 5 minutes"
+
+      - alert: LatencyBudget
+        expr: |
+          histogram_quantile(0.99,
+            sum by (le) (rate(ranker_request_latency_seconds_bucket{endpoint="/v1/recommend"}[5m]))) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p99 recommend latency is above the 50 ms budget"

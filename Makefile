@@ -1,4 +1,5 @@
-.PHONY: help setup data popularity serve test test-fast lint type loadtest docker-up docker-down deploy \
+.PHONY: help setup data popularity serve test test-fast lint type alerts loadtest docker-up \
+	docker-down deploy \
 	ingest snapshot contracts evaluate pipeline kafka-produce kafka-ingest test-kafka \
 	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis \
 	als ranker-als \
@@ -17,6 +18,7 @@ help:
 	@echo "test        - run unit + integration tests"
 	@echo "lint        - ruff, pylint and code rules (docstrings, top-level imports)"
 	@echo "type        - mypy"
+	@echo "alerts      - promtool tests of the Prometheus alert rules (needs docker)"
 	@echo "loadtest    - run the asyncio load generator"
 	@echo "docker-up   - start the local stack (redis, redpanda, minio, mlflow, api)"
 	@echo "docker-down - stop the local stack"
@@ -80,6 +82,10 @@ lint:
 
 type:
 	uv run mypy
+
+alerts:
+	docker run --rm -v "$(CURDIR)/deploy/prometheus:/rules:ro" --entrypoint promtool \
+		prom/prometheus:v3.1.0 test rules /rules/alerts_test.yml
 
 loadtest:
 	uv run python scripts/loadtest.py --url http://localhost:8000/v1/recommend --rps 200 --duration 15

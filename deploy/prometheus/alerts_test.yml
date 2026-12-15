@@ -1,0 +1,84 @@
+# promtool test rules deploy/prometheus/alerts_test.yml (run by `make alerts` and CI)
+
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # Heartbeat advances for 5 minutes, then stops at 300 s: 180 s old at minute 8,
+  # pending for 2 minutes, firing at minute 10.
+  - interval: 1m
+    input_series:
+      - series: 'ranker_feature_writer_heartbeat_timestamp_seconds{instance="api-1"}'
+        values: "0+60x5 300x10"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: FeatureWriterDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: FeatureWriterDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: "Feature writer has not written a heartbeat for over 2 minutes"
+              description: "Online features are no longer updated; serving keeps the last item refresh and reads users from Redis as they were."
+
+  # Without an online store the gauges stay at 0 and no freshness alert fires.
+  - interval: 1m
+    input_series:
+      - series: 'ranker_feature_writer_heartbeat_timestamp_seconds{instance="api-1"}'
+        values: "0x30"
+      - series: 'ranker_feature_refresh_timestamp_seconds{instance="api-1"}'
+        values: "0x30"
+      - series: 'ranker_feature_newest_event_timestamp_seconds{instance="api-1"}'
+        values: "0x30"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: FeatureWriterDown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: ItemFeaturesNotRefreshed
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: FeatureEventsStale
+        exp_alerts: []
+
+  # A trending feature far over the threshold is ignored; a stable one fires at once.
+  - interval: 1m
+    input_series:
+      - series: 'ranker_feature_psi{instance="api-1",feature="item_age_days",kind="trending"}'
+        values: "5x10"
+      - series: 'ranker_feature_psi{instance="api-1",feature="user_hours_since_last",kind="stable"}'
+        values: "0.1x4 5x5"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RankerFeatureDrift
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: RankerFeatureDrift
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              feature: user_hours_since_last
+            exp_annotations:
+              summary: "Ranker input user_hours_since_last has drifted from training (PSI 5.00)"
+              description: "PSI over the last 24 h window is above 0.6, twice the highest value healthy RetailRocket traffic reached."
+
+  # One ranker error in the last 10 minutes pages.
+  - interval: 1m
+    input_series:
+      - series: 'ranker_fallback_total{instance="api-1",reason="ranker_error"}'
+        values: "0 0 0 1 1 1"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: RankerErrors
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: RankerErrors
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: "The ranker raised on 1 requests in 10 minutes"
