@@ -41,6 +41,15 @@ groups:
           summary: "No new event has reached the online store for over 90 minutes"
           description: "The writer is alive but nothing new is arriving: check the producer and the topic."
 
+      - alert: ArtifactSyncFailing
+        expr: time() - min by (kind) (ranker_sync_success_timestamp_seconds > 0) > 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The {{ $labels.kind }} artifact has not been pulled from object storage for over 10 minutes"
+          description: "Servers keep the last version they pulled; new publishes are not reaching them. See the 'artifact pull failed' log line of the sync sidecar."
+
       - alert: ArtifactDataOld
         expr: time() - max by (artifact) (ranker_artifact_data_timestamp_seconds) > 7 * 86400
         for: 1h

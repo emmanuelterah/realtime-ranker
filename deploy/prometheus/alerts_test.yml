@@ -120,3 +120,23 @@ tests:
       - eval_time: 3m
         alertname: ModelReloadRefused
         exp_alerts: []
+
+  # Ranker pulls stop succeeding at 5 minutes: the last success is over 10 minutes
+  # old from minute 16, and the alert fires 5 minutes later.
+  - interval: 1m
+    input_series:
+      - series: 'ranker_sync_success_timestamp_seconds{instance="sync-1",kind="ranker"}'
+        values: "0+60x5 300x20"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ArtifactSyncFailing
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: ArtifactSyncFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              kind: ranker
+            exp_annotations:
+              summary: "The ranker artifact has not been pulled from object storage for over 10 minutes"
+              description: "Servers keep the last version they pulled; new publishes are not reaching them. See the 'artifact pull failed' log line of the sync sidecar."
