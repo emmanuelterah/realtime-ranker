@@ -102,3 +102,21 @@ tests:
             exp_annotations:
               summary: "A published model was refused by hot reload; the previous models are still serving"
               description: "See /v1/model reload.last_error and the 'model reload refused' log line."
+
+  # A rollback warns; it is not counted as a refused reload.
+  - interval: 1m
+    input_series:
+      - series: 'ranker_model_reloads_total{instance="api-1",result="rolled_back"}'
+        values: "0 0 1 1"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ModelRolledBack
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Newly swapped-in models breached a guardrail on probation and were rolled back"
+              description: "The previous models are serving again and the publish will not be retried; see /v1/model reload.last_error and the 'models rolled back' log line."
+      - eval_time: 3m
+        alertname: ModelReloadRefused
+        exp_alerts: []
