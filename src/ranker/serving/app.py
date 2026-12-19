@@ -21,6 +21,7 @@ from ranker.common.metrics import (
     FALLBACK_COUNT,
     FEATURE_SOURCE,
     ITEMS_RETURNED,
+    MODEL_INFO,
     RECOMMEND_LATENCY,
 )
 from ranker.common.schemas import RankedItem, RecommendRequest, RecommendResponse
@@ -46,7 +47,7 @@ from ranker.serving.pipeline import (
 )
 from ranker.serving.popularity import PopularityStore
 from ranker.serving.probation import GuardCriteria
-from ranker.serving.reload import ModelReloader
+from ranker.serving.reload import ModelReloader, versions
 from ranker.serving.shadow import ShadowCriteria
 
 RECOMMEND_PATH = "/v1/recommend"
@@ -209,10 +210,14 @@ def guard_criteria(cfg: Settings) -> GuardCriteria | None:
 
 def install(application: FastAPI, pipeline: RankingPipeline) -> None:
     """Make ``pipeline`` the one requests use: attach its drift monitor and the online
-    features, record its data times, then swap it in."""
+    features, record its data times and versions, then swap it in."""
     cfg: Settings = application.state.settings
     pipeline.drift = build_drift(cfg, pipeline.ranker)
     record_data_times(pipeline)
+    MODEL_INFO.clear()
+    for component, version in versions(pipeline).items():
+        if version is not None:
+            MODEL_INFO.labels(component, version).set(1)
     online: OnlineFeatures | None = application.state.online
     if online is not None:
         online.attach(pipeline)

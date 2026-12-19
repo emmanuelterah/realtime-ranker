@@ -201,6 +201,12 @@ def test_the_api_serves_the_swapped_models(cfg: Settings) -> None:
         model = client.get("/v1/model").json()
         assert model["ranker"]["version"] == "ranker-test-4"
         assert model["reload"]["last_result"] == "swapped"
+        info = REGISTRY.get_sample_value(
+            "ranker_model_info", {"component": "ranker", "version": "ranker-test-4"}
+        )
+        assert info == 1.0
+        old = {"component": "ranker", "version": "ranker-test"}
+        assert REGISTRY.get_sample_value("ranker_model_info", old) is None
         body = client.post("/v1/recommend", json={"user_id": "u_000001", "k": 5}).json()
         assert body["model_version"] == "ranker-test-4"
     with TestClient(create_app(cfg.model_copy(update={"reload_interval_s": 0}))) as client:

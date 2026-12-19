@@ -176,3 +176,9 @@ SYNC_SUCCESS = Gauge(
     "Wall time of the last pull of a kind that did not fail",
     ["kind"],
 )
+
+MODEL_INFO = Gauge(
+    "ranker_model_info",
+    "1 for each component and version the serving pipeline uses",
+    ["component", "version"],
+)
