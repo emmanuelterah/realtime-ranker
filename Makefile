@@ -1,4 +1,4 @@
-.PHONY: help setup data popularity serve test test-fast lint type alerts loadtest docker-up \
+.PHONY: help setup data popularity serve test test-fast lint type alerts dashboards loadtest docker-up \
 	docker-down deploy publish-artifacts \
 	ingest snapshot contracts evaluate pipeline kafka-produce kafka-ingest test-kafka \
 	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis \
@@ -18,7 +18,8 @@ help:
 	@echo "test        - run unit + integration tests"
 	@echo "lint        - ruff, pylint and code rules (docstrings, top-level imports)"
 	@echo "type        - mypy"
-	@echo "alerts      - promtool tests of the Prometheus alert rules (needs docker)"
+	@echo "alerts      - promtool tests of the alert rules and a syntax check of every dashboard query (needs docker)"
+	@echo "dashboards  - regenerate the Grafana dashboards from scripts/build_dashboards.py"
 	@echo "publish-artifacts - publish ./artifacts to object storage (SYNC_ENV=local: Compose MinIO)"
 	@echo "loadtest    - run the asyncio load generator"
 	@echo "docker-up   - start the local stack (redis, redpanda, minio, mlflow, api)"
@@ -100,6 +101,12 @@ publish-artifacts:
 alerts:
 	docker run --rm -v "$(CURDIR)/deploy/prometheus:/rules:ro" --entrypoint promtool \
 		prom/prometheus:v3.1.0 test rules /rules/alerts_test.yml
+	uv run python scripts/build_dashboards.py --rules build/dashboard-queries.yml
+	docker run --rm -v "$(CURDIR)/build:/rules:ro" --entrypoint promtool \
+		prom/prometheus:v3.1.0 check rules /rules/dashboard-queries.yml
+
+dashboards:
+	uv run python scripts/build_dashboards.py
 
 loadtest:
 	uv run python scripts/loadtest.py --url http://localhost:8000/v1/recommend --rps 200 --duration 15

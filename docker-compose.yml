@@ -164,6 +164,8 @@ services:
       - prometheus
     volumes:
       - grafana-data:/var/lib/grafana
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards/ranker:ro
 
 volumes:
   features-data:
