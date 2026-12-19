@@ -152,3 +152,9 @@ SHADOW_OVERLAP = Gauge(
     "ranker_shadow_overlap",
     "Mean share of served top-k items the current shadow candidate also ranked in its top k",
 )
+
+LOOP_LAG = Histogram(
+    "ranker_event_loop_lag_seconds",
+    "How late the event loop woke from a 50 ms sleep: the wait a new request would have",
+    buckets=(0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5),
+)

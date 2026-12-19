@@ -71,6 +71,21 @@ class Settings(BaseSettings):
     shadow_max_error_rate: float = 0.0
     shadow_max_p99_ms: float = 50.0
     shadow_timeout_s: float = 3600.0
+    # Probation after a reload swaps in new models: for ``rollback_probation_s`` seconds
+    # (0 turns it off) their freshly ranked requests are compared with the last
+    # ``rollback_baseline_requests`` of the models they replaced, and those are swapped
+    # back if, after ``rollback_min_requests``, a guardrail is breached. Event-loop lag,
+    # sampled every 50 ms, is compared before and after the swap the same way, from
+    # ``rollback_lag_after_s`` on without waiting for the minimum requests.
+    rollback_probation_s: float = 300.0
+    rollback_min_requests: int = 500
+    rollback_max_error_rate: float = 0.01
+    rollback_max_degraded_increase: float = 0.05
+    rollback_max_p99_ratio: float = 2.0
+    rollback_min_p99_ms: float = 50.0
+    rollback_min_lag_ms: float = 100.0
+    rollback_lag_after_s: float = 5.0
+    rollback_baseline_requests: int = 2000
 
     # Online feature store. Empty means features and history come from the artifacts.
     features_redis_url: str = ""

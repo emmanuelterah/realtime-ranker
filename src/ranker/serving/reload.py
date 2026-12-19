@@ -8,7 +8,9 @@ assignment; requests already running finish on the pipeline they started with.
 A candidate that fails to load, lacks a component the serving pipeline has, or
 fails the smoke test is rejected, and the current pipeline keeps serving. With
 shadow criteria, a candidate that passes these checks first ranks live requests
-in a ``ShadowTrial`` and is swapped in only if the trial passes.
+in a ``ShadowTrial`` and is swapped in only if the trial passes. With guard
+criteria, swapped-in models then serve on ``Probation``, and the replaced ones
+are swapped back if a guardrail is breached.
 """
 
 from __future__ import annotations
@@ -27,11 +29,14 @@ from ranker.common.logging import get_logger
 from ranker.common.metrics import MODEL_LOADED_AT, RELOAD_DURATION, RELOADS
 from ranker.common.schemas import RequestContext
 from ranker.serving.pipeline import ERROR_REASONS, RankingPipeline
+from ranker.serving.probation import GuardCriteria, LoopLag, Probation, RecentRequests
 from ranker.serving.shadow import ShadowCriteria, ShadowTrial
 
 Signature = tuple[object, ...]
 SMOKE_USERS = 20
 SMOKE_K = 10
+# Probation is judged at least this often, whatever the reload interval.
+PROBATION_CHECK_S = 1.0
 
 
 def _stat(path: Path) -> tuple[int, int] | None:
@@ -95,7 +100,8 @@ def smoke_test(pipeline: RankingPipeline) -> str | None:
 
 class ModelReloader:
     """Polls the artifacts every ``interval_s`` and swaps in a checked new pipeline, after a
-    shadow trial if ``shadow`` criteria are given."""
+    shadow trial if ``shadow`` criteria are given, and on probation under ``guard`` if
+    given."""
 
     def __init__(
         self,
@@ -104,12 +110,18 @@ class ModelReloader:
         current: Callable[[], RankingPipeline],
         swap: Callable[[RankingPipeline], None],
         shadow: ShadowCriteria | None = None,
+        guard: GuardCriteria | None = None,
     ) -> None:
         """Build candidates with ``build``, compare with ``current()``, install with
         ``swap``; the artifacts on disk now are taken as the ones serving."""
         self._cfg = cfg
         self._criteria = shadow
+        self._guard = guard
         self.trial: ShadowTrial | None = None
+        self.probation: Probation | None = None
+        self._recent = RecentRequests(guard.baseline_requests) if guard else None
+        self.lag = LoopLag() if guard else None
+        self._lag_task: asyncio.Task[None] | None = None
         self._build = build
         self._current = current
         self._swap = swap
@@ -125,21 +137,36 @@ class ModelReloader:
         MODEL_LOADED_AT.set(self.loaded_at)
 
     def start(self) -> None:
-        """Start polling in the background."""
+        """Start polling, and sampling loop lag if there is a probation, in the background."""
         self._task = asyncio.create_task(self._loop())
+        if self.lag is not None:
+            self._lag_task = asyncio.create_task(self.lag.run())
 
     async def _loop(self) -> None:
-        """Check forever; cancelled at shutdown."""
+        """Check forever, every second while on probation; cancelled at shutdown."""
         while True:
-            await asyncio.sleep(self._cfg.reload_interval_s)
+            interval = self._cfg.reload_interval_s
+            if self.probation is not None:
+                interval = min(interval, PROBATION_CHECK_S)
+            await asyncio.sleep(interval)
             await self.check()
 
+    def observe(self, version: str, reason: str | None, latency_ms: float) -> None:
+        """Record a freshly ranked request for baselines and any running probation."""
+        if self._recent is not None:
+            self._recent.add(version, reason, latency_ms)
+        if self.probation is not None:
+            self.probation.observe(version, reason, latency_ms)
+
     async def check(self) -> str:
-        """Reload if the artifacts changed since the last load or rejection and the change
-        was already seen by the previous check; conclude a running shadow trial. Returns
-        ``idle``, ``pending``, ``unchanged``, ``shadowing``, ``swapped``, ``rejected`` or
-        ``failed``."""
+        """Judge a running probation; otherwise reload if the artifacts changed since the
+        last load or rejection and the change was already seen by the previous check, and
+        conclude a running shadow trial. Returns ``idle``, ``pending``, ``unchanged``,
+        ``shadowing``, ``swapped``, ``rejected``, ``failed``, ``probation``, ``kept`` or
+        ``rolled_back``."""
         self.checked_at = time.time()
+        if self.probation is not None:
+            return self._judge(self.probation)
         signature = await asyncio.to_thread(artifact_signature, self._cfg)
         if self.trial is not None:
             if signature == self.trial.signature:
@@ -179,7 +206,7 @@ class ModelReloader:
                 extra={"fields": {"from": versions(current), "to": versions(candidate)}},
             )
             return self._finish("shadowing", signature, duration, None)
-        self._install(current, candidate)
+        self._install(current, candidate, signature)
         return self._finish("swapped", signature, duration, None)
 
     def _conclude(self, trial: ShadowTrial) -> str:
@@ -191,11 +218,45 @@ class ModelReloader:
         if not verdict.passed:
             return self._finish("rejected", trial.signature, trial.load_s, verdict.reason)
         get_logger().info("shadow trial passed", extra={"fields": {"result": verdict.reason}})
-        self._install(self._current(), trial.candidate)
+        self._install(self._current(), trial.candidate, trial.signature)
         return self._finish("swapped", trial.signature, trial.load_s, None)
 
-    def _install(self, current: RankingPipeline, candidate: RankingPipeline) -> None:
-        """Swap ``candidate`` in for ``current``."""
+    def _judge(self, probation: Probation) -> str:
+        """Keep the probation's models once it passes; swap the previous ones back if it
+        fails."""
+        verdict = probation.verdict()
+        if verdict is None:
+            return "probation"
+        self.probation = None
+        result = "kept" if verdict.passed else "rolled_back"
+        RELOADS.labels(result).inc()
+        self.last_result, self.last_error = result, None if verdict.passed else verdict.reason
+        fields = {"result": verdict.reason, "summary": probation.summary()}
+        if verdict.passed:
+            get_logger().info("probation passed", extra={"fields": fields})
+            return result
+        self._swap(probation.previous)
+        self.loaded_at = time.time()
+        MODEL_LOADED_AT.set(self.loaded_at)
+        self._signature, self._rejected = probation.previous_signature, probation.signature
+        get_logger().error("models rolled back", extra={"fields": fields})
+        return result
+
+    def _install(
+        self, current: RankingPipeline, candidate: RankingPipeline, signature: Signature
+    ) -> None:
+        """Swap ``candidate`` (published as ``signature``) in for ``current``, on probation
+        if guard criteria are set."""
+        if self._guard is not None and self._recent is not None:
+            self.probation = Probation(
+                current,
+                self._signature,
+                candidate,
+                signature,
+                self._recent.of(current.model_version),
+                self._guard,
+                lag=self.lag,
+            )
         self._swap(candidate)
         self.loaded_at = time.time()
         MODEL_LOADED_AT.set(self.loaded_at)
@@ -241,11 +302,13 @@ class ModelReloader:
             "last_error": self.last_error,
             "last_duration_s": self.last_duration_s,
             "shadow": self.trial.summary() if self.trial else None,
+            "probation": self.probation.summary() if self.probation else None,
         }
 
     async def close(self) -> None:
-        """Stop polling."""
-        if self._task is not None:
-            self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
+        """Stop polling and sampling."""
+        for task in (self._task, self._lag_task):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task

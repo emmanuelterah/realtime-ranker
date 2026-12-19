@@ -45,6 +45,7 @@ from ranker.serving.pipeline import (
     RecommendResult,
 )
 from ranker.serving.popularity import PopularityStore
+from ranker.serving.probation import GuardCriteria
 from ranker.serving.reload import ModelReloader
 from ranker.serving.shadow import ShadowCriteria
 
@@ -189,6 +190,23 @@ def shadow_criteria(cfg: Settings) -> ShadowCriteria | None:
     )
 
 
+def guard_criteria(cfg: Settings) -> GuardCriteria | None:
+    """The probation swapped-in models serve under; ``None`` if ``rollback_probation_s`` is 0."""
+    if cfg.rollback_probation_s <= 0:
+        return None
+    return GuardCriteria(
+        probation_s=cfg.rollback_probation_s,
+        min_requests=cfg.rollback_min_requests,
+        max_error_rate=cfg.rollback_max_error_rate,
+        max_degraded_increase=cfg.rollback_max_degraded_increase,
+        max_p99_ratio=cfg.rollback_max_p99_ratio,
+        min_p99_ms=cfg.rollback_min_p99_ms,
+        min_lag_ms=cfg.rollback_min_lag_ms,
+        lag_after_s=cfg.rollback_lag_after_s,
+        baseline_requests=cfg.rollback_baseline_requests,
+    )
+
+
 def install(application: FastAPI, pipeline: RankingPipeline) -> None:
     """Make ``pipeline`` the one requests use: attach its drift monitor and the online
     features, record its data times, then swap it in."""
@@ -223,6 +241,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             lambda: application.state.pipeline,
             lambda candidate: install(application, candidate),
             shadow_criteria(cfg),
+            guard_criteria(cfg),
         )
         reloader.start()
     application.state.reloader = reloader
@@ -432,11 +451,12 @@ async def recommend(
     """Ranked items from cache, else the pipeline; global popularity on error or deadline.
 
     A freshly ranked, undegraded response may also be ranked by a shadow candidate after
-    it is sent.
+    it is sent; every freshly ranked one is recorded for reload probation.
     """
     cfg: Settings = request.app.state.settings
     pipeline: RankingPipeline = request.app.state.pipeline
     cache: ResultCache = request.app.state.cache
+    reloader: ModelReloader | None = request.app.state.reloader
     if not pipeline.ready:
         raise HTTPException(status_code=503, detail="no model artifact loaded")
 
@@ -470,7 +490,6 @@ async def recommend(
             and time.perf_counter() < deadline
         ):
             await cache.set(key, _to_cache(result))
-        reloader: ModelReloader | None = request.app.state.reloader
         trial = reloader.trial if reloader else None
         undegraded = result.fallback_reason not in FALLBACK_NOT_CACHED
         if trial is not None and undegraded and trial.wants():
@@ -480,6 +499,8 @@ async def recommend(
 
     elapsed_ms = (time.perf_counter() - started) * 1000
     RECOMMEND_LATENCY.observe(elapsed_ms / 1000)
+    if cached is None and reloader is not None:
+        reloader.observe(pipeline.model_version, result.fallback_reason, elapsed_ms)
     ITEMS_RETURNED.observe(len(result.items))
     if result.fallback_reason:
         FALLBACK_COUNT.labels(result.fallback_reason).inc()
