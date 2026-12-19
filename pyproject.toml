@@ -25,6 +25,8 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "pylint>=3.3",
+    "moto[s3,server]>=5.0",
+    "boto3-stubs[s3]>=1.35",
 ]
 # Ingestion, offline store and evaluation. Not installed in the serving image.
 offline = [
@@ -34,6 +36,11 @@ offline = [
     # Windows ships no IANA time-zone database; DuckDB and pyarrow need it for UTC.
     "tzdata>=2024.1",
 ]
+# Publishing artifacts to, and pulling them from, object storage. Not installed in the
+# serving image; the sync image adds it.
+sync = [
+    "boto3>=1.35",
+]
 
 # Model training. Not installed in the serving image.
 train = [
@@ -42,7 +49,7 @@ train = [
 ]
 
 [tool.uv]
-default-groups = ["dev", "offline", "train"]
+default-groups = ["dev", "offline", "train", "sync"]
 
 [build-system]
 requires = ["hatchling"]
