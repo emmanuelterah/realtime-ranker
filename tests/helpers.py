@@ -8,6 +8,9 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from prometheus_client import Counter, Gauge, Histogram
+
+from ranker.common import metrics
 from ranker.ingestion.dead_letter import FileDeadLetter
 from ranker.ingestion.runner import IngestionRunner
 from ranker.ingestion.sources import FileSource
@@ -78,3 +81,20 @@ class PipelineHolder:
     def swap(self, pipeline: RankingPipeline) -> None:
         """Serve ``pipeline`` from now on."""
         self.pipeline = pipeline
+
+
+SERIES_SUFFIXES = {
+    "counter": ("_total",),
+    "histogram": ("_bucket", "_sum", "_count"),
+    "gauge": ("",),
+}
+
+
+def exported_series() -> set[str]:
+    """Every series name the service's Prometheus metrics export."""
+    names: set[str] = set()
+    for value in vars(metrics).values():
+        if isinstance(value, Counter | Gauge | Histogram):
+            for family in value.describe():
+                names.update(family.name + s for s in SERIES_SUFFIXES[family.type])
+    return names

@@ -7,28 +7,16 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from prometheus_client import Counter, Gauge, Histogram
 
-from ranker.common import metrics
+from helpers import exported_series
 
 RULES = Path(__file__).parents[2] / "deploy" / "prometheus"
-SUFFIXES = {"counter": ("_total",), "histogram": ("_bucket", "_sum", "_count"), "gauge": ("",)}
 
 
 def _rules() -> list[dict[str, Any]]:
     """Every alerting rule in ``alerts.yml``."""
     raw = yaml.safe_load((RULES / "alerts.yml").read_text(encoding="utf-8"))
     return [rule for group in raw["groups"] for rule in group["rules"]]
-
-
-def _exported() -> set[str]:
-    """Every series name the service's metrics export."""
-    names = set()
-    for value in vars(metrics).values():
-        if isinstance(value, Counter | Gauge | Histogram):
-            for family in value.describe():
-                names.update(family.name + s for s in SUFFIXES[family.type])
-    return names
 
 
 def test_every_rule_has_a_severity_and_a_summary() -> None:
@@ -42,7 +30,7 @@ def test_every_rule_has_a_severity_and_a_summary() -> None:
 
 def test_rules_only_reference_exported_metrics() -> None:
     """Every ``ranker_*`` series in an expression, outside label values, is exported."""
-    exported = _exported()
+    exported = exported_series()
     expressions = [re.sub(r'"[^"]*"', "", rule["expr"]) for rule in _rules()]
     used = {name for expr in expressions for name in re.findall(r"ranker_[a-z_]+", expr)}
     assert used and used <= exported, used - exported
