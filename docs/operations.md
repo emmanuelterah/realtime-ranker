@@ -104,6 +104,7 @@ groups for the feature writer, which needs DuckDB and the Kafka client.
 | `ranker_model_loaded_timestamp_seconds` | gauge | — | When the serving models were loaded, at start-up or by the last reload |
 | `ranker_shadow_requests_total` | counter | — | Requests ranked again by a shadow candidate |
 | `ranker_shadow_overlap` | gauge | — | Mean top-k overlap of the running shadow trial |
+| `ranker_event_loop_lag_seconds` | histogram | — | How late the event loop woke from a 50 ms sleep (sampled while hot reload has probation on) |
 | `ranker_ingest_events_total` | counter | `result` | Accepted, duplicate, or a rejection reason |
 | `ranker_ingest_batches_total` | counter | — | Batches written and committed |
 | `ranker_ingest_lag_seconds` | histogram | — | Ingestion time minus event time |
@@ -118,7 +119,7 @@ do not serve them yet, so Prometheus only scrapes the API.
 Docker Compose: freshness (writer heartbeat, item refresh, newest event,
 artifact age), drift (feature and score PSI), and service health (any
 `ranker_error`, fallback rate above 10%, an open breaker, p99 above the 50 ms
-budget, a refused reload). [Monitoring](monitoring.md) explains each signal, the thresholds and
+budget, a refused reload, a rollback). [Monitoring](monitoring.md) explains each signal, the thresholds and
 the replay that measured them. `make alerts` runs the promtool tests in
 `deploy/prometheus/alerts_test.yml`.
 
@@ -159,6 +160,7 @@ function without a docstring and on any import that is not at module level.
 | Ranker inputs change meaning (upstream bug, new client values, retrain mismatch) | Ranks with them | `RankerFeatureDrift` naming the feature, or `RankerScoreDrift`, after the window closes |
 | A broken or incomplete artifact published while serving | Hot reload refuses it and keeps serving the current models; the same publish is not retried | `ModelReloadRefused`; `/v1/model` `reload.last_error`; error log `model reload refused` |
 | A model that loads and answers but behaves differently (with shadow trials on) | Its shadow trial fails and the current models keep serving | `ModelReloadRefused`; `reload.last_error` names the measure that failed |
+| A swapped-in model that errors, degrades or overloads the worker | Probation swaps the previous models back, within seconds for an overloaded worker | `ModelRolledBack`; `reload.last_error`; error log `models rolled back` |
 | Little budget left after retrieval | Retrieval order, not cached | `fallback_reason=ranker_skipped` |
 | Ranking raises | Global popularity, not cached | `fallback_reason=pipeline_error` |
 | Process saturated | Requests over budget skip ranking; above 256 in flight get 429 | `deadline_exceeded`, `ranker_shed_total` |

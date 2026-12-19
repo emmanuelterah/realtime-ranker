@@ -137,7 +137,9 @@ or refused while the current models keep serving
 sample of live requests in the shadow and serves only if its lists and scores
 stay close to the current model's; on RetailRocket this caught a ranker
 trained without the catalog, whose validation NDCG matched the serving
-model's.
+model's. After a swap, the new models serve on probation with the old ones kept
+in memory: a ranker that overloaded the worker was rolled back 5 to 7 seconds
+after it went live.
 
 Because it fails open, a stale feature store or a ranker fed the wrong inputs
 raises no errors either. Freshness gauges and a writer heartbeat cover the

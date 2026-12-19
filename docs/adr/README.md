@@ -28,3 +28,4 @@ things change, so the reasoning stays visible.
 | [0019](0019-freshness-and-drift-monitoring.md) | Freshness timestamps and in-process PSI drift with alert rules | Accepted |
 | [0020](0020-hot-reload.md) | Hot reload by polling, with a settle period, checks and one-assignment swaps | Accepted |
 | [0021](0021-shadow-trials.md) | Shadow trials that gate a reloaded model on live traffic | Accepted |
+| [0022](0022-probation-and-rollback.md) | Probation with automatic rollback, judged on request outcomes and event-loop lag | Accepted |

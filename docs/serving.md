@@ -424,6 +424,71 @@ one run had 4 client timeouts. Sampling 1 in 4 (the default) left serving where 
 4.6–4.8 ms and a p99 of 8.7–14.2 ms during five trials, against 4.5–5.1 ms
 and 8.0–98 ms before them.
 
+### Probation and rollback
+
+Some problems only show once a model serves all the traffic: a ranker that is
+fine on twenty smoke requests and on a sample in the shadow, but too slow for
+the worker at full load, or one that raises for users the sample missed. So
+after every swap the new models are on probation for `RANKER_ROLLBACK_PROBATION_S`
+(300 s by default; 0 turns it off), and the replaced pipeline stays in memory
+until it ends.
+
+- **The baseline.** Every freshly ranked request (cache hits are left out, since
+  every key misses right after a swap) is recorded with its model version,
+  fallback reason and handler latency. At a swap, the last 2,000 requests of
+  the serving version are the baseline.
+- **Loop lag.** Handler latency starts when the request reaches the
+  application, so it cannot see requests waiting for an overloaded event loop.
+  A background task sleeps 50 ms and records how late it wakes; that lag is the
+  wait a new request would have. Samples from before the swap are its
+  baseline, and it is exported as `ranker_event_loop_lag_seconds`.
+- **The guardrails.** The new models fail probation if their error rate
+  (`ranker_error`, `retrieval_error`, `pipeline_error`) exceeds 1%; their
+  degraded rate (`deadline_exceeded`, `ranker_skipped`) exceeds the baseline's
+  by more than 5 points; their handler p99 exceeds both twice the baseline's and
+  50 ms; or the loop-lag p99 exceeds both twice the baseline's and 100 ms. The
+  request guardrails wait for 500 requests. Loop lag is judged from 5 seconds
+  after the swap without waiting, because an overloaded worker completes few
+  requests, and waiting for them would delay the rollback that relieves it.
+- **Rolling back.** On a breach the replaced pipeline is swapped straight back,
+  the publish is refused as if it had failed its checks (so it is not retried),
+  `ranker_model_reloads_total{result="rolled_back"}` counts it, and the
+  `ModelRolledBack` alert fires. `/v1/model` shows a running probation under
+  `reload.probation`, with both sides' measures.
+- **Passing.** Once the probation time is up, the new models are kept and the
+  old ones released. With fewer than 500 requests by then there is too little to
+  judge, and the models are kept with a note in the log.
+
+While a probation runs, the reloader checks every second, whatever
+`RANKER_RELOAD_INTERVAL_S` is, and newer publishes wait until it ends.
+
+**What it catches.** As in the measurements above, one worker on one core
+served the RetailRocket models with the result cache off, with the probation
+shortened to 60 seconds. At 200 requests per second this worker now ran close
+to saturation even before any swap (loop-lag p99 between 87 and 556 ms across
+three runs), which made before-and-after comparisons meaningless, so I loaded
+it at 100. Twenty seconds in, I published one of three candidates: the
+other-seed ranker from the shadow measurements, and two rankers whose scores
+are identical to the serving one's but which cost more, made by repeating its
+150 trees 4 or 20 times with every leaf value divided by 4 or 20. On 100 rows of
+random inputs they take 3.2 and 58 ms to predict, against 0.75 ms.
+
+| Candidate | Runs | Outcome | Handler p99, baseline → probation | Loop-lag p99, baseline → probation |
+|---|---:|---|---:|---:|
+| Another seed | 2 | kept after 60 s | 5.1–6.5 → 5.1–5.3 ms | 4.9–8.4 → 4.4–5.8 ms |
+| 4× the trees | 1 | kept after 60 s | 5.2 → 7.2 ms | 12.4 → 7.1 ms |
+| 20× the trees | 2 | rolled back after 7 s and 5 s | 6.7–8.2 → 59–66 ms | 7.4–25.7 → 1,011–1,574 ms |
+
+The 20× ranker saturates the worker: requests queue, and clients wait seconds.
+It was rolled back on loop lag alone, after 196 and 158 requests. From the
+publish until clients were back under 50 ms took 9 to 10 seconds, with 148 and
+111 requests timing out at the client's 2 s limit. A first version that waited
+for 500 requests before judging anything rolled the same ranker back only
+after 18 seconds; clients were over 50 ms for 33 seconds, with 333 timeouts.
+The 4× ranker made ranking slower but stayed well inside the guardrails at
+this load, and was kept: probation guards against harm to serving, not against
+a model that costs more but still fits.
+
 ### Where artifacts come from
 
 Docker Compose mounts `./artifacts` into the API container, so running a build
@@ -527,6 +592,15 @@ The fix is more workers or replicas; the HPA in `deploy/k8s` scales on CPU.
 | `RANKER_SHADOW_MAX_ERROR_RATE` | `0` | Maximum share of shadow requests on which the candidate hits an error |
 | `RANKER_SHADOW_MAX_P99_MS` | `50` | Maximum p99 of the candidate's ranking time |
 | `RANKER_SHADOW_TIMEOUT_S` | `3600` | A trial short of requests after this long fails |
+| `RANKER_ROLLBACK_PROBATION_S` | `300` | Seconds swapped-in models are on probation, with the replaced ones kept to roll back to; 0 turns it off |
+| `RANKER_ROLLBACK_MIN_REQUESTS` | `500` | Requests before the request guardrails judge anything |
+| `RANKER_ROLLBACK_MAX_ERROR_RATE` | `0.01` | Maximum share of requests hitting an error |
+| `RANKER_ROLLBACK_MAX_DEGRADED_INCREASE` | `0.05` | Maximum rise in the share of degraded responses over the baseline |
+| `RANKER_ROLLBACK_MAX_P99_RATIO` | `2.0` | Handler and loop-lag p99 breach above this multiple of their baselines, if also above their floors |
+| `RANKER_ROLLBACK_MIN_P99_MS` | `50` | Floor for the handler p99 guardrail |
+| `RANKER_ROLLBACK_MIN_LAG_MS` | `100` | Floor for the loop-lag guardrail |
+| `RANKER_ROLLBACK_LAG_AFTER_S` | `5` | Loop lag is judged from this long after the swap, without waiting for requests |
+| `RANKER_ROLLBACK_BASELINE_REQUESTS` | `2000` | Requests of the replaced models kept as the baseline |
 | `RANKER_DRIFT_WINDOW_S` | `86400` | Length of a drift window in seconds; 0 turns drift monitoring off |
 | `RANKER_DRIFT_MIN_REQUESTS` | `100` | A window with fewer sampled requests is dropped |
 | `RANKER_DRIFT_SAMPLE_EVERY` | `1` | Count one ranked request in this many |
