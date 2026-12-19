@@ -41,6 +41,31 @@ USER app
 CMD ["python", "-m", "ranker.ingestion.features", "--help"]
 
 
+# Artifact sync: core plus boto3, pulling published artifacts into a shared directory.
+# Build with --target sync; runs as an init container and a sidecar next to the API.
+FROM python:3.12-slim AS sync
+
+COPY --from=ghcr.io/astral-sh/uv:0.13.0 /uv /uvx /bin/
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-default-groups --group sync --no-install-project
+COPY README.md ./
+COPY src ./src
+RUN uv sync --frozen --no-default-groups --group sync \
+    && useradd --create-home --uid 10001 app \
+    && mkdir -p /srv/artifacts && chown app:app /srv/artifacts
+
+ENV PATH="/app/.venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1
+USER app
+EXPOSE 9100
+CMD ["python", "-m", "ranker.sync.pull"]
+
+
 FROM python:3.12-slim AS runtime
 
 # LightGBM links against the GNU OpenMP runtime.

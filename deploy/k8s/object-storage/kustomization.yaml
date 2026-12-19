@@ -1,0 +1,13 @@
+# The base deployment with artifacts pulled from object storage instead of baked into
+# the image: kubectl apply -k deploy/k8s/object-storage
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ranker
+resources:
+  - ../
+patches:
+  - path: configmap-patch.yaml
+  - path: deployment-patch.yaml
+images:
+  - name: ghcr.io/yourorg/realtime-ranker-sync
+    newTag: 0.1.0

@@ -1,0 +1,77 @@
+# sync-init fills the shared volume before the API starts (a pod whose bucket cannot
+# be read does not start); the sync sidecar keeps pulling, and the API's hot reload
+# picks up what it writes. Bucket credentials come from the ranker-sync secret.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ranker-api
+  namespace: ranker
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: sync-init
+          image: ghcr.io/yourorg/realtime-ranker-sync:0.1.0
+          command: ["python", "-m", "ranker.sync.pull", "--once"]
+          envFrom:
+            - configMapRef:
+                name: ranker-config
+            - secretRef:
+                name: ranker-sync
+                optional: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: artifacts
+              mountPath: /srv/artifacts
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: api
+          volumeMounts:
+            - name: artifacts
+              mountPath: /srv/artifacts
+              readOnly: true
+        - name: sync
+          image: ghcr.io/yourorg/realtime-ranker-sync:0.1.0
+          command: ["python", "-m", "ranker.sync.pull"]
+          ports:
+            - name: sync-metrics
+              containerPort: 9100
+          envFrom:
+            - configMapRef:
+                name: ranker-config
+            - secretRef:
+                name: ranker-sync
+                optional: true
+          resources:
+            requests:
+              cpu: 20m
+              memory: 96Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: artifacts
+              mountPath: /srv/artifacts
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: artifacts
+          emptyDir:
+            sizeLimit: 2Gi

@@ -1,0 +1,73 @@
+# Serve artifacts pulled from MinIO instead of the ./artifacts mount.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.objectstore.yml up -d minio minio-init
+#   make publish-artifacts SYNC_ENV=local     # publish ./artifacts to MinIO
+#   docker compose -f docker-compose.yml -f docker-compose.objectstore.yml up --build
+#
+# sync-init fills the served-artifacts volume before the API starts; sync then pulls
+# every RANKER_SYNC_INTERVAL_S and the API's hot reload picks up what it writes.
+
+x-sync-env: &sync-env
+  RANKER_SYNC_BUCKET: ranker-artifacts
+  RANKER_SYNC_ENDPOINT_URL: http://minio:9000
+  RANKER_SYNC_INTERVAL_S: "10"
+  AWS_ACCESS_KEY_ID: minioadmin
+  AWS_SECRET_ACCESS_KEY: minioadmin
+  RANKER_POPULARITY_PATH: /srv/artifacts/popularity.json
+  RANKER_RETRIEVAL_DIR: /srv/artifacts/retrieval
+  RANKER_ALS_DIR: /srv/artifacts/als
+  RANKER_RANKER_DIR: /srv/artifacts/ranker
+  RANKER_ALS_RANKER_DIR: /srv/artifacts/ranker_als
+
+services:
+  minio-init:
+    image: minio/mc:RELEASE.2024-11-21T17-21-54Z
+    depends_on:
+      - minio
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        until mc alias set local http://minio:9000 minioadmin minioadmin; do sleep 1; done
+        && mc mb --ignore-existing local/ranker-artifacts
+
+  sync-init:
+    build:
+      context: .
+      target: sync
+    command: ["python", "-m", "ranker.sync.pull", "--once"]
+    environment: *sync-env
+    volumes:
+      - served-artifacts:/srv/artifacts
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+
+  sync:
+    build:
+      context: .
+      target: sync
+    environment: *sync-env
+    ports:
+      - "9100:9100"
+    volumes:
+      - served-artifacts:/srv/artifacts
+    depends_on:
+      sync-init:
+        condition: service_completed_successfully
+
+  api:
+    environment:
+      RANKER_POPULARITY_PATH: /srv/artifacts/popularity.json
+      RANKER_RETRIEVAL_DIR: /srv/artifacts/retrieval
+      RANKER_ALS_DIR: /srv/artifacts/als
+      RANKER_RANKER_DIR: /srv/artifacts/ranker
+      RANKER_ALS_RANKER_DIR: /srv/artifacts/ranker_als
+    volumes:
+      - served-artifacts:/srv/artifacts:ro
+    depends_on:
+      sync-init:
+        condition: service_completed_successfully
+
+volumes:
+  served-artifacts:

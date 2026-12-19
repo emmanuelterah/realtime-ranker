@@ -191,6 +191,11 @@ jobs:
           docker build --target jobs -t realtime-ranker-jobs:ci .
           docker run --rm realtime-ranker-jobs:ci
 
+      - name: Build the sync image
+        run: |
+          docker build --target sync -t realtime-ranker-sync:ci .
+          docker run --rm realtime-ranker-sync:ci python -m ranker.sync.pull --help
+
       - name: Container smoke test
         run: |
           docker run -d --name ranker -p 8000:8000 realtime-ranker:ci

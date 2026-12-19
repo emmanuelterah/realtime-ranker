@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ranker-config
+  namespace: ranker
+data:
+  RANKER_POPULARITY_PATH: /srv/artifacts/popularity.json
+  RANKER_RETRIEVAL_DIR: /srv/artifacts/retrieval
+  RANKER_ALS_DIR: /srv/artifacts/als
+  RANKER_RANKER_DIR: /srv/artifacts/ranker
+  RANKER_ALS_RANKER_DIR: /srv/artifacts/ranker_als
+  RANKER_SYNC_BUCKET: ranker-artifacts
+  RANKER_SYNC_PREFIX: ranker/
+  RANKER_SYNC_INTERVAL_S: "30"
+  RANKER_SYNC_KEEP_VERSIONS: "3"

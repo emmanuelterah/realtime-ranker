@@ -10,3 +10,9 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: ["api:8000"]
+
+  # The artifact puller, present only with docker-compose.objectstore.yml.
+  - job_name: ranker-sync
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["sync:9100"]
