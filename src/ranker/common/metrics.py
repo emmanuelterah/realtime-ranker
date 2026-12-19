@@ -158,3 +158,21 @@ LOOP_LAG = Histogram(
     "How late the event loop woke from a 50 ms sleep: the wait a new request would have",
     buckets=(0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5),
 )
+
+SYNC_RUNS = Counter(
+    "ranker_sync_pulls_total",
+    "Artifact pulls from object storage by kind and result (updated, unchanged, absent, failed)",
+    ["kind", "result"],
+)
+
+SYNC_BYTES = Counter(
+    "ranker_sync_bytes_total",
+    "Bytes of pulled artifact files, downloaded or copied from a local version with the same hash",
+    ["kind", "source"],
+)
+
+SYNC_SUCCESS = Gauge(
+    "ranker_sync_success_timestamp_seconds",
+    "Wall time of the last pull of a kind that did not fail",
+    ["kind"],
+)

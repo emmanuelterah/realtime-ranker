@@ -1,5 +1,5 @@
 .PHONY: help setup data popularity serve test test-fast lint type alerts loadtest docker-up \
-	docker-down deploy \
+	docker-down deploy publish-artifacts \
 	ingest snapshot contracts evaluate pipeline kafka-produce kafka-ingest test-kafka \
 	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis \
 	als ranker-als \
@@ -19,6 +19,7 @@ help:
 	@echo "lint        - ruff, pylint and code rules (docstrings, top-level imports)"
 	@echo "type        - mypy"
 	@echo "alerts      - promtool tests of the Prometheus alert rules (needs docker)"
+	@echo "publish-artifacts - publish ./artifacts to object storage (SYNC_ENV=local: Compose MinIO)"
 	@echo "loadtest    - run the asyncio load generator"
 	@echo "docker-up   - start the local stack (redis, redpanda, minio, mlflow, api)"
 	@echo "docker-down - stop the local stack"
@@ -83,6 +84,18 @@ lint:
 
 type:
 	uv run mypy
+
+# Publish every local artifact to the bucket in RANKER_SYNC_*; SYNC_ENV=local targets the
+# MinIO in Docker Compose.
+SYNC_LOCAL = RANKER_SYNC_ENDPOINT_URL=http://localhost:9000 \
+	AWS_ACCESS_KEY_ID=minioadmin AWS_SECRET_ACCESS_KEY=minioadmin
+PUBLISH = $(if $(filter local,$(SYNC_ENV)),$(SYNC_LOCAL)) uv run python -m ranker.sync.publish
+
+publish-artifacts:
+	$(PUBLISH) popularity artifacts/popularity.json
+	@for kind in retrieval als ranker ranker_als; do \
+		if [ -f artifacts/$$kind/LATEST ]; then $(PUBLISH) $$kind artifacts/$$kind || exit 1; fi; \
+	done
 
 alerts:
 	docker run --rm -v "$(CURDIR)/deploy/prometheus:/rules:ro" --entrypoint promtool \
