@@ -24,7 +24,7 @@ make loadtest            # 200 RPS for 15 s against the running API
 | MinIO | 9000, 9001 | Object storage, reserved for artifacts and snapshots |
 | MLflow 2.17 | 5000 | Experiment tracking, reserved for training runs |
 | Prometheus 3.1 | 9090 | Scrapes `/metrics` every 5 s |
-| Grafana 11.4 | 3000 | Dashboards over Prometheus |
+| Grafana 11.4 | 3000 | Serving, features-and-drift and releases dashboards, provisioned from `deploy/grafana/` ([Monitoring](monitoring.md#dashboards)) |
 
 The compose API waits for Redis to be healthy and reports healthy itself only
 once `/readyz` returns 200.
@@ -60,7 +60,8 @@ groups for the feature writer, which needs DuckDB and the Kafka client. A third,
 | `test`, `test-fast` | Full suite; the suite without slow tests |
 | `lint` | ruff, pylint and the code-rule checker |
 | `type` | mypy |
-| `alerts` | promtool unit tests of the alert rules, in the Prometheus image (needs Docker) |
+| `alerts` | promtool unit tests of the alert rules and a syntax check of every dashboard query, in the Prometheus image (needs Docker) |
+| `dashboards` | Regenerate the Grafana dashboards from `scripts/build_dashboards.py` |
 | `loadtest` | Open-loop load test |
 | `ingest`, `snapshot`, `contracts`, `evaluate` | The data pipeline, one step each |
 | `pipeline` | `data` through `evaluate` |
@@ -111,6 +112,7 @@ groups for the feature writer, which needs DuckDB and the Kafka client. A third,
 | `ranker_sync_pulls_total` | counter | `kind`, `result` | Artifact pulls by the sync sidecar: `updated`, `unchanged`, `absent`, `failed` |
 | `ranker_sync_bytes_total` | counter | `kind`, `source` | Bytes of pulled files, `downloaded` or `reused` from a local version |
 | `ranker_sync_success_timestamp_seconds` | gauge | `kind` | Last pull of a kind that did not fail |
+| `ranker_model_info` | gauge | `component`, `version` | 1 for each version the serving pipeline uses |
 | `ranker_ingest_events_total` | counter | `result` | Accepted, duplicate, or a rejection reason |
 | `ranker_ingest_batches_total` | counter | — | Batches written and committed |
 | `ranker_ingest_lag_seconds` | histogram | — | Ingestion time minus event time |
