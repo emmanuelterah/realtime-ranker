@@ -108,14 +108,33 @@ Pods carry `prometheus.io/scrape` annotations for `/metrics` on port 8000.
 
 ## Artifacts and rollback
 
-Today the artifacts are baked into the image, so an image tag identifies a
-model and rolling back the Deployment rolls back the model with it. That is
-simple and atomic, but every retrain needs a new image.
+The base manifests bake the artifacts into the image, so an image tag identifies
+a model and rolling back the Deployment rolls back the model with it. That is
+simple and atomic, but every retrain needs a new image, and hot reload never
+has anything to reload.
 
-The next step is to decouple them: the build job uploads the artifact to
-object storage under its version, the ConfigMap names that version, and an
-init container downloads and verifies it into an `emptyDir` before the API
-starts. Rolling back then means changing one ConfigMap value.
+The overlay in `object-storage/` pulls them from an S3-compatible bucket
+instead ([how it works](../../docs/serving.md#where-artifacts-come-from)):
+
+```bash
+docker build --target sync -t ghcr.io/<you>/realtime-ranker-sync:0.1.0 .
+docker push ghcr.io/<you>/realtime-ranker-sync:0.1.0
+kubectl create secret generic ranker-sync -n ranker \
+  --from-literal=AWS_ACCESS_KEY_ID='<key>' --from-literal=AWS_SECRET_ACCESS_KEY='<secret>'
+make publish-artifacts           # with RANKER_SYNC_* and AWS credentials for the bucket
+kubectl apply -k deploy/k8s/object-storage
+```
+
+Each pod gets an `emptyDir` at `/srv/artifacts`, an init container that pulls
+the published versions into it before the API starts, and a sidecar that
+keeps pulling every 30 seconds. The API's hot reload then picks up each
+publish, with its shadow trial and probation if configured. Rolling back a
+model is publishing the previous version again; rolling back the code is still
+a Deployment rollback. Set the bucket in `object-storage/configmap-patch.yaml`;
+on AWS, leave the keys out of the secret and give the pod an IAM role instead
+(the secret is optional). The sidecar serves its metrics on port 9100; the
+`prometheus.io` annotations cover only the API's port, so scraping it needs a
+PodMonitor or a second scrape job.
 
 ## Not included
 

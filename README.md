@@ -139,7 +139,9 @@ stay close to the current model's; on RetailRocket this caught a ranker
 trained without the catalog, whose validation NDCG matched the serving
 model's. After a swap, the new models serve on probation with the old ones kept
 in memory: a ranker that overloaded the worker was rolled back 5 to 7 seconds
-after it went live.
+after it went live. Artifacts can also come from an S3-compatible bucket,
+stored once by content hash and pulled by a sidecar, so all of this works in
+Kubernetes without rebuilding the image.
 
 Because it fails open, a stale feature store or a ranker fed the wrong inputs
 raises no errors either. Freshness gauges and a writer heartbeat cover the
@@ -224,12 +226,13 @@ src/ranker/
   retrieval/   user-tower inference, HNSW index, artifact loading (no PyTorch)
   ranking/     ranker features, feature state, artifact loading and scoring, drift reference
   online/      online feature store: event updates, memory and Redis backends
-  serving/     API, middleware, pipeline, popularity store, cache, drift monitor
+  serving/     API, middleware, pipeline, popularity store, cache, drift monitor, hot reload
+  sync/        publishing artifacts to object storage and pulling them into a server
 configs/       evaluation and training configs, hashed into every report
 reports/       committed evaluation reports (synthetic at the top, RetailRocket in retailrocket/)
 tests/         unit, integration and point-in-time tests
 scripts/       load generator, code-rule checker, RetailRocket download
-deploy/        Kubernetes manifests, Prometheus config and alert rules
+deploy/        Kubernetes manifests (and an object-storage overlay), Prometheus config and alert rules
 docs/          design, component guides, decision records
 ```
 

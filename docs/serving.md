@@ -491,11 +491,70 @@ a model that costs more but still fits.
 
 ### Where artifacts come from
 
-Docker Compose mounts `./artifacts` into the API container, so running a build
-target on the host publishes to a running service. The Kubernetes image bakes
-artifacts in, so there a new model still means a new image; pulling artifacts
-from object storage into a local directory is in "Not built yet", and the
-reload needs nothing more than that directory changing.
+Hot reload only needs the artifact directories to change. By default, Docker
+Compose mounts `./artifacts` into the API, so a build on the host reaches a
+running service, and the Kubernetes image has the artifacts baked in, so there
+a new model means a new image. For both, there is a second way: publish
+artifacts to an S3-compatible bucket and let a puller next to the API bring
+them in.
+
+**The bucket.** Files are stored once, by content:
+
+```
+ranker/blobs/<sha256>                    file contents
+ranker/<kind>/<version>/manifest.json    the artifact's manifest: file name -> sha256
+ranker/<kind>/LATEST                     the published version
+```
+
+The kinds are `popularity`, `retrieval`, `als`, `ranker` and `ranker_als`.
+The manifest is the one the artifact was built with, the same file the server
+checks checksums against, so nothing new has to be trusted. The popularity
+file, which has no manifest, gets one versioned by its own hash.
+
+**Publishing** (`python -m ranker.sync.publish <kind> <path>`, or
+`make publish-artifacts` for everything under `artifacts/`) checks every file
+against its manifest, uploads the blobs the bucket does not have, writes the
+manifest, and moves `LATEST` last. A reader that sees a pointer therefore finds
+everything it names; a publish that fails halfway leaves the old pointer.
+
+**Pulling** (`python -m ranker.sync.pull`) checks each kind every 30 s
+(`RANKER_SYNC_INTERVAL_S`), popularity and retrievers before rankers. For a new
+version it builds a hidden `.partial-<version>` directory next to the
+existing ones. Files whose hash a local version already holds are copied from
+it, the rest are downloaded, and every file is hashed against the manifest. Only
+then is the directory renamed into place and `LATEST` replaced, each in one
+rename, so hot reload never sees half a version. A failed check deletes the
+partial directory and leaves the server as it was; the next interval tries
+again. The popularity file is replaced the same way. The three newest versions
+of each kind are kept (`RANKER_SYNC_KEEP_VERSIONS`), the serving one always
+among them.
+
+**Where it runs.** In Kubernetes, the overlay in `deploy/k8s/object-storage/`
+adds two containers from the `sync` image to each pod, sharing an `emptyDir`
+with the API: an init container that pulls once before the API starts, and a
+sidecar that keeps pulling. In Docker Compose, `docker-compose.objectstore.yml`
+does the same with the MinIO already in the stack. The serving image is
+unchanged; boto3 lives only in the sync image. Credentials come from boto3's
+usual sources: `AWS_*` environment variables, a profile, or the pod's IAM role.
+
+**Measured.** I ran a local S3 (moto's server) with the RetailRocket
+artifacts, an API on one core at 100 requests per second with hot reload
+checking every second, and the puller checking every second.
+
+| Step | Result |
+|---|---|
+| First publish: popularity, retrieval, ranker | 144 KB, 5.9 MB and 2.0 MB uploaded, about 0.5 s each |
+| First pull into empty directories (`--once`) | 0.6–0.7 s |
+| Publishing the other-seed ranker | 3 of 5 files uploaded (682 KB); `state.npz` and `vocab.json` were already stored (1.36 MB, 67%) |
+| Its pull | 682 KB downloaded, 1.36 MB copied from the serving version |
+| Publish finished → pulled | 0.69–0.77 s (3 runs) |
+| Publish finished → new version serving | 1.96–2.80 s (3 runs) |
+| Client errors over the three runs | 0 |
+
+The time to serve is two intervals and a load: the puller's next check, then
+hot reload's settle period. With the defaults (30 s each), a publish serves
+within about 1.5 minutes. The bucket was local, so transfer times here say
+nothing about a real network; the byte counts and the ordering hold anywhere.
 
 ## Request log
 
@@ -601,6 +660,13 @@ The fix is more workers or replicas; the HPA in `deploy/k8s` scales on CPU.
 | `RANKER_ROLLBACK_MIN_LAG_MS` | `100` | Floor for the loop-lag guardrail |
 | `RANKER_ROLLBACK_LAG_AFTER_S` | `5` | Loop lag is judged from this long after the swap, without waiting for requests |
 | `RANKER_ROLLBACK_BASELINE_REQUESTS` | `2000` | Requests of the replaced models kept as the baseline |
+| `RANKER_SYNC_BUCKET` | `ranker-artifacts` | Bucket artifacts are published to and pulled from |
+| `RANKER_SYNC_PREFIX` | `ranker/` | Key prefix inside the bucket |
+| `RANKER_SYNC_ENDPOINT_URL` | (empty: AWS) | S3-compatible endpoint, such as MinIO |
+| `RANKER_SYNC_REGION` | `us-east-1` | Bucket region |
+| `RANKER_SYNC_INTERVAL_S` | `30` | Seconds between pulls |
+| `RANKER_SYNC_KEEP_VERSIONS` | `3` | Versions of each kind kept on local disk |
+| `RANKER_SYNC_METRICS_PORT` | `9100` | Port of the puller's Prometheus metrics; 0 serves none |
 | `RANKER_DRIFT_WINDOW_S` | `86400` | Length of a drift window in seconds; 0 turns drift monitoring off |
 | `RANKER_DRIFT_MIN_REQUESTS` | `100` | A window with fewer sampled requests is dropped |
 | `RANKER_DRIFT_SAMPLE_EVERY` | `1` | Count one ranked request in this many |

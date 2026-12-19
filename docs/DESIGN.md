@@ -228,6 +228,7 @@ the consequences.
 | Hot reload by polling, with a settle period, checks and one-assignment swaps | [ADR 0020](adr/0020-hot-reload.md) |
 | Shadow trials that gate a reloaded model on live traffic | [ADR 0021](adr/0021-shadow-trials.md) |
 | Probation with automatic rollback, judged on request outcomes and event-loop lag | [ADR 0022](adr/0022-probation-and-rollback.md) |
+| Artifacts from object storage, content-addressed, pulled by a sidecar | [ADR 0023](adr/0023-artifacts-from-object-storage.md) |
 
 ## 8. Testing
 
@@ -265,5 +266,4 @@ evaluation harness were shaped so each can be added without changing the API.
 | Redis Cluster support | Hash-tagged user keys and item tables sharded by item, so the feature store can outgrow one instance |
 | Dashboards and outcome monitoring | Grafana dashboards for the metrics and alert rules; click-through and conversion of served lists, joined from the event stream; a metrics endpoint for the ingestion and feature-writer processes |
 | Release safety | A staged canary across replicas and A/B analysis with a pre-registered primary metric; shadow trials and probation with rollback exist, but each replica runs its own |
-| Object storage for artifacts | Pulling artifacts by content hash from MinIO or S3 instead of baking them into the image |
 | A stronger two-tower model | Item features beyond id and category, a sequence-aware user tower, and a wider search than 29 variants; tuning moved it by 2% on RetailRocket |

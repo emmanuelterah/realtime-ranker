@@ -194,6 +194,7 @@ ranking anyway; a test checks that the served order is unchanged.
 | `ItemFeaturesNotRefreshed` | some replica's item read older than 5 min, for 5 min | page |
 | `ItemFeatureReadsFailing` | 3 or more failed item reads in 10 min | warning |
 | `FeatureEventsStale` | newest event older than 1 h, for 30 min | warning |
+| `ArtifactSyncFailing` | a kind not pulled from object storage for 10 min, for 5 min | warning |
 | `ArtifactDataOld` | an artifact's data older than 7 days, for 1 h | warning |
 | `RankerFeatureDrift` | a stable feature's PSI above 0.6 in the last window | warning |
 | `RankerScoreDrift` | score PSI above 0.15 in the last window | warning |

@@ -29,3 +29,4 @@ things change, so the reasoning stays visible.
 | [0020](0020-hot-reload.md) | Hot reload by polling, with a settle period, checks and one-assignment swaps | Accepted |
 | [0021](0021-shadow-trials.md) | Shadow trials that gate a reloaded model on live traffic | Accepted |
 | [0022](0022-probation-and-rollback.md) | Probation with automatic rollback, judged on request outcomes and event-loop lag | Accepted |
+| [0023](0023-artifacts-from-object-storage.md) | Artifacts from object storage, content-addressed, pulled by a sidecar | Accepted |

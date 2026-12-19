@@ -37,6 +37,7 @@ once `/readyz` returns 200.
 | `dev` | pytest, ruff, mypy, pylint, httpx | development, CI |
 | `offline` | pyarrow, DuckDB, confluent-kafka, tzdata (Windows has no system time-zone database) | development, CI, data jobs, the `jobs` image |
 | `train` | PyTorch, scikit-learn | development, CI, training jobs |
+| `sync` | boto3 | development, CI, the `sync` image |
 
 The Dockerfile runs `uv sync --frozen --no-default-groups`, so the image gets
 only the core group, and the runtime stage installs `libgomp1`, the OpenMP
@@ -44,7 +45,9 @@ library LightGBM links against. On Linux, PyTorch from PyPI is the CUDA build, a
 3 GB; it runs on CPU, and it never reaches the image.
 
 A second target, `docker build --target jobs`, installs the core and offline
-groups for the feature writer, which needs DuckDB and the Kafka client.
+groups for the feature writer, which needs DuckDB and the Kafka client. A third,
+`--target sync`, installs the core and sync groups for the artifact puller
+([Serving](serving.md#where-artifacts-come-from)).
 
 ## Make targets
 
@@ -105,6 +108,9 @@ groups for the feature writer, which needs DuckDB and the Kafka client.
 | `ranker_shadow_requests_total` | counter | — | Requests ranked again by a shadow candidate |
 | `ranker_shadow_overlap` | gauge | — | Mean top-k overlap of the running shadow trial |
 | `ranker_event_loop_lag_seconds` | histogram | — | How late the event loop woke from a 50 ms sleep (sampled while hot reload has probation on) |
+| `ranker_sync_pulls_total` | counter | `kind`, `result` | Artifact pulls by the sync sidecar: `updated`, `unchanged`, `absent`, `failed` |
+| `ranker_sync_bytes_total` | counter | `kind`, `source` | Bytes of pulled files, `downloaded` or `reused` from a local version |
+| `ranker_sync_success_timestamp_seconds` | gauge | `kind` | Last pull of a kind that did not fail |
 | `ranker_ingest_events_total` | counter | `result` | Accepted, duplicate, or a rejection reason |
 | `ranker_ingest_batches_total` | counter | — | Batches written and committed |
 | `ranker_ingest_lag_seconds` | histogram | — | Ingestion time minus event time |
@@ -139,7 +145,7 @@ background thread. The per-request `recommend` line is described in the
 | `test` | ruff, pylint, the code-rule checker, mypy, the promtool alert-rule tests, the full test suite with a Redis service for the feature store test, then a smoke test that builds an artifact, starts the API and calls it |
 | `data-pipeline` | Ingest, snapshot, contracts, baseline evaluation with `--check`, retrieval and ranking evaluations with gates and `--check`, the retrieval artifact build with its parity check, the ranker artifact build with its reload check, then a feature store bootstrap, a full replay that must apply zero events, and an API start that must load item features from it; reports uploaded |
 | `kafka` | Starts Redpanda and runs the Kafka integration test |
-| `image` | Builds the serving image, starts it, and checks `/readyz` and a recommendation; builds the `jobs` image and runs it |
+| `image` | Builds the serving image, starts it, and checks `/readyz` and a recommendation; builds the `jobs` and `sync` images and runs them |
 
 The code-rule checker (`scripts/check_code_rules.py`) fails on any class or
 function without a docstring and on any import that is not at module level.
@@ -160,6 +166,7 @@ function without a docstring and on any import that is not at module level.
 | Ranker inputs change meaning (upstream bug, new client values, retrain mismatch) | Ranks with them | `RankerFeatureDrift` naming the feature, or `RankerScoreDrift`, after the window closes |
 | A broken or incomplete artifact published while serving | Hot reload refuses it and keeps serving the current models; the same publish is not retried | `ModelReloadRefused`; `/v1/model` `reload.last_error`; error log `model reload refused` |
 | A model that loads and answers but behaves differently (with shadow trials on) | Its shadow trial fails and the current models keep serving | `ModelReloadRefused`; `reload.last_error` names the measure that failed |
+| Object storage unreachable, or a blob that fails its checksum | The sidecar keeps the last pulled version and retries every interval; a pod that cannot pull at start stays in its init container | `ArtifactSyncFailing` after 10 minutes; sidecar log `artifact pull failed` |
 | A swapped-in model that errors, degrades or overloads the worker | Probation swaps the previous models back, within seconds for an overloaded worker | `ModelRolledBack`; `reload.last_error`; error log `models rolled back` |
 | Little budget left after retrieval | Retrieval order, not cached | `fallback_reason=ranker_skipped` |
 | Ranking raises | Global popularity, not cached | `fallback_reason=pipeline_error` |
