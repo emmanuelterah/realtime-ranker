@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -143,3 +144,15 @@ def fixture_ranker_als_dir(events_path: Path, tmp_path_factory: pytest.TempPathF
     root = tmp_path_factory.mktemp("ranker-als")
     manifest = {"retrieval_version": "als-test", "candidate_source": "als"}
     return _ranker(events_path, root, "ranker-als-test", manifest)
+
+
+@pytest.fixture(name="cfg")
+def fixture_cfg(
+    settings: Settings, retrieval_dir: Path, ranker_dir: Path, tmp_path: Path
+) -> Settings:
+    """Settings over the retrieval artifact and a writable copy of the ranker root."""
+    ranker = tmp_path / "ranker"
+    shutil.copytree(ranker_dir, ranker)
+    return settings.model_copy(
+        update={"retrieval_dir": retrieval_dir, "ranker_dir": ranker, "request_timeout_ms": 60_000}
+    )

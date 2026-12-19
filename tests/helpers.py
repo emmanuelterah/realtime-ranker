@@ -1,8 +1,10 @@
-"""Test helpers: build a snapshot from event dicts."""
+"""Test helpers: build a snapshot from event dicts; publish ranker versions and hold the
+serving pipeline for hot reload."""
 
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,7 @@ from ranker.ingestion.sources import FileSource
 from ranker.ingestion.validate import Validator
 from ranker.offline.snapshot import create_snapshot
 from ranker.offline.store import OfflineStore
+from ranker.serving.pipeline import RankingPipeline
 
 
 def snapshot_from_events(tmp_path: Path, events: list[dict[str, Any]], name: str = "s") -> Path:
@@ -55,3 +58,23 @@ def outcome(eid: str, kind: str, user: str, item: str, ts: str) -> dict:
         "context": {"locale": "en-US"},
         "ts": ts,
     }
+
+
+def publish_ranker(root: Path, version: str) -> None:
+    """Copy the fixture's ``ranker-test`` to ``version`` and point ``LATEST`` at it."""
+    shutil.copytree(root / "ranker-test", root / version)
+    manifest = json.loads((root / version / "manifest.json").read_text(encoding="utf-8"))
+    (root / version / "manifest.json").write_text(json.dumps({**manifest, "version": version}))
+    (root / "LATEST").write_text(version + "\n", encoding="utf-8")
+
+
+class PipelineHolder:
+    """The serving pipeline, as the app state holds it."""
+
+    def __init__(self, pipeline: RankingPipeline) -> None:
+        """Serve ``pipeline``."""
+        self.pipeline = pipeline
+
+    def swap(self, pipeline: RankingPipeline) -> None:
+        """Serve ``pipeline`` from now on."""
+        self.pipeline = pipeline

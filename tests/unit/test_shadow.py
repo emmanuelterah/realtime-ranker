@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-import json
-import shutil
 from dataclasses import replace
-from pathlib import Path
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from helpers import PipelineHolder, publish_ranker
 from ranker.common.config import Settings
 from ranker.common.schemas import RequestContext
 from ranker.serving.app import build_pipeline, create_app
@@ -28,26 +26,6 @@ class _BrokenBooster:
         """Raise."""
         del x, kwargs
         raise RuntimeError("booster broke")
-
-
-@pytest.fixture(name="cfg")
-def fixture_cfg(
-    settings: Settings, retrieval_dir: Path, ranker_dir: Path, tmp_path: Path
-) -> Settings:
-    """Settings over the retrieval artifact and a writable copy of the ranker root."""
-    ranker = tmp_path / "ranker"
-    shutil.copytree(ranker_dir, ranker)
-    return settings.model_copy(
-        update={"retrieval_dir": retrieval_dir, "ranker_dir": ranker, "request_timeout_ms": 60_000}
-    )
-
-
-def _publish(root: Path, version: str) -> None:
-    """Copy the fixture's ``ranker-test`` to ``version`` and point ``LATEST`` at it."""
-    shutil.copytree(root / "ranker-test", root / version)
-    manifest = json.loads((root / version / "manifest.json").read_text(encoding="utf-8"))
-    (root / version / "manifest.json").write_text(json.dumps({**manifest, "version": version}))
-    (root / "LATEST").write_text(version + "\n", encoding="utf-8")
 
 
 def _run(trial: ShadowTrial, serving: RankingPipeline, n: int) -> None:
@@ -132,21 +110,9 @@ def test_a_trial_short_of_traffic_fails_at_the_timeout(cfg: Settings) -> None:
     assert verdict is not None and not verdict.passed and "0 of 5" in verdict.reason
 
 
-class _Holder:
-    """The serving pipeline, as the app state holds it."""
-
-    def __init__(self, pipeline: RankingPipeline) -> None:
-        """Serve ``pipeline``."""
-        self.pipeline = pipeline
-
-    def swap(self, pipeline: RankingPipeline) -> None:
-        """Serve ``pipeline`` from now on."""
-        self.pipeline = pipeline
-
-
-def _reloader(cfg: Settings, criteria: ShadowCriteria) -> tuple[ModelReloader, _Holder]:
+def _reloader(cfg: Settings, criteria: ShadowCriteria) -> tuple[ModelReloader, PipelineHolder]:
     """A reloader with shadow ``criteria`` and the holder it swaps into."""
-    holder = _Holder(build_pipeline(cfg))
+    holder = PipelineHolder(build_pipeline(cfg))
     reloader = ModelReloader(
         cfg, lambda: build_pipeline(cfg), lambda: holder.pipeline, holder.swap, criteria
     )
@@ -158,7 +124,7 @@ async def test_a_candidate_serves_only_after_its_trial_passes(cfg: Settings) -> 
     """A checked candidate is shadowed first and swapped in once its trial passes."""
     reloader, holder = _reloader(cfg, ShadowCriteria(requests=5))
     old = holder.pipeline
-    _publish(cfg.ranker_dir, "ranker-shadow-1")
+    publish_ranker(cfg.ranker_dir, "ranker-shadow-1")
     assert await reloader.check() == "pending"
     assert await reloader.check() == "shadowing"
     assert holder.pipeline is old and reloader.trial is not None
@@ -174,7 +140,7 @@ async def test_a_failed_trial_keeps_serving_and_is_not_retried(cfg: Settings) ->
     """A trial that fails rejects its candidate once; the serving pipeline stays."""
     reloader, holder = _reloader(cfg, ShadowCriteria(requests=2, max_p99_ms=0.0))
     old = holder.pipeline
-    _publish(cfg.ranker_dir, "ranker-shadow-2")
+    publish_ranker(cfg.ranker_dir, "ranker-shadow-2")
     assert await reloader.check() == "pending"
     assert await reloader.check() == "shadowing"
     assert reloader.trial is not None
@@ -188,10 +154,10 @@ async def test_a_failed_trial_keeps_serving_and_is_not_retried(cfg: Settings) ->
 async def test_a_newer_publish_supersedes_a_running_trial(cfg: Settings) -> None:
     """Publishing again during a trial drops it and shadows the newer candidate instead."""
     reloader, _ = _reloader(cfg, ShadowCriteria(requests=5))
-    _publish(cfg.ranker_dir, "ranker-shadow-3")
+    publish_ranker(cfg.ranker_dir, "ranker-shadow-3")
     assert await reloader.check() == "pending"
     assert await reloader.check() == "shadowing"
-    _publish(cfg.ranker_dir, "ranker-shadow-4")
+    publish_ranker(cfg.ranker_dir, "ranker-shadow-4")
     assert await reloader.check() == "pending" and reloader.trial is None
     assert await reloader.check() == "shadowing"
     assert reloader.trial is not None
@@ -203,7 +169,7 @@ def test_the_api_shadows_live_requests_then_promotes(cfg: Settings) -> None:
     update = {"reload_interval_s": 3600, "shadow_requests": 3, "shadow_sample_every": 1}
     with TestClient(create_app(cfg.model_copy(update=update))) as client:
         reloader = client.app.state.reloader  # type: ignore[attr-defined]
-        _publish(cfg.ranker_dir, "ranker-shadow-5")
+        publish_ranker(cfg.ranker_dir, "ranker-shadow-5")
         for expected in ("pending", "shadowing"):
             assert client.portal.call(reloader.check) == expected  # type: ignore[union-attr]
         for user in ("u_000001", "u_000002", "u_000003"):
