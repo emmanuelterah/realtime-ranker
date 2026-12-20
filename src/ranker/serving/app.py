@@ -14,7 +14,7 @@ from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request,
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from ranker import __version__
-from ranker.common.canary import CANDIDATE, CanarySpec
+from ranker.common.canary import CanarySpec
 from ranker.common.config import Settings
 from ranker.common.logging import configure_logging, get_logger
 from ranker.common.metrics import (
@@ -36,7 +36,7 @@ from ranker.retrieval import als
 from ranker.retrieval.artifact import ArtifactError, load, resolve
 from ranker.retrieval.retriever import CandidateRetriever, Retriever
 from ranker.serving.cache import ResultCache, build_cache
-from ranker.serving.canary import Canary, CanaryController
+from ranker.serving.canary import Canary, CanaryController, Variant
 from ranker.serving.drift import DriftMonitor
 from ranker.serving.middleware import ObserveMiddleware
 from ranker.serving.online import OnlineFeatures, build_online_features
@@ -193,6 +193,37 @@ def build_pipeline(cfg: Settings, pins: Mapping[str, str] | None = None) -> Rank
     )
 
 
+def build_variant(
+    cfg: Settings,
+    pins: Mapping[str, str],
+    params: Mapping[str, float],
+    cache: dict[Any, Any],
+) -> RankingPipeline:
+    """A pipeline for an experiment variant: ``pins`` in place of ``LATEST`` and ``params``
+    in place of settings, sharing artifacts loaded for other variants through ``cache``."""
+    if "popularity" not in cache:
+        cache["popularity"] = PopularityStore.load(
+            cfg.popularity_path, allow_missing=cfg.allow_missing_artifact
+        )
+    key = ("retriever", pins.get("retrieval"), pins.get("als"))
+    if key not in cache:
+        cache[key] = load_retriever(cfg, pins)
+    retriever = cache[key]
+    ranker_kind = "ranker_als" if retriever is not None and retriever.name == "als" else "ranker"
+    ranker_key = ("ranker", key, pins.get(ranker_kind))
+    if ranker_key not in cache:
+        cache[ranker_key] = load_ranker(cfg, retriever, pins.get(ranker_kind))
+    decay = params.get("category_decay", cfg.category_decay)
+    return RankingPipeline(
+        cache["popularity"],
+        cfg.model_version,
+        retriever,
+        int(params.get("retrieval_candidates", cfg.retrieval_candidates)),
+        cache[ranker_key],
+        category_decay=decay,
+    )
+
+
 def shadow_criteria(cfg: Settings) -> ShadowCriteria | None:
     """The shadow trial a reloaded candidate must pass; ``None`` if ``shadow_requests`` is 0."""
     if cfg.shadow_requests <= 0:
@@ -242,7 +273,8 @@ def install(application: FastAPI, pipeline: RankingPipeline) -> None:
 
 
 def promoted(cfg: Settings, spec: CanarySpec) -> bool:
-    """True if every version ``spec`` pins is what its root's ``LATEST`` names."""
+    """True if every version the experiment ``spec`` pins is what its root's ``LATEST``
+    names."""
     roots = {
         "retrieval": cfg.retrieval_dir,
         "als": cfg.als_dir,
@@ -253,10 +285,11 @@ def promoted(cfg: Settings, spec: CanarySpec) -> bool:
 
 
 def install_canary(application: FastAPI, canary: Canary | None) -> None:
-    """Serve ``canary``'s arm (``None``: no canary), keeping its item features current."""
+    """Serve ``canary``'s variants (``None``: no experiments), keeping their item features
+    current."""
     online: OnlineFeatures | None = application.state.online
     if online is not None:
-        online.follow(canary.pipeline if canary else None)
+        online.follow(list(canary.pipelines.values()) if canary else [])
     application.state.canary = canary
 
 
@@ -277,7 +310,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     application.state.canary = None
     canaries = CanaryController(
         cfg.canary_path,
-        lambda pins: build_pipeline(cfg, pins),
+        lambda pins, params, cache: build_variant(cfg, pins, params, cache),
         lambda: application.state.pipeline,
         lambda canary: install_canary(application, canary),
         interval_s=cfg.reload_interval_s,
@@ -501,25 +534,27 @@ def _rank(
         return pipeline.global_fallback(req.k, req.exclude_items)
 
 
-def _arm(request: Request, user_id: str) -> tuple[RankingPipeline, str | None, str | None]:
-    """The pipeline that serves ``user_id``, and the running experiment and the user's arm in
-    it (``None`` without a canary, or once a promotion has given control the candidate's
-    model). Raises 503 if no model is loaded."""
+def _arm(request: Request, user_id: str) -> tuple[RankingPipeline, Variant, dict[str, str]]:
+    """The pipeline that serves ``user_id``, the variant (the experiments whose candidate
+    arm it is in; empty for control) and its arm in each experiment. Raises 503 if no
+    model is loaded."""
     pipeline: RankingPipeline = request.app.state.pipeline
     if not pipeline.ready:
         raise HTTPException(status_code=503, detail="no model artifact loaded")
     canary: Canary | None = request.app.state.canary
-    if canary is None or canary.pipeline.model_version == pipeline.model_version:
-        return pipeline, None, None
-    arm = canary.arm(user_id)
-    return (canary.pipeline if arm == CANDIDATE else pipeline), canary.spec.name, arm
+    if canary is None:
+        return pipeline, (), {}
+    return canary.route(user_id, pipeline)
 
 
-def _count_arm(arm: str, result: RecommendResult, elapsed_ms: float, response: Response) -> None:
-    """Count a request served while a canary runs, and name its arm in a header."""
-    CANARY_REQUESTS.labels(arm, result.fallback_reason or "none").inc()
-    CANARY_LATENCY.labels(arm).observe(elapsed_ms / 1000)
-    response.headers["X-Arm"] = arm
+def _count_arms(
+    arms: dict[str, str], result: RecommendResult, elapsed_ms: float, response: Response
+) -> None:
+    """Count a request in each experiment it is in, and name its arms in a header."""
+    for experiment, arm in arms.items():
+        CANARY_REQUESTS.labels(experiment, arm, result.fallback_reason or "none").inc()
+        CANARY_LATENCY.labels(experiment, arm).observe(elapsed_ms / 1000)
+    response.headers["X-Arm"] = ",".join(f"{e}={a}" for e, a in sorted(arms.items()))
 
 
 @router.post(RECOMMEND_PATH, response_model=RecommendResponse)
@@ -528,18 +563,18 @@ async def recommend(
 ) -> RecommendResponse:
     """Ranked items from cache, else the pipeline; global popularity on error or deadline.
 
-    While a canary runs, users in its candidate arm are served by the canary's pipeline.
+    While experiments run, a user in candidate arms is served by that variant's pipeline.
     A freshly ranked, undegraded control response may also be ranked by a shadow candidate
     after it is sent; every freshly ranked control one is recorded for reload probation.
     """
     cfg: Settings = request.app.state.settings
     cache: ResultCache = request.app.state.cache
     reloader: ModelReloader | None = request.app.state.reloader
-    pipeline, experiment, arm = _arm(request, req.user_id)
+    pipeline, variant, arms = _arm(request, req.user_id)
 
     started = time.perf_counter()
     deadline = request.state.started + cfg.request_timeout_ms / 1000
-    key = _cache_key(req, pipeline.model_version)
+    key = _cache_key(req, "+".join((pipeline.model_version, *variant)))
     cached = await cache.get(key)
     cache_ms = (time.perf_counter() - started) * 1000
     cache_state = "miss" if cached is None else "hit"
@@ -567,7 +602,7 @@ async def recommend(
             and time.perf_counter() < deadline
         ):
             await cache.set(key, _to_cache(result))
-        trial = reloader.trial if reloader and arm != CANDIDATE else None
+        trial = reloader.trial if reloader and not variant else None
         if (
             trial is not None
             and result.fallback_reason not in FALLBACK_NOT_CACHED
@@ -579,10 +614,10 @@ async def recommend(
 
     elapsed_ms = (time.perf_counter() - started) * 1000
     RECOMMEND_LATENCY.observe(elapsed_ms / 1000)
-    if cached is None and reloader is not None and arm != CANDIDATE:
+    if cached is None and reloader is not None and not variant:
         reloader.observe(pipeline.model_version, result.fallback_reason, elapsed_ms)
-    if arm is not None:
-        _count_arm(arm, result, elapsed_ms, response)
+    if arms:
+        _count_arms(arms, result, elapsed_ms, response)
     ITEMS_RETURNED.observe(len(result.items))
     if result.fallback_reason:
         FALLBACK_COUNT.labels(result.fallback_reason).inc()
@@ -600,8 +635,7 @@ async def recommend(
                 "device": req.context.device,
                 "locale": req.context.locale,
                 "model_version": pipeline.model_version,
-                "experiment": experiment,
-                "arm": arm,
+                "arms": arms or None,
                 "bucket": result.bucket,
                 "candidate_count": result.candidate_count,
                 "fallback_used": result.fallback_used,

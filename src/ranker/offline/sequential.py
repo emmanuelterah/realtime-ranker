@@ -54,6 +54,8 @@ def sequential_size(
     share: float,
     deff: float,
     power: float = 0.8,
+    control: float | None = None,
+    *,
     alpha: float = ALPHA,
 ) -> tuple[int, float]:
     """The maximum lists in both arms and the ``rho`` of a sequential non-inferiority plan.
@@ -63,5 +65,7 @@ def sequential_size(
     """
     x, width = tightest(alpha)
     info = ((width + NormalDist().inv_cdf(power)) / margin) ** 2
-    per_list = baseline * (1 - baseline) * deff * (1 / share + 1 / (1 - share))
+    control = 1 - share if control is None else control
+    total = share + control
+    per_list = baseline * (1 - baseline) * deff * (total / share + total / control)
     return math.ceil(info * per_list), info / x

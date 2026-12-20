@@ -3,9 +3,11 @@
     python -m ranker.offline.promote --plan plans/ranker-7.json --serve-log logs/api.jsonl
     python -m ranker.offline.promote --plan plans/ranker-7.json --serve-log ... --apply
 
-Meant to run on a schedule. It refuses to judge a canary whose name or share differs
-from the plan's. A ``promote`` decision promotes the canary and ``stop`` stops it, both
-only with ``--apply``; without it the job reports what it would do. ``waiting`` and
+Meant to run on a schedule. It refuses to judge an experiment that is not running, or
+whose share or control share differs from the plan's. A ``promote`` decision promotes the
+experiment and ``stop`` stops it, both only with ``--apply``; without it the job reports
+what it would do. An experiment that sets parameters is never promoted by the job; it
+reports the settings to change instead. ``waiting`` and
 ``invalid`` change nothing. Every run appends one JSON line to the decision log,
 with the plan's SHA-256, the decision, its bounds and the action taken.
 """
@@ -21,37 +23,43 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ranker.common.canary import CanarySpec
+from ranker.common.canary import CanaryError, Experiments
 from ranker.common.config import Settings
 from ranker.offline.abtest import Plan, analyse, load_plan
 from ranker.offline.outcomes import Windows, read_serve_log
 from ranker.offline.store import OfflineStore
 from ranker.sync.bucket import Bucket, SyncSettings
-from ranker.sync.canary import BucketTarget, LocalTarget, Target, promote
+from ranker.sync.canary import BucketTarget, LocalTarget, Target, promote, stop
 
 
-def mismatch(plan: Plan, spec: CanarySpec | None) -> str | None:
-    """Why the running canary cannot be judged by ``plan``; ``None`` if it can."""
-    if spec is None:
-        return "no canary is running"
-    if spec.name != plan.experiment:
-        return f"the running canary is {spec.name!r}, the plan is for {plan.experiment!r}"
-    if not math.isclose(spec.share, plan.share):
-        return f"the canary serves {spec.share:g} of users, the plan expects {plan.share:g}"
+def mismatch(plan: Plan, spec: Experiments | None) -> str | None:
+    """Why the running experiments cannot be judged by ``plan``; ``None`` if they can."""
+    experiment = spec.get(plan.experiment) if spec is not None else None
+    if spec is None or experiment is None:
+        return f"experiment {plan.experiment!r} is not running"
+    if not math.isclose(experiment.share, plan.share):
+        return f"{experiment.name} serves {experiment.share:g}; the plan expects {plan.share:g}"
+    control = spec.control_share(experiment.name)
+    if not math.isclose(control, plan.control):
+        return f"{experiment.name}'s control is {control:g}; the plan expects {plan.control:g}"
     return None
 
 
-def act(target: Target, decision: str, apply: bool) -> str:
-    """Carry out ``decision`` on the canary if ``apply``; the action taken or proposed."""
+def act(target: Target, name: str, decision: str, apply: bool) -> str:
+    """Carry out ``decision`` on experiment ``name`` if ``apply``; the action taken or
+    proposed."""
     if decision not in ("promote", "stop"):
         return "none"
     if not apply:
         return f"would {decision}"
-    if decision == "promote":
-        promote(target)
-        return "promoted"
-    target.remove()
-    return "stopped"
+    if decision == "stop":
+        stop(target, name)
+        return "stopped"
+    try:
+        promote(target, name)
+    except CanaryError as exc:
+        return f"manual: {exc}"
+    return "promoted"
 
 
 def record(path: Path, entry: dict[str, Any]) -> None:
@@ -87,7 +95,7 @@ def run(
         "difference": result["difference"],
         "bounds": result["bounds"],
         "sample_ratio_p": result["sample_ratio_p"],
-        "action": act(target, result["decision"], apply),
+        "action": act(target, plan.experiment, result["decision"], apply),
     }
 
 

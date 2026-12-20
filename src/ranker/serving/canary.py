@@ -1,14 +1,18 @@
-"""Serving a canary: a second pipeline for the users a canary spec assigns to it.
+"""Serving canaries: a pipeline for each combination of candidate arms a user can be in.
 
-``CanaryController`` reads the spec at ``canary_path`` at start-up and then on every
-check. A changed spec is acted on once it has held for one whole interval, like a
-publish: the candidate pipeline is built with the spec's pinned versions in a worker
-thread, checked like a reload candidate, and installed; a removed spec stops the canary.
-A malformed spec or a candidate that fails its checks also stops it, so every user is
-served by the control pipeline. When the spec is removed by a promotion (the ``LATEST``
-pointers already name its versions), the canary keeps serving until hot reload has
-swapped the control pipeline to those versions, so candidate users never fall back to
-the old models in between.
+``CanaryController`` reads the spec (``ranker.common.canary``) at ``canary_path`` at
+start-up and then on every check. A changed spec is acted on once it has held for one
+whole interval, like a publish: a pipeline is built for every combination of candidate
+experiments, at most one per layer, with their pinned versions and parameters, in a
+worker thread; each is checked like a reload candidate, and all are installed together.
+A removed spec stops every experiment. A malformed spec, or any pipeline that fails
+its checks, also stops them, so every user is served by the control pipeline.
+
+When an experiment leaves the spec because it was promoted (the ``LATEST`` pointers
+already name its versions), the running experiments keep serving until hot reload
+has swapped the control pipeline to those versions, so its candidate users never fall
+back to the old models in between. An experiment whose pinned versions the control
+pipeline already serves, with no parameters, no longer assigns arms.
 """
 
 from __future__ import annotations
@@ -21,44 +25,77 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ranker.common.canary import CanaryError, CanarySpec, read_spec
+from ranker.common.canary import CANDIDATE, CanaryError, CanarySpec, Experiments, read_spec
 from ranker.common.logging import get_logger
 from ranker.common.metrics import CANARY_CHANGES, CANARY_INFO
 from ranker.serving.pipeline import RankingPipeline
 from ranker.serving.reload import missing, smoke_test, versions
 
-# Checks a promotion may wait for hot reload before the canary stops anyway.
+# Checks a promotion may wait for hot reload before the experiments stop anyway.
 PROMOTION_CHECKS = 10
+COMPONENT = {
+    "retrieval": "retrieval",
+    "als": "retrieval",
+    "ranker": "ranker",
+    "ranker_als": "ranker",
+}
+
+Variant = tuple[str, ...]
+Build = Callable[[Mapping[str, str], Mapping[str, float], dict[Any, Any]], RankingPipeline]
+
+
+def served_by(control: RankingPipeline, experiment: CanarySpec) -> bool:
+    """True if ``experiment`` sets no parameters and ``control`` serves all its versions."""
+    if experiment.params:
+        return False
+    have = versions(control)
+    return all(have[COMPONENT[kind]] == v for kind, v in experiment.versions.items())
 
 
 @dataclass
 class Canary:
-    """A running experiment and the pipeline that serves its candidate arm."""
+    """Running experiments and the pipeline for each combination of candidate arms."""
 
-    spec: CanarySpec
-    pipeline: RankingPipeline
+    experiments: Experiments
+    pipelines: dict[Variant, RankingPipeline]
     started_at: float = field(default_factory=time.time)
 
-    def arm(self, user_id: str) -> str:
-        """The arm ``user_id`` is in."""
-        return self.spec.arm(user_id)
+    def route(
+        self, user_id: str, control: RankingPipeline
+    ) -> tuple[RankingPipeline, Variant, dict[str, str]]:
+        """The pipeline that serves ``user_id``, its variant and the user's arms."""
+        arms = self.experiments.assign(user_id)
+        for experiment in self.experiments.items:
+            if experiment.name in arms and served_by(control, experiment):
+                del arms[experiment.name]
+        variant = tuple(e.name for e in self.experiments.items if arms.get(e.name) == CANDIDATE)
+        if not variant:
+            return control, variant, arms
+        return self.pipelines.get(variant, control), variant, arms
 
     def info(self) -> dict[str, Any]:
-        """The experiment and the candidate's versions, for ``/v1/model``."""
+        """The experiments and each variant's versions, for ``/v1/model``."""
         return {
-            **self.spec.to_json(),
+            **self.experiments.to_json(),
             "started_at": self.started_at,
-            "model_version": self.pipeline.model_version,
-            "components": versions(self.pipeline),
+            "variants": {
+                "+".join(variant): {
+                    "model_version": pipeline.model_version,
+                    "components": versions(pipeline),
+                }
+                for variant, pipeline in self.pipelines.items()
+            },
         }
 
 
-def candidate_problem(control: RankingPipeline, candidate: RankingPipeline) -> str | None:
-    """Why ``candidate`` must not serve a canary arm beside ``control``; ``None`` if it may."""
+def candidate_problem(
+    control: RankingPipeline, candidate: RankingPipeline, sets_params: bool
+) -> str | None:
+    """Why ``candidate`` must not serve an arm beside ``control``; ``None`` if it may."""
     lacking = missing(control, candidate)
     if lacking:
         return f"candidate lacks {', '.join(lacking)}"
-    if versions(candidate) == versions(control):
+    if not sets_params and versions(candidate) == versions(control):
         return "candidate serves the same versions as control"
     return smoke_test(candidate)
 
@@ -72,22 +109,23 @@ def _read(path: Path) -> str | None:
 
 
 class CanaryController:
-    """Starts, updates and stops the canary as the spec file changes."""
+    """Starts, updates and stops the experiments as the spec file changes."""
 
     def __init__(
         self,
         path: Path,
-        build: Callable[[Mapping[str, str]], RankingPipeline],
+        build: Build,
         control: Callable[[], RankingPipeline],
         install: Callable[[Canary | None], None],
         *,
         interval_s: float,
         promoted: Callable[[CanarySpec], bool] = lambda spec: False,
     ) -> None:
-        """Watch ``path`` every ``interval_s`` seconds (0: only at start-up), build candidates
-        with ``build(pins)``, check them against ``control()`` and serve them through
-        ``install``; ``promoted(spec)`` tells whether the ``LATEST`` pointers name the spec's
-        versions."""
+        """Watch ``path`` every ``interval_s`` seconds (0: only at start-up), build each
+        variant with ``build(pins, params, cache)`` (``cache`` shares loaded artifacts
+        across one spec's variants), check them against ``control()`` and serve them
+        through ``install``; ``promoted(experiment)`` tells whether the ``LATEST`` pointers
+        name the experiment's versions."""
         self._path = path
         self._build = build
         self._control = control
@@ -133,43 +171,63 @@ class CanaryController:
         return await asyncio.to_thread(self._act, raw)
 
     def _act(self, raw: str | None) -> str:
-        """Start, update or stop the canary for the spec text ``raw``."""
-        if raw is None and self._promoting():
-            return "promoting"
-        self._promotion_checks = 0
-        self._acted = raw
+        """Start, update or stop the experiments for the spec text ``raw``."""
+        error: str | None = None
+        spec: Experiments | None = None
         try:
             spec = read_spec(self._path) if raw is not None else None
         except CanaryError as exc:
-            return self._stop("rejected", str(exc))
+            error = str(exc)
+        if self._promoting(spec):
+            return "promoting"
+        self._promotion_checks = 0
+        self._acted = raw
+        if error is not None:
+            return self._stop("rejected", error)
         if spec is None:
             return self._stop("stopped", None) if self.canary else "idle"
         return self._start(spec)
 
-    def _start(self, spec: CanarySpec) -> str:
-        """Build, check and serve the candidate ``spec`` pins."""
-        try:
-            candidate = self._build(spec.versions)
-            problem = candidate_problem(self._control(), candidate)
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            return self._stop("failed", repr(exc))
-        if problem is not None:
-            return self._stop("rejected", problem)
+    def _start(self, spec: Experiments) -> str:
+        """Build, check and serve a pipeline for every variant of ``spec``."""
+        pipelines: dict[Variant, RankingPipeline] = {}
+        cache: dict[Any, Any] = {}
+        control = self._control()
+        for variant in spec.variants():
+            if not variant:
+                continue
+            pins, params = spec.overrides(variant)
+            try:
+                candidate = self._build(pins, params, cache)
+                problem = candidate_problem(control, candidate, bool(params))
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                return self._stop("failed", f"{'+'.join(variant)}: {exc!r}")
+            if problem is not None:
+                return self._stop("rejected", f"{'+'.join(variant)}: {problem}")
+            pipelines[variant] = candidate
         result = "updated" if self.canary else "started"
-        self.canary = Canary(spec, candidate)
+        self.canary = Canary(spec, pipelines)
         self._record(result, None)
         get_logger().info(
             "canary changed", extra={"fields": {"result": result, **self.canary.info()}}
         )
         return result
 
-    def _promoting(self) -> bool:
-        """True while a promotion of the running canary waits for hot reload, for at most
-        ``PROMOTION_CHECKS`` checks."""
-        canary = self.canary
-        if canary is None or not self._promoted(canary.spec):
+    def _promoting(self, spec: Experiments | None) -> bool:
+        """True while an experiment that ``spec`` drops was promoted and waits for hot
+        reload to serve its versions, for at most ``PROMOTION_CHECKS`` checks."""
+        if self.canary is None:
             return False
-        if versions(self._control()) == versions(canary.pipeline):
+        control = self._control()
+        waiting = [
+            e
+            for e in self.canary.experiments.items
+            if (spec is None or spec.get(e.name) is None)
+            and not e.params
+            and self._promoted(e)
+            and not served_by(control, e)
+        ]
+        if not waiting:
             return False
         self._promotion_checks += 1
         return self._promotion_checks <= PROMOTION_CHECKS
@@ -189,10 +247,12 @@ class CanaryController:
         CANARY_CHANGES.labels(result).inc()
         CANARY_INFO.clear()
         if self.canary is not None:
-            for component, version in versions(self.canary.pipeline).items():
-                if version is not None:
-                    CANARY_INFO.labels(self.canary.spec.name, component, version).set(
-                        self.canary.spec.share
+            for experiment in self.canary.experiments.items:
+                for kind, version in experiment.versions.items():
+                    CANARY_INFO.labels(experiment.name, kind, version).set(experiment.share)
+                for param, value in experiment.params.items():
+                    CANARY_INFO.labels(experiment.name, f"param:{param}", f"{value:g}").set(
+                        experiment.share
                     )
 
     def info(self) -> dict[str, Any]:

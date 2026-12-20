@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from helpers import impression, outcome
-from ranker.common.canary import CANDIDATE, CONTROL, arm_of
+from ranker.common.canary import CANDIDATE, CONTROL, CanarySpec, Experiments, arm_of
 from ranker.offline.abtest import Plan, analyse, decide, load_plan, required_lists, srm_p_value
 from ranker.offline.outcomes import Windows, read_serve_log
 from ranker.offline.sequential import radius, sequential_size, tightest
@@ -150,3 +150,49 @@ def test_plans_load_with_their_hash(tmp_path: Path) -> None:
     assert plan.share == 0.1 and len(sha) == 64
     with pytest.raises(ValueError):
         Plan("exp", 0.1, "revenue", 0.01, 10)
+
+
+def test_an_experiment_sharing_its_layer_is_judged_against_the_shared_control(
+    tmp_path: Path,
+) -> None:
+    """Arms come from the logged ``arms`` map; the sample-ratio check uses the plan's control
+    share, so a layer split 25/25/50 fits one and not the default."""
+    spec = Experiments(
+        (
+            CanarySpec("exp", 0.25, {"ranker": "r7"}, layer="ranking"),
+            CanarySpec("exp2", 0.25, {"ranker": "r8"}, layer="ranking"),
+        )
+    )
+    events, log = [], []
+    for i in range(1_200):
+        user, request = f"u{i}", f"r{i}"
+        ts = (datetime(2026, 5, 1, tzinfo=UTC) + timedelta(minutes=i)).isoformat()
+        events.append({**impression(f"i{i}", user, f"item{i}", ts.replace("+00:00", "Z"), request)})
+        log.append(
+            {
+                "msg": "recommend",
+                "request_id": request,
+                "user_hash": user,
+                "model_version": "v",
+                "arms": spec.assign(user),
+                "items": [[f"item{i}", 0.5]],
+            }
+        )
+    events.append(outcome("late", "view", "nobody", "none", "2026-05-05T00:00:00Z"))
+    events_path = tmp_path / "events.jsonl"
+    events_path.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+    log_path = tmp_path / "api.jsonl"
+    log_path.write_text("\n".join(json.dumps(r) for r in log) + "\n", encoding="utf-8")
+    shared = Plan("exp", 0.25, "list_click_rate", 0.05, 100, control_share=0.5)
+    result = analyse(str(events_path), read_serve_log([log_path]), shared, WINDOWS)
+    users = result["arms"]
+    assert users[CANDIDATE]["users"] + users[CONTROL]["users"] < 1_200
+    assert result["decision"] != "invalid"
+    default = Plan("exp", 0.25, "list_click_rate", 0.05, 100)
+    assert (
+        analyse(str(events_path), read_serve_log([log_path]), default, WINDOWS)["decision"]
+        == "invalid"
+    )
+    assert required_lists(0.35, 0.02, 0.25, 1.0, control=0.5) == math.ceil(
+        (1.959964 + 0.841621) ** 2 * 0.35 * 0.65 * (3 + 1.5) / 0.02**2
+    )

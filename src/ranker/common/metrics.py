@@ -238,19 +238,19 @@ CANARY_CHANGES = Counter(
 
 CANARY_INFO = Gauge(
     "ranker_canary_info",
-    "The running canary's share of users, per experiment and candidate component version",
+    "Each running experiment's share of users, per pinned kind and version or parameter",
     ["experiment", "component", "version"],
 )
 
 CANARY_REQUESTS = Counter(
     "ranker_canary_requests_total",
-    "Recommend requests while a canary runs, by arm and fallback reason (none if ranked)",
-    ["arm", "reason"],
+    "Recommend requests in each experiment, by arm and fallback reason (none if ranked)",
+    ["experiment", "arm", "reason"],
 )
 
 CANARY_LATENCY = Histogram(
     "ranker_canary_latency_seconds",
-    "Time inside the ranking pipeline while a canary runs, by arm",
-    ["arm"],
+    "Time inside the ranking pipeline for requests in each experiment, by arm",
+    ["experiment", "arm"],
     buckets=(0.001, 0.002, 0.005, 0.01, 0.02, 0.03, 0.05, 0.1),
 )

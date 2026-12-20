@@ -12,7 +12,7 @@ from moto import mock_aws
 from prometheus_client import REGISTRY
 
 from ranker.common.artifacts import LATEST, publish
-from ranker.common.canary import CanaryError, CanarySpec, read_spec
+from ranker.common.canary import CanaryError, CanarySpec, Experiments, read_spec
 from ranker.common.config import Settings
 from ranker.common.schemas import RequestContext
 from ranker.serving.app import build_pipeline
@@ -225,7 +225,7 @@ def test_a_staged_canary_is_pulled_kept_from_pruning_and_promoted(
     pulled = pull_canary(bucket, paths, spec_path)
     assert pulled.result == "updated" and (paths["ranker"] / "v2" / "model.txt").exists()
     assert (paths["ranker"] / LATEST).read_text(encoding="utf-8") == "v1\n"
-    assert read_spec(spec_path) == CanarySpec("exp", 0.1, {"ranker": "v2"})
+    assert read_spec(spec_path) == Experiments((CanarySpec("exp", 0.1, {"ranker": "v2"}),))
     assert pull_canary(bucket, paths, spec_path).result == "unchanged"
     _version(build, "v3", {"model.txt": "three"})
     publish_version(bucket, "ranker", build)

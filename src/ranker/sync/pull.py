@@ -29,7 +29,7 @@ from pathlib import Path
 from prometheus_client import start_http_server
 
 from ranker.common.artifacts import LATEST, MANIFEST
-from ranker.common.canary import CanaryError, CanarySpec, read_spec
+from ranker.common.canary import CanaryError, Experiments, read_spec
 from ranker.common.config import Settings
 from ranker.common.hashing import sha256_file
 from ranker.common.logging import configure_logging, get_logger
@@ -192,30 +192,36 @@ def pull_canary(bucket: Bucket, paths: dict[str, Path], spec_path: Path) -> Pull
             spec_path.unlink()
             return Pulled("canary", "updated", None)
         return Pulled("canary", "absent")
-    spec = CanarySpec.from_json(json.loads(raw))
+    spec = Experiments.from_json(json.loads(raw))
+    names = ",".join(e.name for e in spec.items)
     downloaded = reused = 0
-    for kind, version in sorted(spec.versions.items()):
+    pins = {(k, v) for e in spec.items for k, v in e.versions.items()}
+    for kind, version in sorted(pins):
         body = bucket.get(bucket.manifest_key(kind, version))
         if body is None:
             raise FileNotFoundError(f"the canary pins {kind} {version}, which has no manifest")
         got, kept = _assemble(bucket, paths[kind], version, json.loads(body))
         downloaded, reused = downloaded + got, reused + kept
     if spec_path.exists() and spec_path.read_bytes() == raw:
-        return Pulled("canary", "unchanged", spec.name, downloaded, reused)
+        return Pulled("canary", "unchanged", names, downloaded, reused)
     spec_path.parent.mkdir(parents=True, exist_ok=True)
     _write_atomic(spec_path, raw)
-    return Pulled("canary", "updated", spec.name, downloaded, reused)
+    return Pulled("canary", "updated", names, downloaded, reused)
 
 
 def pinned(spec_path: Path) -> dict[str, frozenset[str]]:
-    """Versions the local canary spec pins, per kind; empty if there is no valid spec."""
+    """Versions the local spec's experiments pin, per kind; empty without a valid spec."""
     try:
         spec = read_spec(spec_path)
     except CanaryError:
         return {}
     if spec is None:
         return {}
-    return {kind: frozenset({version}) for kind, version in spec.versions.items()}
+    out: dict[str, set[str]] = {}
+    for experiment in spec.items:
+        for kind, version in experiment.versions.items():
+            out.setdefault(kind, set()).add(version)
+    return {kind: frozenset(found) for kind, found in out.items()}
 
 
 def pull_all(

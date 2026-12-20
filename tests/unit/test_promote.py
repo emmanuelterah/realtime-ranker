@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from ranker.common.canary import CanarySpec, read_spec, write_spec
+from ranker.common.canary import CanarySpec, Experiments, read_spec, write_spec
 from ranker.common.config import Settings
 from ranker.offline.abtest import Plan
 from ranker.offline.promote import mismatch, record, run
@@ -21,7 +22,7 @@ def _target(tmp_path: Path, spec: CanarySpec | None) -> tuple[LocalTarget, Setti
     cfg.ranker_dir.mkdir()
     (cfg.ranker_dir / "LATEST").write_text("ranker-1\n", encoding="utf-8")
     if spec is not None:
-        write_spec(cfg.canary_path, spec)
+        write_spec(cfg.canary_path, Experiments((spec,)))
     return LocalTarget(cfg), cfg
 
 
@@ -44,11 +45,30 @@ def _judge(decision: str) -> Any:
 
 
 def test_a_canary_that_does_not_match_the_plan_is_refused() -> None:
-    """No canary, another experiment or another share are refused."""
-    assert mismatch(PLAN, None) == "no canary is running"
-    assert "plan is for" in (mismatch(PLAN, CanarySpec("other", 0.2, {"ranker": "r"})) or "")
-    assert "expects" in (mismatch(PLAN, CanarySpec("exp", 0.1, {"ranker": "r"})) or "")
-    assert mismatch(PLAN, CanarySpec("exp", 0.2, {"ranker": "r"})) is None
+    """No such experiment, another share or another control share are refused."""
+    ranker = {"ranker": "r"}
+    assert mismatch(PLAN, None) == "experiment 'exp' is not running"
+    other = Experiments((CanarySpec("other", 0.2, ranker),))
+    assert "not running" in (mismatch(PLAN, other) or "")
+    assert "expects" in (mismatch(PLAN, Experiments((CanarySpec("exp", 0.1, ranker),))) or "")
+    shared = Experiments(
+        (CanarySpec("exp", 0.2, ranker), CanarySpec("exp2", 0.2, {"ranker": "q"}, layer="exp"))
+    )
+    assert "control" in (mismatch(PLAN, shared) or "")
+    assert mismatch(replace(PLAN, control_share=0.6), shared) is None
+    assert mismatch(PLAN, Experiments((CanarySpec("exp", 0.2, ranker),))) is None
+
+
+def test_a_parameter_experiment_is_left_for_an_operator(tmp_path: Path) -> None:
+    """A promote decision for an experiment that sets parameters changes nothing and says
+    which setting to change."""
+    target, cfg = _target(tmp_path, None)
+    write_spec(
+        cfg.canary_path, Experiments((CanarySpec("exp", 0.2, params={"category_decay": 0.6}),))
+    )
+    entry = run(PLAN, "sha", target, _judge("promote"), apply=True)
+    assert entry["action"].startswith("manual:") and "RANKER_CATEGORY_DECAY=0.6" in entry["action"]
+    assert read_spec(cfg.canary_path) is not None
 
 
 def test_promote_is_proposed_without_apply_and_carried_out_with_it(tmp_path: Path) -> None:

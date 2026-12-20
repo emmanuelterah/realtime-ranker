@@ -42,8 +42,7 @@ SERVE_LOG_SCHEMA = pa.schema(
         pa.field("bucket", pa.string()),
         pa.field("fallback_reason", pa.string()),
         pa.field("served_items", pa.list_(pa.string())),
-        pa.field("experiment", pa.string()),
-        pa.field("arm", pa.string()),
+        pa.field("arms", pa.map_(pa.string(), pa.string())),
     ]
 )
 
@@ -133,6 +132,16 @@ def recommend_records(paths: Iterable[Path]) -> Iterator[dict[str, Any]]:
                     yield record
 
 
+def _arms(record: dict[str, Any]) -> list[tuple[str, str]] | None:
+    """The record's experiment arms, from ``arms`` or the older ``experiment`` and ``arm``."""
+    arms = record.get("arms")
+    if isinstance(arms, dict) and arms:
+        return [(str(k), str(v)) for k, v in sorted(arms.items())]
+    if record.get("experiment"):
+        return [(str(record["experiment"]), str(record.get("arm")))]
+    return None
+
+
 def read_serve_log(paths: Sequence[Path]) -> pa.Table:
     """The request log's served lists as a table."""
     rows = [
@@ -142,8 +151,7 @@ def read_serve_log(paths: Sequence[Path]) -> pa.Table:
             "bucket": record.get("bucket"),
             "fallback_reason": record.get("fallback_reason"),
             "served_items": [str(item[0]) for item in record.get("items") or []],
-            "experiment": record.get("experiment"),
-            "arm": record.get("arm"),
+            "arms": _arms(record),
         }
         for record in recommend_records(paths)
     ]
@@ -221,7 +229,7 @@ def attribute(
         SELECT i.*,
                s.request_id IS NOT NULL AS matched,
                coalesce(s.served_version, i.model_version, 'unknown') AS version,
-               s.bucket, s.experiment, s.arm,
+               s.bucket, s.arms,
                s.served_version IS NOT NULL AND i.model_version IS NOT NULL
                    AND s.served_version <> i.model_version AS version_mismatch,
                s.request_id IS NOT NULL
@@ -240,7 +248,7 @@ def attribute(
         """
         CREATE OR REPLACE TEMP TABLE lists AS
         SELECT request_id, any_value(version) AS version, any_value(bucket) AS bucket,
-               any_value(experiment) AS experiment, any_value(arm) AS arm,
+               any_value(arms) AS arms,
                min(user_id) AS user_id, min(ts) AS ts,
                bool_or(clicked) AS clicked, bool_or(converted) AS converted
         FROM impressions GROUP BY request_id

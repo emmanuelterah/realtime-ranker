@@ -80,6 +80,13 @@ class Plan:
     method: str = "fixed"
     max_lists: int = 0
     rho: float = 0.0
+    # Share of users who are control; 0 means everyone not in the candidate arm.
+    control_share: float = 0.0
+
+    @property
+    def control(self) -> float:
+        """The share of users in the control arm."""
+        return self.control_share or 1 - self.share
 
     def __post_init__(self) -> None:
         """Reject an unknown metric or method, a share outside (0, 1), a non-positive margin
@@ -88,8 +95,8 @@ class Plan:
             raise ValueError(f"metric must be one of {sorted(METRICS)}")
         if self.method not in ("fixed", "sequential"):
             raise ValueError("method must be fixed or sequential")
-        if not 0 < self.share < 1:
-            raise ValueError("share must be between 0 and 1")
+        if not 0 < self.share < 1 or not 0 < self.share + self.control <= 1:
+            raise ValueError("share and control share must be in (0, 1) together")
         if self.margin <= 0 or self.min_lists < 1:
             raise ValueError("margin and min_lists must be positive")
         if self.method == "sequential" and (self.max_lists < self.min_lists or self.rho <= 0):
@@ -103,20 +110,34 @@ def load_plan(path: Path) -> tuple[Plan, str]:
 
 
 def required_lists(
-    baseline: float, margin: float, share: float, deff: float, power: float = 0.8
+    baseline: float,
+    margin: float,
+    share: float,
+    deff: float,
+    power: float = 0.8,
+    control: float | None = None,
 ) -> int:
-    """Lists in both arms together for the margin at ``power`` (formula in the module doc)."""
+    """Lists in both arms together for the margin at ``power`` (formula in the module doc,
+    with 1 - s replaced by the control's share when it is smaller)."""
     z_power = NormalDist().inv_cdf(power)
-    variance = baseline * (1 - baseline) * deff * (1 / share + 1 / (1 - share))
+    variance = baseline * (1 - baseline) * deff * arm_factor(share, control)
     return math.ceil((Z95 + z_power) ** 2 * variance / margin**2)
 
 
-def srm_p_value(candidate: int, control: int, share: float) -> float:
-    """Chi-squared p-value (1 degree of freedom) that the users per arm fit ``share``."""
+def arm_factor(share: float, control: float | None) -> float:
+    """1/s + 1/c for lists counted over both arms: s and c as fractions of those arms."""
+    control = 1 - share if control is None else control
+    total = share + control
+    return total / share + total / control
+
+
+def srm_p_value(candidate: int, control: int, share: float, control_share: float = 0.0) -> float:
+    """Chi-squared p-value (1 degree of freedom) that the users per arm fit the shares."""
     total = candidate + control
     if total == 0:
         return 1.0
-    expected = (total * share, total * (1 - share))
+    expected_share = share / (share + (control_share or 1 - share))
+    expected = (total * expected_share, total * (1 - expected_share))
     chi2 = sum((o - e) ** 2 / e for o, e in zip((candidate, control), expected, strict=True))
     return math.erfc(math.sqrt(chi2 / 2))
 
@@ -161,11 +182,11 @@ def _arms(
     con: duckdb.DuckDBPyConnection, plan: Plan, cut: str
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Rate]]:
     """Users, lists, versions and the plan's rate for each arm of the experiment."""
-    scope = f"experiment = '{sql_quote(plan.experiment)}'"
+    scope = f"list_extract(map_extract(arms, '{sql_quote(plan.experiment)}'), 1)"
     arms: dict[str, dict[str, Any]] = {}
     rates: dict[str, Rate] = {}
     for arm in (CONTROL, CANDIDATE):
-        where = f"{scope} AND arm = '{arm}'"
+        where = f"{scope} = '{arm}'"
         users, lists, versions = con.execute(
             f"SELECT count(DISTINCT user_id), count(*), list(DISTINCT version ORDER BY version) "
             f"FROM lists WHERE {where}"
@@ -201,7 +222,7 @@ def analyse(
         if diff["value"] is None or not control_value
         else round(diff["value"] / control_value, 6)
     )
-    srm_p = srm_p_value(arms[CANDIDATE]["users"], arms[CONTROL]["users"], plan.share)
+    srm_p = srm_p_value(arms[CANDIDATE]["users"], arms[CONTROL]["users"], plan.share, plan.control)
     closed_lists = rates[CANDIDATE].denominator + rates[CONTROL].denominator
     enough = rates[CANDIDATE].low is not None and rates[CONTROL].low is not None
     se = math.hypot(rates[CANDIDATE].se, rates[CONTROL].se) if enough else 0.0
@@ -227,10 +248,17 @@ def analyse(
 
 def make_plan(args: argparse.Namespace) -> Plan:
     """A fixed or sequential plan from the ``plan`` command's arguments."""
-    sizing = (args.baseline, args.margin, args.share, args.deff, args.power)
+    sizing = (args.baseline, args.margin, args.share, args.deff, args.power, args.control_share)
     if not args.sequential:
         lists = required_lists(*sizing)
-        return Plan(args.experiment, args.share, args.metric, args.margin, lists)
+        return Plan(
+            args.experiment,
+            args.share,
+            args.metric,
+            args.margin,
+            lists,
+            control_share=args.control_share or 0.0,
+        )
     max_lists, rho = sequential_size(*sizing)
     return Plan(
         args.experiment,
@@ -241,6 +269,7 @@ def make_plan(args: argparse.Namespace) -> Plan:
         method="sequential",
         max_lists=max_lists,
         rho=rho,
+        control_share=args.control_share or 0.0,
     )
 
 
@@ -261,6 +290,12 @@ def main(argv: list[str] | None = None) -> None:
     plan_cmd = sub.add_parser("plan", help="size an experiment and write its plan")
     plan_cmd.add_argument("experiment")
     plan_cmd.add_argument("--share", type=float, required=True)
+    plan_cmd.add_argument(
+        "--control-share",
+        type=float,
+        default=None,
+        help="share of users in control when other experiments share the layer",
+    )
     plan_cmd.add_argument("--baseline", type=float, required=True, help="control's metric")
     plan_cmd.add_argument("--margin", type=float, required=True, help="absolute, e.g. 0.01")
     plan_cmd.add_argument("--deff", type=float, default=1.0, help="design effect")
