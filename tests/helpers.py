@@ -3,9 +3,12 @@ serving pipeline for hot reload."""
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import shutil
+import sys
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 from prometheus_client import Counter, Gauge, Histogram
@@ -98,3 +101,15 @@ def exported_series() -> set[str]:
             for family in value.describe():
                 names.update(family.name + s for s in SERIES_SUFFIXES[family.type])
     return names
+
+
+def load_script(name: str) -> ModuleType:
+    """The script ``scripts/<name>.py``, loaded as a module."""
+    spec = importlib.util.spec_from_file_location(
+        name, Path(__file__).parents[1] / "scripts" / f"{name}.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module

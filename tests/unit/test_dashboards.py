@@ -2,34 +2,19 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import re
-import sys
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import yaml
 
-from helpers import exported_series
+from helpers import exported_series, load_script
 
 ROOT = Path(__file__).parents[2]
 
 
-def _load_builder() -> ModuleType:
-    """The dashboard builder script, loaded as a module."""
-    spec = importlib.util.spec_from_file_location(
-        "build_dashboards", ROOT / "scripts" / "build_dashboards.py"
-    )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-BUILDER = _load_builder()
+BUILDER = load_script("build_dashboards")
 
 
 def _boards() -> list[dict[str, Any]]:
