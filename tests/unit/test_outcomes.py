@@ -271,6 +271,13 @@ def test_simulator_plants_position_biased_click_rates() -> None:
     assert planted.click_probability("other", 1) == pytest.approx(0.1)
     lists = [SIM.Served("r1", "u", "v1", ["a"], datetime(2026, 5, 1, tzinfo=UTC))]
     assert SIM.expected_list_click_rates(lists, planted) == {"v1": pytest.approx(0.2)}
+    boosted = SIM.Planted({"v1": 0.2}, 0.1, 0.0, arm_effects={"div": 1.5})
+    assert boosted.click_probability("v1", 1, {"div": "candidate"}) == pytest.approx(0.3)
+    assert boosted.click_probability("v1", 1, {"div": "control"}) == pytest.approx(0.2)
+    arms = [
+        SIM.Served("r2", "u", "v1", ["a"], datetime(2026, 5, 1, tzinfo=UTC), {"div": "candidate"})
+    ]
+    assert SIM.expected_by_arm(arms, boosted) == {("div", "candidate"): pytest.approx(0.3)}
 
 
 def _simulated(n_lists: int, seed: int) -> list[dict[str, Any]]:
