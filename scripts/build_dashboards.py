@@ -23,6 +23,7 @@ import yaml
 OUT = Path(__file__).parents[1] / "deploy" / "grafana" / "dashboards"
 DATASOURCE = {"type": "prometheus", "uid": "prometheus"}
 RATE = "$__rate_interval"
+DEGRADED = "ranker_error|retrieval_error|pipeline_error|deadline_exceeded|ranker_skipped"
 WIDTH = 24
 RECOMMEND = 'endpoint="/v1/recommend"'
 # Values a query may use only inside Grafana, replaced for promtool.
@@ -542,6 +543,53 @@ def releases() -> dict[str, Any]:
                     width=8,
                     unit="s",
                     thresholds=[(600, "red")],
+                ),
+            ],
+            [
+                Panel(
+                    "table",
+                    "Running canary",
+                    "Experiment, candidate versions and their share of users; empty without "
+                    "a canary.",
+                    [
+                        Query(
+                            "max by (experiment, component, version) (ranker_canary_info)",
+                            instant=True,
+                        )
+                    ],
+                    width=6,
+                ),
+                timeseries(
+                    "Canary requests by arm",
+                    "Recommend requests per arm while a canary runs.",
+                    Query(f"sum by (arm) (rate(ranker_canary_requests_total[{RATE}]))", "{{arm}}"),
+                    width=6,
+                    unit="reqps",
+                ),
+                timeseries(
+                    "Canary degraded share by arm",
+                    "Errors, deadline misses and skipped ranking per arm. CanaryDegraded warns "
+                    "when the candidate is 5 points above control.",
+                    Query(
+                        f'(sum by (arm) (rate(ranker_canary_requests_total{{reason=~"{DEGRADED}"}}'
+                        f"[{RATE}])) or 0 * sum by (arm) (rate(ranker_canary_requests_total"
+                        f"[{RATE}]))) / sum by (arm) (rate(ranker_canary_requests_total[{RATE}]))",
+                        "{{arm}}",
+                    ),
+                    width=6,
+                    minimum=0,
+                    unit="percentunit",
+                ),
+                timeseries(
+                    "Canary pipeline p99 by arm",
+                    "Time inside the ranking pipeline per arm.",
+                    Query(
+                        "histogram_quantile(0.99, sum by (le, arm) "
+                        f"(rate(ranker_canary_latency_seconds_bucket[{RATE}])))",
+                        "{{arm}}",
+                    ),
+                    width=6,
+                    unit="s",
                 ),
             ],
             [

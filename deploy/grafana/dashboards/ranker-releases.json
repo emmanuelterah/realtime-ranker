@@ -624,6 +624,231 @@
     },
     {
       "id": 12,
+      "type": "table",
+      "title": "Running canary",
+      "description": "Experiment, candidate versions and their share of users; empty without a canary.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 6,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (experiment, component, version) (ranker_canary_info)",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Canary requests by arm",
+      "description": "Recommend requests per arm while a canary runs.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 30,
+        "w": 6,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "stacking": {
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (arm) (rate(ranker_canary_requests_total[$__rate_interval]))",
+          "legendFormat": "{{arm}}",
+          "instant": false,
+          "range": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Canary degraded share by arm",
+      "description": "Errors, deadline misses and skipped ranking per arm. CanaryDegraded warns when the candidate is 5 points above control.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 30,
+        "w": 6,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "stacking": {
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum by (arm) (rate(ranker_canary_requests_total{reason=~\"ranker_error|retrieval_error|pipeline_error|deadline_exceeded|ranker_skipped\"}[$__rate_interval])) or 0 * sum by (arm) (rate(ranker_canary_requests_total[$__rate_interval]))) / sum by (arm) (rate(ranker_canary_requests_total[$__rate_interval]))",
+          "legendFormat": "{{arm}}",
+          "instant": false,
+          "range": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Canary pipeline p99 by arm",
+      "description": "Time inside the ranking pipeline per arm.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 30,
+        "w": 6,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "stacking": {
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le, arm) (rate(ranker_canary_latency_seconds_bucket[$__rate_interval])))",
+          "legendFormat": "{{arm}}",
+          "instant": false,
+          "range": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 16,
       "type": "timeseries",
       "title": "List click rate by version, 1 hour",
       "description": "Share of shown lists with an item viewed, carted or bought within the click window, from the feature writer. Lists in their open window are not clicked yet, so a falling rate needs make outcomes to confirm.",
@@ -633,7 +858,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 30,
+        "y": 38,
         "w": 6,
         "h": 8
       },
@@ -679,7 +904,7 @@
       ]
     },
     {
-      "id": 13,
+      "id": 17,
       "type": "timeseries",
       "title": "List conversion by version, 6 hours",
       "description": "Share of shown lists with an item bought within the conversion window.",
@@ -689,7 +914,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 30,
+        "y": 38,
         "w": 6,
         "h": 8
       },
@@ -735,7 +960,7 @@
       ]
     },
     {
-      "id": 14,
+      "id": 18,
       "type": "timeseries",
       "title": "Lists shown by version",
       "description": "Lists with impressions on the event stream. ImpressionsMissing warns when the API serves but none arrive.",
@@ -745,7 +970,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 30,
+        "y": 38,
         "w": 6,
         "h": 8
       },
@@ -790,7 +1015,7 @@
       ]
     },
     {
-      "id": 15,
+      "id": 19,
       "type": "timeseries",
       "title": "Feature writer events",
       "description": "Stream events applied, already seen, or rejected by validation.",
@@ -800,7 +1025,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 30,
+        "y": 38,
         "w": 6,
         "h": 8
       },

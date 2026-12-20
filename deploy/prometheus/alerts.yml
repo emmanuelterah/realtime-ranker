@@ -143,3 +143,22 @@ groups:
         annotations:
           summary: "The API serves lists and events arrive, but no impressions have for 30 minutes"
           description: "Without impressions, click-through and conversion per model version cannot be measured. Check that clients still log impressions with request_id, position and model_version."
+
+  - name: ranker-canary
+    rules:
+      - alert: CanaryDegraded
+        expr: |
+          (
+            (sum(increase(ranker_canary_requests_total{arm="candidate",reason=~"ranker_error|retrieval_error|pipeline_error|deadline_exceeded|ranker_skipped"}[10m])) or vector(0))
+              / sum(increase(ranker_canary_requests_total{arm="candidate"}[10m]))
+            -
+            (sum(increase(ranker_canary_requests_total{arm="control",reason=~"ranker_error|retrieval_error|pipeline_error|deadline_exceeded|ranker_skipped"}[10m])) or vector(0))
+              / sum(increase(ranker_canary_requests_total{arm="control"}[10m]))
+          ) > 0.05
+            and on () sum(increase(ranker_canary_requests_total{arm="candidate"}[10m])) >= 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The canary's candidate arm falls back {{ $value | humanizePercentage }} more often than control"
+          description: "Errors, deadline misses and skipped ranking are over 5 points more frequent for candidate users over 10 minutes. Stop the canary with python -m ranker.sync.canary stop."

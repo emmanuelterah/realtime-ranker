@@ -187,3 +187,44 @@ tests:
       - eval_time: 45m
         alertname: ImpressionsMissing
         exp_alerts: []
+
+  # The candidate arm degrades 10 of 60 requests a minute, control 6 of 600: about 16 points
+  # more, from the first full window; firing after 5 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'ranker_canary_requests_total{instance="api-1",arm="candidate",reason="none"}'
+        values: "0+50x30"
+      - series: 'ranker_canary_requests_total{instance="api-1",arm="candidate",reason="ranker_error"}'
+        values: "0+10x30"
+      - series: 'ranker_canary_requests_total{instance="api-1",arm="control",reason="none"}'
+        values: "0+594x30"
+      - series: 'ranker_canary_requests_total{instance="api-1",arm="control",reason="deadline_exceeded"}'
+        values: "0+6x30"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: CanaryDegraded
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: CanaryDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "The canary's candidate arm falls back 15.67% more often than control"
+              description: "Errors, deadline misses and skipped ranking are over 5 points more frequent for candidate users over 10 minutes. Stop the canary with python -m ranker.sync.canary stop."
+
+  # Both arms degrade at 1%: no alert. Without a canary there are no series and no alert.
+  - interval: 1m
+    input_series:
+      - series: 'ranker_canary_requests_total{instance="api-1",arm="candidate",reason="none"}'
+        values: "0+99x30"
+      - series: 'ranker_canary_requests_total{instance="api-1",arm="candidate",reason="ranker_skipped"}'
+        values: "0+1x30"
+      - series: 'ranker_canary_requests_total{instance="api-1",arm="control",reason="none"}'
+        values: "0+990x30"
+      - series: 'ranker_canary_requests_total{instance="api-1",arm="control",reason="ranker_skipped"}'
+        values: "0+10x30"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: CanaryDegraded
+        exp_alerts: []
