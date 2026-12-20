@@ -174,7 +174,11 @@ started. In a live run with two replicas, both started the canary 94 ms apart,
 no user was given different arms by the two, and promotion left no candidate
 user on the old model. On simulated experiments the planned rule promoted a
 candidate worse by the margin 0.5% of the time, and 9.0% when the results were
-peeked at ten times ([Canaries and A/B tests](docs/experiments.md)).
+peeked at ten times ([Canaries and A/B tests](docs/experiments.md)). A
+sequential plan can be judged at every look instead: with 20 looks it promoted
+such a candidate 0.6% of the time, stopped one 8 points worse after a fifth of
+the fixed plan's lists, and a scheduled job promotes or stops the canary on
+its decision.
 
 ## Quickstart
 
@@ -235,7 +239,7 @@ On Linux, `uv sync` installs PyTorch from PyPI, which is the CUDA build (about
 | [Ranking](docs/ranking.md) | The LambdaMART ranker, its features, the leakage-safe training window, calibration and serving |
 | [Online features](docs/features.md) | The Redis feature store, its counters, the writer, serving reads, parity and what fresh features changed |
 | [Monitoring](docs/monitoring.md) | Freshness signals, PSI drift against the ranker's training reference, alert rules, the replay that set the thresholds, the Grafana dashboards, and outcome monitoring with attribution, intervals and their measured coverage |
-| [Canaries and A/B tests](docs/experiments.md) | Serving a canary to hashed users on every replica, syncing it through object storage, planning and analysing the A/B test, and what was measured |
+| [Canaries and A/B tests](docs/experiments.md) | Serving a canary to hashed users on every replica, syncing it through object storage, fixed and sequential plans, the promotion job, and what was measured |
 | [Operations](docs/operations.md) | Configuration, metrics, CI, local stack, failure handling |
 | [Decision records](docs/adr/README.md) | Each significant choice, the alternatives I rejected, and the consequences |
 | [Kubernetes](deploy/k8s/README.md) | Deploying the service to a cluster |

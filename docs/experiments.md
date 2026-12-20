@@ -122,7 +122,10 @@ The primary metric is the list click rate (or list conversion). The margin is
 the largest drop I am willing to accept. The design effect is how much one
 user's repeated lists inflate the variance over independent lists; every rate
 in the outcome report now carries it as `design_effect`, so it can be read
-from the control's recent traffic. The number of lists both arms need
+from the control's recent traffic. It grows with the number of lists each user
+contributes, so it should be read over as long a period as the experiment will
+run: in the simulations below, the same traffic had a design effect of about
+2.1 over a sample with about 4.8 lists per user, and 1.7 over one with 2.4. The number of lists both arms need
 together is
 
     N = (z_0.975 + z_power)^2 · p(1 − p) · deff · (1/s + 1/(1 − s)) / margin^2
@@ -160,6 +163,64 @@ decision follows the plan:
    the margin. "and better" is added when the whole interval is above 0.
 4. **`stop`** otherwise.
 
+### Sequential plans
+
+A fixed plan wastes time when the answer is obvious: a candidate that is
+clearly broken keeps serving its share of users until the planned size, and a
+clearly better one waits just as long. Looking early with a fixed plan is not
+an option, as measured below. A **sequential plan** (`plan ... --sequential`)
+may be judged at any look, as often as wanted.
+
+It replaces the 95% interval with a **confidence sequence**
+([`ranker.offline.sequential`](../src/ranker/offline/sequential.py)): bounds
+that hold at every look at once, with probability at least 95%. For an
+estimate with standard error se, information I = 1/se², Robbins' normal
+mixture gives the half-width
+
+    sqrt((I + ρ) · log((I + ρ) / (ρ · α²))) / I
+
+ρ sets where the sequence is tightest. The plan picks it for its maximum
+size, where the half-width is 3.04 standard errors against 1.96 for a single
+look. That width is the price of looking freely. The plan's maximum is sized
+so that an equal candidate's lower bound clears −margin with the planned power
+at the maximum: (3.04 + z_power)·se = margin, about 1.9 times the lists of the
+fixed plan. The first look waits for a twentieth of the maximum, so the
+normal approximation has data to stand on. From there:
+
+- **promote** as soon as the sequence's lower end is above −margin;
+- **stop** as soon as its upper end is below 0: the candidate is worse;
+- **stop** at the maximum if neither happened;
+- **waiting** otherwise, and **invalid** on a sample ratio mismatch, as before.
+
+### The promotion job
+
+`python -m ranker.offline.promote` (`make promote` for a dry run) turns the
+decision into an action. It is meant to run on a schedule, every hour say,
+wherever the request log and the events are:
+
+```
+live-exp: promote (the candidate is not worse by 0.02 or more and better); would promote
+live-exp: promote (the candidate is not worse by 0.02 or more and better); promoted
+live-exp: refused (no canary is running); none
+```
+
+1. It reads the running canary from the bucket (or `--local`) and refuses,
+   with exit code 2, if there is none or its name or share differs from the
+   plan's. A plan written for one experiment can never promote another.
+2. It runs the analysis against the plan.
+3. On `promote` it promotes the canary, and on `stop` it stops it, both only
+   with `--apply`; without it, it says what it would do. `waiting` and
+   `invalid` change nothing.
+4. It appends one JSON line per run to the decision log (`logs/decisions.jsonl`
+   by default): the time, the plan's SHA-256, the decision and its reason, the
+   difference and the bounds used, and the action.
+
+The output above is from a check on the tagged clicks of the live canary run
+below: a sequential plan for a 2-point margin, 3,964 lists, the confidence
+sequence [+2.9, +18.6] points, promoted with `--apply`, and refused on the next
+run because the canary was gone. A fixed plan judged by the job acts only once
+the planned size is reached, so the job is safe to schedule for either kind.
+
 ## Measured
 
 ### The decision rule on simulated traffic
@@ -180,21 +241,56 @@ analysed at its 18,013th list.
 
 - **Power.** It came out at 90%, not the planned 80%. The difference had a
   standard deviation of 1.28 points across runs, against the 1.43 the plan
-  assumed, so the true design effect of this traffic was about 2.1, not 2.6.
-  The plan's guess was conservative; a design effect read from real traffic
-  makes it exact.
+  assumed, so the design effect of that sample was about 2.1, not 2.6. The
+  plan's guess was conservative; a design effect read from real traffic over
+  the experiment's length makes it close to exact.
 - **False promotion** of a candidate worse by exactly the margin was 0.5%,
   under the 2.5% a one-sided test at this level allows, for the same reason.
 - **Peeking** multiplied it by 18. Looking ten times and acting on the first
-  good look promoted that worse candidate in 9.0% of runs. That is why the
-  decision is only valid at the planned size, and the CLI says `waiting` until
-  then.
+  good look promoted that worse candidate in 9.0% of runs. That is why a fixed
+  plan's decision is only valid at the planned size, and the CLI says
+  `waiting` until then. A [sequential plan](#sequential-plans) is the way to
+  look early.
 - **The sample-ratio check is coarse at this size.** Losing 5% of candidate
   users (a client that drops a segment's logs) was never flagged in 200 runs,
   and losing 10% was flagged in 10% of them. With about 750 candidate users it
   catches gross failures, such as a wrong share or an arm that is not logged,
   not subtle ones.
 - **Cost.** An analysis of 231,269 events (about 22,500 lists) took 0.37 to 0.50 s.
+
+### Sequential against fixed plans
+
+The same kind of simulated traffic, 2,000 runs per row, with the true design
+effect at the planned size about 1.7 against the 2.1 both plans were sized
+for. Both plans targeted a 4-point margin at power 0.8 and a 20% share: the
+fixed plan needs 14,549 lists; the sequential plan looks 20 times, evenly
+from 1,393 lists to its maximum of 27,859. Each row is a true difference in
+list click rate from a control at 34.5%.
+
+| Truth | Fixed plan | Sequential plan | Lists to the sequential decision (median) |
+|---|---|---|---:|
+| Equal | promote 89.0% | promote 84.0%, stop as worse 0.9%, stop at maximum 15.2% | 11,143 |
+| Better by 4 points | promote 100% | promote 99.95% (one run invalid) | 4,178 |
+| Worse by 4 points (the margin) | promote 3.05%; 8.95% when peeked at | promote 0.6%, stop as worse 86.6%, stop at maximum 12.8% | 11,143 |
+| Worse by 8 points | stop 100% | stop as worse 100% | 2,785 |
+
+- **Looking early is safe.** At 20 looks, the sequential plan promoted a
+  candidate worse by the margin in 0.6% of runs, against 3.05% for the fixed
+  plan at its single look and 8.95% for the fixed plan looked at the same way.
+- **Clear answers come early.** A candidate 8 points worse was stopped after a
+  median of 2,785 lists, 19% of the fixed plan's size; one 4 points better was
+  promoted after 4,178, 29%.
+- **Close calls cost more.** An equal candidate was promoted less often
+  (84.0% against 89.0%), and when it was, the decision came after a median of
+  11,143 lists, 77% of the fixed size; 15.2% ran to the maximum of 1.9 times
+  the fixed size and were stopped. That is the price of the wider bounds.
+- **Repeated sample-ratio checks can false-alarm.** Checked at every look,
+  the p < 0.001 test flagged one healthy run in 2,000.
+
+The decision code here is the module's own (`ratio`, `bounds`, `decide`,
+`srm_p_value`), fed per-user counts computed with NumPy instead of the DuckDB
+attribution, which the tests and the live run cover. Each simulated run, with
+its fixed, peeked and up to 20 sequential decisions, took about 12 ms.
 
 ### Two replicas, live, through object storage
 
@@ -276,10 +372,14 @@ simulated clicks over the same served lists.
 - **A spec in the configuration (environment variables).** Starting or
   stopping a canary would need a rolling restart, and replicas would disagree
   for the length of the rollout.
-- **Sequential tests (always-valid intervals, alpha spending).** They make
-  peeking safe, which the measurement shows is worth having. A fixed horizon
-  is simpler to get right and to explain, so I started there; a sequential
-  rule is in [Not built yet](DESIGN.md#10-not-built-yet).
+- **Group-sequential designs (alpha spending, O'Brien-Fleming bounds).**
+  Narrower bounds than a confidence sequence, but they assume the number and
+  timing of looks, or their information fractions, are fixed in advance. The
+  promotion job runs on a clock while traffic varies, so the information at
+  each look is not known beforehand; a confidence sequence holds for any
+  number of looks at any times.
+- **Always promoting at the first good look of a fixed plan.** Measured
+  above: it about triples the rate of promoting a worse candidate.
 - **Ramping the share during an experiment.** Moving from 1% to 10% mid-way
   changes who is in each arm over time and breaks the sample-ratio check.
   A new share is a new experiment.
@@ -288,8 +388,13 @@ simulated clicks over the same served lists.
 
 - **One canary at a time.** The spec has one name and one share; there is no
   layering of concurrent experiments.
-- **The decision is advisory.** An operator runs `analyse` and then `promote`
-  or `stop`; nothing promotes automatically.
+- **The promotion job needs the data where it runs.** It reads the request
+  log and the events from files or the offline store; in Kubernetes the API's
+  log goes to stdout, and shipping it somewhere the job can read is not
+  included, nor is a CronJob manifest for the job.
+- **A sequential plan's maximum is about twice a fixed plan's size.** It
+  pays off when the true difference is large, and costs time when it is close
+  to the margin.
 - **Promotion moves only the pinned kinds.** A canary that pins a ranker built
   on a new retriever must pin that retriever too, or the ranker is refused
   (its retrieval version would not match) and the canary is stopped.

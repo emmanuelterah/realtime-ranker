@@ -62,6 +62,7 @@ groups for the feature writer, which needs DuckDB and the Kafka client. A third,
 | `type` | mypy |
 | `alerts` | promtool unit tests of the alert rules and a syntax check of every dashboard query, in the Prometheus image (needs Docker) |
 | `dashboards` | Regenerate the Grafana dashboards from `scripts/build_dashboards.py` |
+| `promote` | The promotion job as a dry run: judge the running canary by `PLAN` and say what it would do (`--apply` acts) |
 | `abtest` | Judge a canary against its plan: `PLAN=plans/x.json`, events and `SERVE_LOG` as for `outcomes` ([Canaries and A/B tests](experiments.md)) |
 | `outcomes` | Click-through and conversion per model version from the offline store and the API request log in `SERVE_LOG` (default `logs/api.jsonl`, for example from `docker compose logs --no-log-prefix api`) |
 | `loadtest` | Open-loop load test |
