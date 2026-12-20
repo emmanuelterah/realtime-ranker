@@ -182,3 +182,22 @@ MODEL_INFO = Gauge(
     "1 for each component and version the serving pipeline uses",
     ["component", "version"],
 )
+
+OUTCOMES = Counter(
+    "ranker_outcomes_total",
+    "Impressions and lists by the model version that served them and outcome "
+    "(shown, clicked, converted), counted by the feature writer from the event stream",
+    ["model_version", "unit", "outcome"],
+)
+
+OUTCOME_EVICTIONS = Counter(
+    "ranker_outcome_evictions_total",
+    "Impressions or lists dropped from outcome tracking before their windows closed",
+    ["unit"],
+)
+
+WRITER_EVENTS = Counter(
+    "ranker_feature_writer_events_total",
+    "Events the feature writer read from the stream by result (applied, duplicate, rejected)",
+    ["result"],
+)

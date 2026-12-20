@@ -4,7 +4,7 @@ python -m ranker.offline.outcomes --serve-log logs/api.jsonl --out reports/outco
 
 Impressions come from the event stream (the offline store by default); each is joined to
 the API's request log by ``request_id`` for the version, bucket and list that were served.
-Attribution follows the training labels: an interaction counts for the
+Attribution follows ``ranker.ingestion.outcome_tracker``: an interaction counts for the
 user's latest impression of the item at or before it, as a click within the click window
 and, for a purchase, a conversion within the conversion window. Lists whose window had not
 closed by the newest event are left out of that rate.

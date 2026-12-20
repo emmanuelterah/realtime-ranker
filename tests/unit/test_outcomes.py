@@ -1,17 +1,26 @@
-"""Tests for the outcome report and the outcome simulator."""
+"""Tests for outcome attribution: the online tracker, the offline report and their parity."""
 
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+import random
+from collections import Counter
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import numpy as np
 import pytest
+from prometheus_client import REGISTRY
 
 from helpers import impression, load_script, outcome
-from ranker.offline.outcomes import Windows, ratio, read_serve_log, report, summary
+from ranker.ingestion.features import FeatureWriter
+from ranker.ingestion.outcome_tracker import OutcomeTracker
+from ranker.ingestion.sources import FileSource
+from ranker.ingestion.validate import Validator
+from ranker.offline.outcomes import Windows, attribute, ratio, read_serve_log, report, summary
+from ranker.online.store import MemoryFeatureStore
 
 ROOT = Path(__file__).parents[2]
 WINDOWS = Windows(click_s=1800, conversion_s=86400)
@@ -48,6 +57,91 @@ def _jsonl(path: Path, rows: list[Any]) -> Path:
         encoding="utf-8",
     )
     return path
+
+
+def test_tracker_credits_clicks_and_purchases_within_their_windows() -> None:
+    """A view inside the click window and a purchase inside the conversion window count."""
+    tracker = OutcomeTracker(60, 3600)
+    tracker.observe_many(
+        [
+            imp("i1", "u1", "a", "2026-05-01T10:00:00Z", "r1", pos=1),
+            imp("i2", "u1", "b", "2026-05-01T10:00:00Z", "r1", pos=2),
+            outcome("o1", "view", "u1", "a", "2026-05-01T10:00:30Z"),
+            outcome("o2", "view", "u1", "b", "2026-05-01T10:05:00Z"),
+            outcome("o3", "transaction", "u1", "b", "2026-05-01T10:30:00Z"),
+        ]
+    )
+    assert tracker.counts == Counter(
+        {
+            ("v1", "impression", "shown"): 2,
+            ("v1", "list", "shown"): 1,
+            ("v1", "impression", "clicked"): 1,
+            ("v1", "list", "clicked"): 1,
+            ("v1", "impression", "converted"): 1,
+            ("v1", "list", "converted"): 1,
+        }
+    )
+
+
+def test_tracker_credits_the_latest_impression_once() -> None:
+    """A click counts for the newest impression of the item, and only once per impression."""
+    tracker = OutcomeTracker(600, 600)
+    tracker.observe_many(
+        [
+            imp("i1", "u1", "a", "2026-05-01T10:00:00Z", "r1", version="old"),
+            imp("i2", "u1", "a", "2026-05-01T10:01:00Z", "r2", version="new"),
+            outcome("o1", "view", "u1", "a", "2026-05-01T10:02:00Z"),
+            outcome("o2", "add_to_cart", "u1", "a", "2026-05-01T10:03:00Z"),
+        ]
+    )
+    assert tracker.counts[("new", "impression", "clicked")] == 1
+    assert tracker.counts[("old", "impression", "clicked")] == 0
+
+
+def test_tracker_ignores_interactions_without_an_earlier_impression() -> None:
+    """Views of items never shown, or shown only afterwards, are not credited."""
+    tracker = OutcomeTracker(600, 600)
+    tracker.observe_many(
+        [
+            outcome("o1", "view", "u1", "a", "2026-05-01T10:00:00Z"),
+            imp("i1", "u1", "a", "2026-05-01T10:01:00Z", "r1"),
+            outcome("o2", "view", "u2", "a", "2026-05-01T10:02:00Z"),
+        ]
+    )
+    assert tracker.counts[("v1", "impression", "clicked")] == 0
+
+
+def test_tracker_expires_impressions_past_the_longer_window() -> None:
+    """Entries older than the longer window behind the newest event are dropped."""
+    tracker = OutcomeTracker(60, 120)
+    tracker.observe(imp("i1", "u1", "a", "2026-05-01T10:00:00Z", "r1"))
+    tracker.observe(imp("i2", "u2", "a", "2026-05-01T10:03:00Z", "r2"))
+    assert tracker.tracked == 1
+
+
+def test_tracker_evicts_past_its_limit_and_caps_versions() -> None:
+    """Past ``max_tracked`` the oldest entry goes; versions past the cap become ``other``."""
+    before = REGISTRY.get_sample_value("ranker_outcome_evictions_total", {"unit": "impression"})
+    tracker = OutcomeTracker(600, 600, max_tracked=1, max_versions=1)
+    tracker.observe(imp("i1", "u1", "a", "2026-05-01T10:00:00Z", "r1", version="v1"))
+    tracker.observe(imp("i2", "u1", "b", "2026-05-01T10:00:01Z", "r2", version="v2"))
+    after = REGISTRY.get_sample_value("ranker_outcome_evictions_total", {"unit": "impression"})
+    assert tracker.tracked == 1
+    assert (after or 0) - (before or 0) == 1
+    assert tracker.counts[("other", "impression", "shown")] == 1
+
+
+def test_tracker_labels_impressions_without_a_version_unknown() -> None:
+    """An impression with no model version is counted under ``unknown``."""
+    tracker = OutcomeTracker(60, 60)
+    tracker.observe(impression("i1", "u1", "a", "2026-05-01T10:00:00Z", "r1"))
+    assert tracker.counts[("unknown", "list", "shown")] == 1
+
+
+def test_tracker_rejects_negative_windows() -> None:
+    """A negative window raises."""
+    with pytest.raises(ValueError):
+        OutcomeTracker(-1, 60)
 
 
 def test_ratio_clusters_by_user() -> None:
@@ -128,3 +222,96 @@ def test_simulator_plants_position_biased_click_rates() -> None:
     assert planted.click_probability("other", 1) == pytest.approx(0.1)
     lists = [SIM.Served("r1", "u", "v1", ["a"], datetime(2026, 5, 1, tzinfo=UTC))]
     assert SIM.expected_list_click_rates(lists, planted) == {"v1": pytest.approx(0.2)}
+
+
+def _simulated(n_lists: int, seed: int) -> list[dict[str, Any]]:
+    """Simulated events for lists from two versions over 20 users, time-ordered."""
+    rng = random.Random(seed)
+    start = datetime(2026, 5, 1, tzinfo=UTC)
+    lists = [
+        SIM.Served(
+            f"r{i}",
+            f"u{rng.randrange(20)}",
+            "v1" if i < n_lists // 2 else "v2",
+            [f"i{n}" for n in rng.sample(range(30), 5)],
+            start + timedelta(minutes=i),
+        )
+        for i in range(n_lists)
+    ]
+    planted = SIM.Planted({"v1": 0.3, "v2": 0.5}, 0.1, 0.3)
+    events = list(SIM.simulate(lists, planted, rng))
+    events.sort(key=lambda e: datetime.fromisoformat(e["ts"]))
+    return events
+
+
+def test_online_counts_match_the_offline_report(tmp_path: Path) -> None:
+    """On an in-order stream the tracker's counts equal the offline attribution's."""
+    events = _simulated(400, seed=3)
+    tracker = OutcomeTracker(WINDOWS.click_s, WINDOWS.conversion_s)
+    tracker.observe_many(events)
+    path = _jsonl(tmp_path / "events.jsonl", events)
+    con = duckdb.connect()
+    con.execute("SET TimeZone = 'UTC'")
+    attribute(con, str(path), read_serve_log([]), WINDOWS)
+    offline: Counter[tuple[str, str, str]] = Counter()
+    for table, unit in (("impressions", "impression"), ("lists", "list")):
+        rows = con.execute(
+            f"SELECT version, count(*), sum(clicked::INT), sum(converted::INT) "
+            f"FROM {table} GROUP BY version"
+        ).fetchall()
+        for version, shown, clicked, converted in rows:
+            offline.update(
+                {
+                    (version, unit, "shown"): shown,
+                    (version, unit, "clicked"): clicked,
+                    (version, unit, "converted"): converted,
+                }
+            )
+    assert +offline == +tracker.counts
+    assert tracker.counts[("v2", "list", "clicked")] > tracker.counts[("v1", "list", "clicked")]
+
+
+@pytest.mark.asyncio
+async def test_writer_feeds_valid_events_to_the_tracker(tmp_path: Path) -> None:
+    """The feature writer passes each valid event to the tracker and counts results."""
+
+    class Store:
+        """Minimal writer-facing store."""
+
+        def __init__(self) -> None:
+            """No reference instant yet."""
+            self.ref: float | None = None
+            self.memory: MemoryFeatureStore | None = None
+
+        async def init_ref(self, default: Any) -> float:
+            """Set the reference once."""
+            self.memory = MemoryFeatureStore(default)
+            self.ref = self.memory.ref
+            return self.ref
+
+        async def apply_many(self, events: Any) -> int:
+            """Apply events; the number that were new."""
+            assert self.memory is not None
+            return self.memory.apply_all(events)
+
+        async def heartbeat(self, at: float) -> None:
+            """Ignore heartbeats."""
+            del at
+
+    rejected = REGISTRY.get_sample_value(
+        "ranker_feature_writer_events_total", {"result": "rejected"}
+    )
+    path = _jsonl(
+        tmp_path / "events.jsonl",
+        [
+            imp("i1", "u1", "a", "2026-05-01T10:00:00Z", "r1"),
+            outcome("o1", "view", "u1", "a", "2026-05-01T10:00:10Z"),
+            "{broken",
+        ],
+    )
+    tracker = OutcomeTracker(60, 60)
+    writer = FeatureWriter(FileSource(path), Store(), Validator(), tracker=tracker)  # type: ignore[arg-type]
+    await writer.run()
+    assert tracker.counts[("v1", "list", "clicked")] == 1
+    after = REGISTRY.get_sample_value("ranker_feature_writer_events_total", {"result": "rejected"})
+    assert (after or 0) - (rejected or 0) == 1

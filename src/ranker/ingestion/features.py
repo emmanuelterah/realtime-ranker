@@ -5,6 +5,8 @@ python -m ranker.ingestion.features --redis-url redis://localhost:6379/0 kafka
 
 ``--bootstrap`` first loads every event in the latest snapshot. The stream then
 adds newer events; events seen in both are dropped by the store's dedupe.
+With ``--metrics-port`` the writer serves Prometheus metrics, including outcome counts
+of the impressions it sees on the stream (``ranker.ingestion.outcome_tracker``).
 """
 
 from __future__ import annotations
@@ -20,9 +22,12 @@ from typing import Any
 
 import duckdb
 import redis.asyncio as aioredis
+from prometheus_client import start_http_server
 
 from ranker.common.config import Settings
 from ranker.common.logging import configure_logging, get_logger
+from ranker.common.metrics import WRITER_EVENTS
+from ranker.ingestion.outcome_tracker import OutcomeTracker
 from ranker.ingestion.sources import FileSource, KafkaSource, Source
 from ranker.ingestion.validate import Rejection, Validator
 from ranker.offline.snapshot import resolve_snapshot, verify_snapshot
@@ -94,9 +99,11 @@ class FeatureWriter:
         batch_size: int = BATCH,
         poll_timeout_s: float = 1.0,
         heartbeat_s: float = 10.0,
+        tracker: OutcomeTracker | None = None,
     ) -> None:
         """Write batches of up to ``batch_size`` messages; record a heartbeat in the store at
-        most every ``heartbeat_s`` seconds, whether or not messages arrive."""
+        most every ``heartbeat_s`` seconds, whether or not messages arrive; pass valid
+        events to ``tracker`` if given."""
         self._source = source
         self._store = store
         self._validator = validator
@@ -104,6 +111,7 @@ class FeatureWriter:
         self._poll_timeout = poll_timeout_s
         self._heartbeat_s = heartbeat_s
         self._beat_at = -math.inf
+        self._tracker = tracker
         self.stats = WriterStats()
 
     async def run(self, *, idle_timeout_s: float | None = None) -> WriterStats:
@@ -141,6 +149,7 @@ class FeatureWriter:
             result = self._validator.parse(message.value)
             if isinstance(result, Rejection):
                 self.stats.rejected += 1
+                WRITER_EVENTS.labels("rejected").inc()
                 continue
             events.append(result.model_dump())
         self.stats.received += len(messages)
@@ -151,6 +160,18 @@ class FeatureWriter:
         applied = await self._store.apply_many(events)
         self.stats.applied += applied
         self.stats.duplicates += len(events) - applied
+        WRITER_EVENTS.labels("applied").inc(applied)
+        WRITER_EVENTS.labels("duplicate").inc(len(events) - applied)
+        self._track(events)
+
+    def _track(self, events: list[dict[str, Any]]) -> None:
+        """Pass events to the outcome tracker; a tracker error never stops the writer."""
+        if self._tracker is None:
+            return
+        try:
+            self._tracker.observe_many(events)
+        except Exception:  # pylint: disable=broad-exception-caught
+            get_logger().exception("outcome tracking failed; features are unaffected")
 
 
 def build_parser(cfg: Settings) -> argparse.ArgumentParser:
@@ -162,6 +183,10 @@ def build_parser(cfg: Settings) -> argparse.ArgumentParser:
     parser.add_argument("--bootstrap", action="store_true", help="load the latest snapshot first")
     parser.add_argument("--root", type=Path, default=cfg.offline_root)
     parser.add_argument("--snapshot", default=None)
+    parser.add_argument("--metrics-port", type=int, default=cfg.features_metrics_port)
+    parser.add_argument("--click-window", type=float, default=cfg.outcome_click_window_s)
+    parser.add_argument("--conversion-window", type=float, default=cfg.outcome_conversion_window_s)
+    parser.add_argument("--max-tracked", type=int, default=cfg.outcome_max_tracked)
     sub = parser.add_subparsers(dest="mode", required=True)
     f = sub.add_parser("file", help="read a JSONL file")
     f.add_argument("--input", type=Path, default=Path("data/events.jsonl"))
@@ -190,7 +215,11 @@ async def run(args: argparse.Namespace) -> WriterStats:
             start = "beginning" if args.from_beginning else None
             source = KafkaSource.connect(args.bootstrap_servers, args.topic, args.group, start)
         idle = getattr(args, "idle_timeout", None)
-        return await FeatureWriter(source, store, Validator()).run(idle_timeout_s=idle)
+        tracker = OutcomeTracker(
+            args.click_window, args.conversion_window, max_tracked=args.max_tracked
+        )
+        writer = FeatureWriter(source, store, Validator(), tracker=tracker)
+        return await writer.run(idle_timeout_s=idle)
     finally:
         await client.aclose()
 
@@ -200,6 +229,8 @@ def main() -> None:
     cfg = Settings()
     args = build_parser(cfg).parse_args()
     configure_logging(cfg.log_level)
+    if args.metrics_port:
+        start_http_server(args.metrics_port)
     stats = asyncio.run(run(args))
     print(
         f"stream: {stats.applied} applied, {stats.duplicates} duplicates, "
