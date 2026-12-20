@@ -36,7 +36,7 @@ artifact whose checksums do not match.
 | Ranking | LightGBM LambdaMART over the 100 retrieved candidates with 24 point-in-time features and isotonic calibration; retrieval order as the fallback |
 | Online features | A Redis feature store written from the event stream by a deduplicating writer; serving reads the user per request and item aggregates every 30 s, and falls back to artifact features |
 | Monitoring | Freshness and PSI drift with alert rules, click-through and conversion per model version online and in an offline report, and Grafana dashboards generated from code |
-| Releases | Hot reload with shadow trials and probation, artifacts from object storage, and canaries to a hashed share of users with a planned A/B analysis |
+| Releases | Hot reload with shadow trials and probation, artifacts from object storage, and concurrent experiments in layers, each judged by a planned A/B analysis |
 | Data | Ingestion from JSONL files or Kafka (at-least-once), validation with stable rejection codes and dead letters, a date-partitioned Parquet store, content-addressed snapshots and data contracts; ingestion serves metrics with alerts on a stop, rejections and lag |
 | Evaluation | Labels from outcomes credited to the list they name, or by an ASOF join to the latest impression, time-based splits with a cold-start holdout, retrieval and ranking metrics with bootstrap intervals, calibration error, promotion gates with paired lift intervals, and a reproducibility check; run on synthetic data and on the public RetailRocket log |
 
@@ -178,7 +178,9 @@ peeked at ten times ([Canaries and A/B tests](docs/experiments.md)). A
 sequential plan can be judged at every look instead: with 20 looks it promoted
 such a candidate 0.6% of the time, stopped one 8 points worse after a fifth of
 the fixed plan's lists, and a scheduled job promotes or stops the canary on
-its decision.
+its decision. Several experiments can run at once, in layers: experiments in a
+layer share one control and never meet in a user, and layers overlap at
+random. Experiments can vary serving settings as well as models.
 
 ## Quickstart
 

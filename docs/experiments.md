@@ -50,20 +50,22 @@ every user goes back to the control pipeline; the reason is in `/v1/model`
 under `canary.last_error` and in `ranker_canary_changes_total{result}`.
 
 **Per request**, the handler hashes the user, serves candidate users from the
-candidate pipeline, adds an `X-Arm` header, and logs `experiment` and `arm` in
-the request log. The cache key already includes the model version, so the arms
-never share cached lists. Shadow trials and probation only see control
+candidate pipeline, adds an `X-Arm` header (`ranker-7=candidate`), and logs the
+user's arms as `arms` (`{"ranker-7": "candidate"}`) in the request log. The
+cache key includes the model version and the user's candidate experiments, so
+the arms never share cached lists. Shadow trials and probation only see control
 requests, so a canary does not distort their baselines. The candidate pipeline
 gets the online features' item refresh too, but no drift monitor: its PSI
 gauges would overwrite the control's.
 
-**Guardrails.** `ranker_canary_requests_total{arm, reason}` and
-`ranker_canary_latency_seconds{arm}` split traffic, fallbacks and pipeline
-latency by arm. `CanaryDegraded` warns when the candidate's share of errors,
+**Guardrails.** `ranker_canary_requests_total{experiment, arm, reason}` and
+`ranker_canary_latency_seconds{experiment, arm}` split traffic, fallbacks and
+pipeline latency by experiment and arm. `CanaryDegraded` warns, per
+experiment, when the candidate's share of errors,
 deadline misses and skipped ranking is more than 5 points above the control's
 over 10 minutes, with at least 100 candidate requests, for 5 minutes. The
-releases dashboard shows the running canary, requests, degraded share and p99
-by arm.
+releases dashboard shows the running experiments, and requests, degraded share
+and p99 by experiment and arm.
 
 ### Promotion without a gap
 
@@ -84,6 +86,68 @@ stopping, 62 control-arm requests were served by the new model and logged as
 once the control pipeline serves the candidate's model. In the final run, no
 candidate user got the old model after the promote command, and every
 request logged with an arm was served by that arm's version.
+
+## Several experiments at once
+
+One canary at a time makes every test wait for the one before it, and a test
+of a new ranker and a test of the diversity setting have nothing to do with
+each other. The spec therefore holds a list of experiments, in **layers**:
+
+```json
+{"experiments": [
+  {"name": "r7", "share": 0.15, "layer": "ranking", "versions": {"ranker": "ranker-7"}},
+  {"name": "r8", "share": 0.15, "layer": "ranking", "versions": {"ranker": "ranker-8"}},
+  {"name": "div", "share": 0.3, "params": {"category_decay": 0.7}}
+]}
+```
+
+- **Within a layer, experiments exclude each other.** A user's position in the
+  layer is SHA-256 of the layer name and the user id. The experiments take
+  consecutive ranges of it, and the users in none of them are the layer's
+  control, **shared** by every experiment in the layer. Above, `r7` and `r8`
+  each get 15% and are both compared with the same 70%: two candidate rankers
+  tested at once, for the traffic of one control.
+- **Across layers, experiments overlap at random.** Each layer hashes with
+  its own name, so `div`'s 30% is spread evenly across the ranking layer's
+  arms, and its effect is measured against its own control with the ranking
+  arms balanced on both sides.
+- **Layers may not change the same thing.** Two layers pinning the same family
+  of artifacts (two-tower retrieval and its ranker, or ALS and its ranker,
+  since a ranker is bound to its retriever) or setting the same parameter are
+  refused when the spec is written; such experiments go in one layer, where
+  they exclude each other. Without this rule a user in both would get a
+  combination nobody tested, such as a ranker on a retriever it was not
+  trained for.
+- **Experiments can set serving parameters** as well as pin versions:
+  `category_decay` (the [diversity](ranking.md#category-diversity) setting) and
+  `retrieval_candidates`. That is what makes overlapping layers useful here,
+  since a model and a setting can be tested independently.
+- **One pipeline per combination.** The controller builds a pipeline for every
+  combination of candidate arms a user can be in, at most one per layer; the
+  spec above needs five besides the control (`r7`, `r8`, `div`, `r7+div`,
+  `r8+div`). Pipelines built for one spec share loaded artifacts, and a spec
+  needing more than 16 pipelines is refused.
+- **A spec written by the earlier single-experiment form** is read as one
+  experiment in a layer named after it, which hashes exactly as before.
+
+The command line adds, replaces, stops and promotes experiments by name:
+
+```bash
+python -m ranker.sync.canary start r7 --share 0.15 --layer ranking --pin ranker=ranker-7
+python -m ranker.sync.canary start div --share 0.3 --param category_decay=0.7
+python -m ranker.sync.canary promote r7
+python -m ranker.sync.canary stop div
+```
+
+Promoting `r7` points `LATEST` at its versions and removes it from the spec;
+the other experiments keep running. An experiment that sets parameters cannot
+be promoted this way, because parameters are deployment settings: `promote`
+refuses and names the setting to change (`RANKER_CATEGORY_DECAY=0.7`), and the
+promotion job records that as a manual action. The A/B analysis reads each
+list's arms from the request log, so it judges each experiment separately; a
+plan for an experiment that shares its layer records the control's share
+(`plan --control-share 0.7`), which the sample-ratio check and the sample size
+use.
 
 ## Across replicas: the spec in object storage
 
@@ -201,15 +265,17 @@ wherever the request log and the events are:
 ```
 live-exp: promote (the candidate is not worse by 0.02 or more and better); would promote
 live-exp: promote (the candidate is not worse by 0.02 or more and better); promoted
-live-exp: refused (no canary is running); none
+live-exp: refused (experiment 'live-exp' is not running); none
 ```
 
-1. It reads the running canary from the bucket (or `--local`) and refuses,
-   with exit code 2, if there is none or its name or share differs from the
-   plan's. A plan written for one experiment can never promote another.
+1. It reads the running experiments from the bucket (or `--local`) and
+   refuses, with exit code 2, if the plan's experiment is not running or its
+   share or its control's share differs from the plan's. A plan written for
+   one experiment can never promote another.
 2. It runs the analysis against the plan.
-3. On `promote` it promotes the canary, and on `stop` it stops it, both only
-   with `--apply`; without it, it says what it would do. `waiting` and
+3. On `promote` it promotes the experiment, and on `stop` it stops it, both
+   only with `--apply`; without it, it says what it would do. An experiment
+   that sets parameters is reported as a manual action instead. `waiting` and
    `invalid` change nothing.
 4. It appends one JSON line per run to the decision log (`logs/decisions.jsonl`
    by default): the time, the plan's SHA-256, the decision and its reason, the
@@ -291,6 +357,40 @@ The decision code here is the module's own (`ratio`, `bounds`, `decide`,
 `srm_p_value`), fed per-user counts computed with NumPy instead of the DuckDB
 attribution, which the tests and the live run cover. Each simulated run, with
 its fixed, peeked and up to 20 sequential decisions, took about 12 ms.
+
+### Three experiments in two layers
+
+I ran two API replicas over one local artifact directory with the spec above,
+pinning copies of the RetailRocket ranker as `ranker-live-2` (`r7`) and
+`ranker-live-3` (`r8`) against `ranker-live-1` on `LATEST`, and set
+`div` to a category decay of 0.7. A load generator sent 40 requests per second
+for 150 s to random replicas, for 2,000 RetailRocket users.
+
+- **Every request was served by the variant the hash gave.** All 6,000
+  returned 200, and for every one the served model version and the `X-Arm`
+  header matched what `Experiments.assign` computes offline; 1,199 users were
+  served by both replicas.
+- **The mix matched the shares.** Requests fell 49.2% in no candidate arm,
+  20.3% in `div` only, 10.6% in `r8` only, 10.6% in `r7` only, 4.7% in `r7` and
+  `div`, and 4.6% in `r8` and `div`, against 49%, 21%, 10.5%, 10.5%, 4.5% and
+  4.5% for independent layers.
+- **Cost.** The five candidate pipelines added 43 MB to the replica (196 MB to
+  239 MB resident). Assigning a user to the two layers takes 2.5 µs, against
+  0.65 µs for the single hash of one experiment.
+
+I then simulated clicks, every one tagged with its list, with planted click
+rates of 0.10, 0.12 and 0.13 for the three ranker versions and a factor of
+1.15 for users in `div`'s candidate arm (`simulate_outcomes.py --arm-effect`),
+and analysed each experiment against its own plan:
+
+| Experiment | Control | Candidate | Difference | Planted |
+|---|---|---|---|---:|
+| `r7` (shares control with `r8`) | 37.6% [36.2, 39.0] | 45.8% [42.5, 49.2] | +8.2 [4.6, 11.8] | +6.0 |
+| `r8` (shares control with `r7`) | 37.6% [36.2, 39.0] | 45.3% [42.0, 48.6] | +7.7 [4.1, 11.3] | +8.7 |
+| `div` (other layer) | 39.5% [38.0, 40.9] | 41.4% [39.0, 43.7] | +1.9 [−0.8, 4.7] | +4.6 |
+
+Each interval contains its planted difference, `div`'s only just; the sample
+ratio checks passed (p = 0.66, 0.30 and 0.62).
 
 ### Two replicas, live, through object storage
 
@@ -380,14 +480,23 @@ simulated clicks over the same served lists.
   number of looks at any times.
 - **Always promoting at the first good look of a fixed plan.** Measured
   above: it about triples the rate of promoting a worse candidate.
+- **Every experiment overlapping every other.** Simplest, but two rankers
+  tested at once would then meet in the same users, who would get a
+  combination neither test measured.
+- **Every experiment excluding every other.** Safe, but each new experiment
+  takes users from the rest, and a model test and a settings test that could
+  run on the same users would need twice the traffic.
 - **Ramping the share during an experiment.** Moving from 1% to 10% mid-way
   changes who is in each arm over time and breaks the sample-ratio check.
   A new share is a new experiment.
 
 ## Limitations
 
-- **One canary at a time.** The spec has one name and one share; there is no
-  layering of concurrent experiments.
+- **Parameters are not promoted through the bucket.** A winning parameter has
+  to be set in the deployment by hand.
+- **Each combination of candidate arms is a pipeline.** Memory grows with the
+  number of combinations; 16 is the cap. Artifacts are shared across one
+  spec's variants but not with the control pipeline.
 - **The promotion job needs the data where it runs.** It reads the request
   log and the events from files or the offline store; in Kubernetes the API's
   log goes to stdout, and shipping it somewhere the job can read is not

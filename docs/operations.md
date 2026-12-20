@@ -121,9 +121,9 @@ groups for the feature writer, which needs DuckDB and the Kafka client. A third,
 | `ranker_outcome_evictions_total` | counter | `unit` | Feature writer: tracked impressions or lists dropped at the cap before their windows closed |
 | `ranker_feature_writer_events_total` | counter | `result` | Feature writer: events `applied`, `duplicate` or `rejected` |
 | `ranker_canary_changes_total` | counter | `result` | Canary spec changes acted on: `started`, `updated`, `stopped`, `rejected`, `failed` |
-| `ranker_canary_info` | gauge | `experiment`, `component`, `version` | The running canary's share, per candidate component version |
-| `ranker_canary_requests_total` | counter | `arm`, `reason` | Recommend requests while a canary runs, by arm and fallback reason (`none` if ranked) |
-| `ranker_canary_latency_seconds` | histogram | `arm` | Pipeline time while a canary runs, by arm |
+| `ranker_canary_info` | gauge | `experiment`, `component`, `version` | Each running experiment's share, per pinned kind and version, or `param:<name>` and value |
+| `ranker_canary_requests_total` | counter | `experiment`, `arm`, `reason` | Recommend requests in each experiment, by arm and fallback reason (`none` if ranked) |
+| `ranker_canary_latency_seconds` | histogram | `experiment`, `arm` | Pipeline time of requests in each experiment, by arm |
 | `ranker_ingest_events_total` | counter | `result` | Accepted, duplicate, or a rejection reason |
 | `ranker_ingest_batches_total` | counter | — | Batches written and committed |
 | `ranker_ingest_lag_seconds` | histogram | — | Ingestion time minus event time |

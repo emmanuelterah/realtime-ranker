@@ -35,3 +35,4 @@ things change, so the reasoning stays visible.
 | [0026](0026-canaries-and-ab-tests.md) | Canaries by hashed user, synced as a spec file, judged by a fixed-horizon plan | Accepted |
 | [0027](0027-click-attribution-by-list.md) | Outcomes credited to the list a click names, last-touch otherwise | Accepted |
 | [0028](0028-sequential-plans-and-promotion-job.md) | Sequential plans with a confidence sequence, and a promotion job | Accepted |
+| [0029](0029-experiment-layers.md) | Concurrent experiments in layers, with serving parameters | Accepted |

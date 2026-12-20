@@ -244,6 +244,7 @@ the consequences.
 | Canaries by hashed user, synced as a spec file, judged by a fixed-horizon plan | [ADR 0026](adr/0026-canaries-and-ab-tests.md) |
 | Outcomes credited to the list a click names, last-touch otherwise | [ADR 0027](adr/0027-click-attribution-by-list.md) |
 | Sequential plans with a confidence sequence, and a promotion job | [ADR 0028](adr/0028-sequential-plans-and-promotion-job.md) |
+| Concurrent experiments in layers, with serving parameters | [ADR 0029](adr/0029-experiment-layers.md) |
 
 ## 8. Testing
 
@@ -280,5 +281,4 @@ evaluation harness were shaped so each can be added without changing the API.
 | Online features in Kubernetes | Manifests for the feature writer and a persistent, non-evicting Redis; today they run in Docker Compose only |
 | Redis Cluster support | Hash-tagged user keys and item tables sharded by item, so the feature store can outgrow one instance |
 | Scheduled promotion in Kubernetes | Shipping the API's request log to where the promotion job can read it, and a CronJob that runs the job |
-| Concurrent experiments | More than one canary at a time, in layers with independent hashes |
 | A stronger two-tower model | Item features beyond id and category, a sequence-aware user tower, and a wider search than 29 variants; tuning moved it by 2% on RetailRocket |

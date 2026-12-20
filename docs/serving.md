@@ -61,7 +61,7 @@ the pipeline orders by tier before score.
 | `X-Cache` | recommend | `hit` or `miss` |
 | `X-Bucket` | recommend | Where the first item came from: `ranker`, `two_tower`, `surface_locale:…`, `surface:…`, `locale:…`, `global` |
 | `X-Fallback` | when degraded | The fallback reason |
-| `X-Arm` | recommend, while a canary runs | `candidate` or `control` ([Canaries](experiments.md)) |
+| `X-Arm` | recommend, while experiments run | The user's arm in each experiment it is in, as `name=arm` pairs ([Canaries](experiments.md)) |
 | `Retry-After` | on 429 | Seconds to wait (always 1) |
 
 ## The pipeline
@@ -577,7 +577,7 @@ Each recommend call writes one JSON line:
 | `user_hash` | Salted SHA-256 of the user id, first 16 hex characters |
 | `surface`, `device`, `locale` | Context |
 | `model_version`, `bucket` | Attribution |
-| `experiment`, `arm` | The running canary and the user's arm in it; null without one |
+| `arms` | The user's arm in each running experiment it is in, as a map; null without experiments |
 | `candidate_count`, `fallback_used`, `fallback_reason` | Pipeline behaviour |
 | `cache` | `hit` or `miss` |
 | `features` | `online` or `artifact` on a miss with the online store enabled; otherwise null |
@@ -679,7 +679,7 @@ The fix is more workers or replicas; the HPA in `deploy/k8s` scales on CPU.
 | `RANKER_SYNC_INTERVAL_S` | `30` | Seconds between pulls |
 | `RANKER_SYNC_KEEP_VERSIONS` | `3` | Versions of each kind kept on local disk |
 | `RANKER_SYNC_METRICS_PORT` | `9100` | Port of the puller's Prometheus metrics; 0 serves none |
-| `RANKER_CANARY_PATH` | `artifacts/canary.json` | Canary spec; while it exists, its share of users is served by its pinned versions. The puller writes it from the bucket |
+| `RANKER_CANARY_PATH` | `artifacts/canary.json` | Experiment spec; while it exists, each experiment's share of users is served by its pinned versions and parameters. The puller writes it from the bucket |
 | `RANKER_DRIFT_WINDOW_S` | `86400` | Length of a drift window in seconds; 0 turns drift monitoring off |
 | `RANKER_DRIFT_MIN_REQUESTS` | `100` | A window with fewer sampled requests is dropped |
 | `RANKER_DRIFT_SAMPLE_EVERY` | `1` | Count one ranked request in this many |

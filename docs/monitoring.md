@@ -210,7 +210,7 @@ ranking anyway; a test checks that the served order is unchanged.
 | `ModelReloadRefused` | a published model refused by hot reload in the last hour | warning |
 | `ModelRolledBack` | swapped-in models rolled back on probation in the last hour | warning |
 | `ImpressionsMissing` | the writer reads events and the API serves lists, but no impressions arrive for 15 min, for 15 min | warning |
-| `CanaryDegraded` | the canary's candidate arm degrades over 5 points more often than control over 10 min, for 5 min | warning |
+| `CanaryDegraded` | an experiment's candidate arm degrades over 5 points more often than its control over 10 min, for 5 min | warning |
 | `IngestionDown`, `IngestionRejecting`, `IngestionLagging` | ingestion has not polled for 2 min; over 1% of events rejected; p99 event lag over 60 s | warning |
 
 `RankerErrors` through `LatencyBudget` are the signals the operations guide
@@ -272,7 +272,7 @@ and three dashboards in a "Ranker" folder:
 |---|---|---|
 | Ranker: serving | Is the service answering, fast enough, and from the models? | Firing alerts; requests per second, 5xx share, p99 against the 50 ms budget, fallback share; latency quantiles; requests by status; fallbacks by reason; load shedding; result-cache hit ratio and errors; circuit breakers; event-loop lag; handler against end-to-end p99 |
 | Ranker: features and drift | Is the data behind the models fresh, and do live inputs look like training? | Ages of the writer heartbeat, newest event, oldest item refresh and oldest artifact data; feature reads by source; feature-store errors; PSI of stable features, of the score and of trending features over time; the latest PSI per feature; drift windows closed; ingested events by result, ingestion lag and flush time, time since ingestion last polled |
-| Ranker: releases | What is serving, how it got there, what was refused, and how users responded? | Versions serving on each replica; time since the last load; refusals and rollbacks in 24 hours; reload outcomes and load time; shadow overlap and requests; event-loop lag; artifact pulls, pulled bytes and time since the last good pull; the running canary, and requests, degraded share and p99 by arm; list click rate and conversion by version; lists shown by version; feature-writer events |
+| Ranker: releases | What is serving, how it got there, what was refused, and how users responded? | Versions serving on each replica; time since the last load; refusals and rollbacks in 24 hours; reload outcomes and load time; shadow overlap and requests; event-loop lag; artifact pulls, pulled bytes and time since the last good pull; the running experiments, and requests, degraded share and p99 by experiment and arm; list click rate and conversion by version; lists shown by version; feature-writer events |
 
 Where an alert stands behind a panel, the panel's red threshold is the alert's
 and its description names the alert, so the two cannot disagree about what
