@@ -98,6 +98,30 @@ def test_tracker_credits_the_latest_impression_once() -> None:
     assert tracker.counts[("old", "impression", "clicked")] == 0
 
 
+def test_a_tagged_interaction_counts_for_its_list_not_the_latest() -> None:
+    """A view carrying an earlier list's request_id is credited to that list; a tag naming a
+    list that did not show the item falls back to the latest impression."""
+    before = {
+        m: REGISTRY.get_sample_value("ranker_outcome_attribution_total", {"method": m}) or 0
+        for m in ("list", "fallback")
+    }
+    tracker = OutcomeTracker(600, 600)
+    tracker.observe_many(
+        [
+            imp("i1", "u1", "a", "2026-05-01T10:00:00Z", "r1", version="old"),
+            imp("i2", "u1", "a", "2026-05-01T10:01:00Z", "r2", version="new"),
+            {**outcome("o1", "view", "u1", "a", "2026-05-01T10:02:00Z"), "request_id": "r1"},
+            imp("i3", "u2", "b", "2026-05-01T10:03:00Z", "r3", version="old"),
+            {**outcome("o2", "view", "u2", "b", "2026-05-01T10:04:00Z"), "request_id": "r9"},
+        ]
+    )
+    assert tracker.counts[("old", "list", "clicked")] == 2
+    assert tracker.counts[("new", "list", "clicked")] == 0
+    for method in ("list", "fallback"):
+        after = REGISTRY.get_sample_value("ranker_outcome_attribution_total", {"method": method})
+        assert (after or 0) - before[method] == 1
+
+
 def test_report_credits_tagged_interactions_to_their_list(tmp_path: Path) -> None:
     """The offline report credits a tagged view to its list and counts how it credited."""
     events = _jsonl(
@@ -263,7 +287,7 @@ def _simulated(n_lists: int, seed: int) -> list[dict[str, Any]]:
         )
         for i in range(n_lists)
     ]
-    planted = SIM.Planted({"v1": 0.3, "v2": 0.5}, 0.1, 0.3)
+    planted = SIM.Planted({"v1": 0.3, "v2": 0.5}, 0.1, 0.3, tag_share=0.5)
     events = list(SIM.simulate(lists, planted, rng))
     events.sort(key=lambda e: datetime.fromisoformat(e["ts"]))
     return events

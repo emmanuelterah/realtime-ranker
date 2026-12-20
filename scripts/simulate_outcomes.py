@@ -5,9 +5,11 @@ uv run python scripts/simulate_outcomes.py --serve-log logs/api.jsonl --out data
 
 Each served item becomes an impression at its position. It is clicked (viewed) with
 probability ``rate / log2(position + 1)``, where ``rate`` is the version's planted click
-rate at position 1, and a click becomes a purchase with ``--purchase-rate``. The user id
-is the log's user hash. The expected list click rate of each version,
-mean over lists of 1 - prod(1 - p_i), is printed so a report can be checked against it.
+rate at position 1, and a click becomes a purchase with ``--purchase-rate``. A share
+``--tag-share`` of clicks and purchases carry the ``request_id`` of their list, as a
+client that tags them would send. The user id is the log's user hash. The expected list
+click rate of each version, mean over lists of 1 - prod(1 - p_i), is printed so a report
+can be checked against it.
 """
 
 from __future__ import annotations
@@ -45,6 +47,7 @@ class Planted:
     click_rates: dict[str, float]
     default_click_rate: float
     purchase_rate: float
+    tag_share: float = 0.0
 
     def click_probability(self, version: str, position: int) -> float:
         """Probability that an impression at ``position`` (1-based) is clicked."""
@@ -87,17 +90,18 @@ def simulate(
             if rng.random() >= planted.click_probability(served.version, position):
                 continue
             clicked_at = served.ts + timedelta(seconds=rng.uniform(2, 300))
-            yield _interaction(served, item, "view", clicked_at, position)
+            tagged = rng.random() < planted.tag_share
+            yield _interaction(served, item, "view", clicked_at, position, tagged)
             if rng.random() < planted.purchase_rate:
                 bought_at = clicked_at + timedelta(seconds=rng.uniform(60, 3_600))
-                yield _interaction(served, item, "transaction", bought_at, position)
+                yield _interaction(served, item, "transaction", bought_at, position, tagged)
 
 
 def _interaction(
-    served: Served, item: str, kind: str, ts: datetime, position: int
+    served: Served, item: str, kind: str, ts: datetime, position: int, tagged: bool
 ) -> dict[str, Any]:
-    """One view or purchase of a served item."""
-    return interaction_event(
+    """One view or purchase of a served item, carrying its list's id if ``tagged``."""
+    event = interaction_event(
         event_id=f"sim_{kind}_{served.request_id}_{position:03d}",
         event_type=kind,
         user_id=served.user,
@@ -106,6 +110,9 @@ def _interaction(
         context={"device": "sim"},
         ts=ts,
     )
+    if tagged:
+        event["request_id"] = served.request_id
+    return event
 
 
 def expected_list_click_rates(lists: Iterable[Served], planted: Planted) -> dict[str, float]:
@@ -136,9 +143,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--click-rate", type=_rate, action="append", default=[])
     parser.add_argument("--default-click-rate", type=float, default=0.10)
     parser.add_argument("--purchase-rate", type=float, default=0.05)
+    parser.add_argument("--tag-share", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=7)
     args = parser.parse_args(argv)
-    planted = Planted(dict(args.click_rate), args.default_click_rate, args.purchase_rate)
+    planted = Planted(
+        dict(args.click_rate), args.default_click_rate, args.purchase_rate, args.tag_share
+    )
     lists = list(served_lists(args.serve_log))
     events = list(simulate(lists, planted, random.Random(args.seed)))
     events.sort(key=lambda e: datetime.fromisoformat(e["ts"]))

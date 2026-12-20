@@ -196,6 +196,13 @@ OUTCOME_EVICTIONS = Counter(
     ["unit"],
 )
 
+OUTCOME_ATTRIBUTION = Counter(
+    "ranker_outcome_attribution_total",
+    "Interactions by how their impression was found: list (by the request_id they carry), "
+    "last_touch (untagged), fallback (tagged, but that list did not show the item), none",
+    ["method"],
+)
+
 WRITER_EVENTS = Counter(
     "ranker_feature_writer_events_total",
     "Events the feature writer read from the stream by result (applied, duplicate, rejected)",

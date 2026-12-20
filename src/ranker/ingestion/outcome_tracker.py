@@ -1,7 +1,8 @@
 """Online outcome counts per model version, from impressions and later interactions.
 
 The rule matches the offline report in ``ranker.offline.outcomes``: a view, add-to-cart
-or purchase of an item counts for the user's latest impression of that item at or
+or purchase tagged with the ``request_id`` of a list that showed the item counts for
+that impression; any other counts for the user's latest impression of the item at or
 before it. It is a click if it falls within the click window and, for a purchase, a
 conversion if it falls within the conversion window. A list (one ``request_id``) is
 clicked or converted if any of its impressions is.
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from ranker.common.metrics import OUTCOME_EVICTIONS, OUTCOMES
+from ranker.common.metrics import OUTCOME_ATTRIBUTION, OUTCOME_EVICTIONS, OUTCOMES
 
 UNKNOWN_VERSION = "unknown"
 OTHER_VERSION = "other"
@@ -24,8 +25,9 @@ OUTCOME_TYPES = frozenset({"view", "add_to_cart", "transaction"})
 
 @dataclass(slots=True)
 class _Touch:
-    """The latest impression of one item to one user."""
+    """One impression: an item shown to a user in a list."""
 
+    user: str
     version: str
     request_id: str
     ts: float
@@ -69,7 +71,9 @@ class OutcomeTracker:
         self._max_tracked = max_tracked
         self._max_versions = max_versions
         self._versions: set[str] = set()
+        # Impressions by (request_id, item), oldest first, and each (user, item)'s latest.
         self._touches: OrderedDict[tuple[str, str], _Touch] = OrderedDict()
+        self._latest: dict[tuple[str, str], tuple[str, str]] = {}
         self._lists: OrderedDict[str, _List] = OrderedDict()
         self._watermark = float("-inf")
         self.counts: Counter[tuple[str, str, str]] = Counter()
@@ -88,31 +92,50 @@ class OutcomeTracker:
         """Record an impression, or credit an interaction to the impression it follows."""
         kind = str(event["event_type"])
         ts = _seconds(event["ts"])
-        key = (str(event["user_id"]), str(event["item_id"]))
+        user, item = str(event["user_id"]), str(event["item_id"])
         if kind == "impression":
-            self._impression(key, event, ts)
+            self._impression(user, item, event, ts)
         elif kind in OUTCOME_TYPES:
-            self._outcome(key, kind, ts)
+            self._outcome(user, item, str(event.get("request_id") or ""), kind, ts)
         if ts > self._watermark:
             self._watermark = ts
             self._expire()
 
-    def _impression(self, key: tuple[str, str], event: Mapping[str, Any], ts: float) -> None:
+    def _impression(self, user: str, item: str, event: Mapping[str, Any], ts: float) -> None:
         """Start tracking an impression and, on its first impression, its list."""
         version = self._version(event.get("model_version"))
         request_id = str(event.get("request_id") or "")
-        self._touches[key] = _Touch(version, request_id, ts)
+        key = (request_id, item)
+        self._touches[key] = _Touch(user, version, request_id, ts)
         self._touches.move_to_end(key)
+        self._latest[(user, item)] = key
         self._count(version, "impression", "shown")
         if request_id not in self._lists:
             self._lists[request_id] = _List(version, ts)
             self._count(version, "list", "shown")
         self._trim()
 
-    def _outcome(self, key: tuple[str, str], kind: str, ts: float) -> None:
-        """Credit an interaction to the latest impression of its item, within the windows."""
-        touch = self._touches.get(key)
+    def _credited(self, user: str, item: str, request_id: str, ts: float) -> _Touch | None:
+        """The impression an interaction counts for, counting how it was found."""
+        method = "last_touch"
+        if request_id:
+            tagged = self._touches.get((request_id, item))
+            if tagged is not None and tagged.user == user and ts >= tagged.ts:
+                OUTCOME_ATTRIBUTION.labels("list").inc()
+                return tagged
+            method = "fallback"
+        key = self._latest.get((user, item))
+        touch = self._touches.get(key) if key is not None else None
         if touch is None or ts < touch.ts:
+            OUTCOME_ATTRIBUTION.labels("none").inc()
+            return None
+        OUTCOME_ATTRIBUTION.labels(method).inc()
+        return touch
+
+    def _outcome(self, user: str, item: str, request_id: str, kind: str, ts: float) -> None:
+        """Credit an interaction to its impression, within the windows."""
+        touch = self._credited(user, item, request_id, ts)
+        if touch is None:
             return
         delay = ts - touch.ts
         listed = self._lists.get(touch.request_id)
@@ -151,17 +174,25 @@ class OutcomeTracker:
             key, touch = next(iter(self._touches.items()))
             if touch.ts >= cutoff:
                 break
-            del self._touches[key]
+            self._forget(key, touch)
         while self._lists:
             request_id, listed = next(iter(self._lists.items()))
             if listed.ts >= cutoff:
                 break
             del self._lists[request_id]
 
+    def _forget(self, key: tuple[str, str], touch: _Touch) -> None:
+        """Stop tracking one impression, and its (user, item) pointer if it is the latest."""
+        del self._touches[key]
+        latest = (touch.user, key[1])
+        if self._latest.get(latest) == key:
+            del self._latest[latest]
+
     def _trim(self) -> None:
         """Evict the oldest entries past ``max_tracked``."""
         while len(self._touches) > self._max_tracked:
-            self._touches.popitem(last=False)
+            key, touch = next(iter(self._touches.items()))
+            self._forget(key, touch)
             OUTCOME_EVICTIONS.labels("impression").inc()
         while len(self._lists) > self._max_tracked:
             self._lists.popitem(last=False)

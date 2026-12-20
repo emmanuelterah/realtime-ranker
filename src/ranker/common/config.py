@@ -105,7 +105,7 @@ class Settings(BaseSettings):
     # purchase, as a conversion within the conversion window.
     outcome_click_window_s: float = 1_800.0
     outcome_conversion_window_s: float = 86_400.0
-    # Impressions (and lists) the feature writer tracks at most, about 300 bytes each.
+    # Impressions (and lists) the feature writer tracks at most, about 440 bytes each.
     outcome_max_tracked: int = 1_000_000
 
     # Per-request budget; past it, ranking is skipped for global popularity.
