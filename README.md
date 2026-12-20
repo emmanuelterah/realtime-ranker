@@ -37,7 +37,7 @@ artifact whose checksums do not match.
 | Online features | A Redis feature store written from the event stream by a deduplicating writer; serving reads the user per request and item aggregates every 30 s, and falls back to artifact features |
 | Monitoring | Freshness and PSI drift with alert rules, click-through and conversion per model version online and in an offline report, and Grafana dashboards generated from code |
 | Releases | Hot reload with shadow trials and probation, artifacts from object storage, and canaries to a hashed share of users with a planned A/B analysis |
-| Data | Ingestion from JSONL files or Kafka (at-least-once), validation with stable rejection codes and dead letters, a date-partitioned Parquet store, content-addressed snapshots and data contracts |
+| Data | Ingestion from JSONL files or Kafka (at-least-once), validation with stable rejection codes and dead letters, a date-partitioned Parquet store, content-addressed snapshots and data contracts; ingestion serves metrics with alerts on a stop, rejections and lag |
 | Evaluation | Labels from outcomes credited to the list they name, or by an ASOF join to the latest impression, time-based splits with a cold-start holdout, retrieval and ranking metrics with bootstrap intervals, calibration error, promotion gates with paired lift intervals, and a reproducibility check; run on synthetic data and on the public RetailRocket log |
 
 ## Results

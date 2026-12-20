@@ -279,7 +279,6 @@ evaluation harness were shaped so each can be added without changing the API.
 |---|---|
 | Online features in Kubernetes | Manifests for the feature writer and a persistent, non-evicting Redis; today they run in Docker Compose only |
 | Redis Cluster support | Hash-tagged user keys and item tables sharded by item, so the feature store can outgrow one instance |
-| Ingestion metrics | A metrics endpoint for the process that writes the offline store, so ingest lag and rejections are scraped and alerted on |
 | Scheduled promotion in Kubernetes | Shipping the API's request log to where the promotion job can read it, and a CronJob that runs the job |
 | Concurrent experiments | More than one canary at a time, in layers with independent hashes |
 | A stronger two-tower model | Item features beyond id and category, a sequence-aware user tower, and a wider search than 29 variants; tuning moved it by 2% on RetailRocket |

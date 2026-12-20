@@ -127,6 +127,47 @@ Each record holds the reason, a detail string, the source position, the
 original payload and the rejection time. After fixing a producer bug, the
 positions tell you exactly what to replay.
 
+### Metrics and alerts
+
+With `--metrics-port` (or `RANKER_INGEST_METRICS_PORT`), ingestion serves
+Prometheus metrics while it runs. Docker Compose now runs it as a service,
+`ingester`, that follows the event topic into `./data/offline` and serves them
+on port 9102, and Prometheus scrapes it.
+
+| Metric | What it answers |
+|---|---|
+| `ranker_ingest_events_total{result}` | How many events were accepted, duplicates, or rejected for each reason |
+| `ranker_ingest_lag_seconds` | How long after it happened each accepted event was ingested |
+| `ranker_ingest_batches_total`, `ranker_ingest_flush_seconds` | How often batches are written and committed, and how long that takes |
+| `ranker_ingest_heartbeat_timestamp_seconds` | When ingestion last polled its source, with or without messages |
+| `ranker_ingest_commit_timestamp_seconds` | When it last wrote and committed a batch |
+| `ranker_ingest_newest_event_timestamp_seconds` | The event time of the newest event in the offline store |
+
+The heartbeat is set at every poll, so a quiet topic and a dead process look
+different, the same reasoning as the feature writer's heartbeat
+([Monitoring](monitoring.md#why-a-heartbeat-as-well-as-the-newest-event)).
+Three alerts use them, with promtool tests:
+
+| Alert | Fires when | Why that threshold |
+|---|---|---|
+| `IngestionDown` | no poll for 2 minutes, for 2 minutes | A poll happens at least every second, idle or not |
+| `IngestionRejecting` | over 1% of events rejected over 15 minutes, for 15 minutes | Ingesting the synthetic set (62,925 events) and the RetailRocket set (1,683,829) rejected none; any sustained share points at a producer bug |
+| `IngestionLagging` | p99 event lag above 60 s over 10 minutes, for 10 minutes | The live-traffic contract; a deliberate replay of old events raises it too |
+
+The features-and-drift dashboard has an ingestion row: events by result, p99
+lag, p99 flush time and the time since the last poll.
+
+**Checked live.** I ingested 30,927 lines of synthetic events whose timestamps
+were rewritten to be 0.5 to 20 seconds old on arrival, fed at about 205 lines a
+second, with 2% malformed lines and 1% duplicates mixed in, while a local
+Prometheus scraped the endpoint with the alert rules loaded. All four
+dashboard queries returned data: about 199 accepted, 3.2 malformed and 2.2
+duplicate events per second, a p99 lag of 29 s, a p99 flush of 0.05 s, and 3
+seconds since the last poll. `IngestionRejecting` went pending, as it should
+for a 1.6% share, and the other two stayed quiet. Their firing paths are in
+the promtool tests rather than the live run, which was shorter than their
+waiting periods.
+
 ## Offline store
 
 ```

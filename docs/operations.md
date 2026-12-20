@@ -19,11 +19,12 @@ make loadtest            # 200 RPS for 15 s against the running API
 | API | 8000 | — |
 | Redis 7.4 | 6379 | Result cache (`allkeys-lru`, 512 MB, no persistence) |
 | Redis 7.4 (`features-redis`) | 6380 | Online feature store (`noeviction`, append-only file) |
+| Ingester | 9102 | Follows the event topic into the offline store (`./data/offline`); serves ingestion metrics ([Data pipeline](data-pipeline.md#metrics-and-alerts)) |
 | Feature writer | 9101 | Loads the latest snapshot into the feature store, then follows the event topic; serves event and outcome metrics ([Monitoring](monitoring.md#outcomes)) |
 | Redpanda 24.3 | 19092 | Kafka-compatible event stream |
 | MinIO | 9000, 9001 | Object storage, reserved for artifacts and snapshots |
 | MLflow 2.17 | 5000 | Experiment tracking, reserved for training runs |
-| Prometheus 3.1 | 9090 | Scrapes the API and the feature writer every 5 s |
+| Prometheus 3.1 | 9090 | Scrapes the API, the feature writer and the ingester every 5 s |
 | Grafana 11.4 | 3000 | Serving, features-and-drift and releases dashboards, provisioned from `deploy/grafana/` ([Monitoring](monitoring.md#dashboards)) |
 
 The compose API waits for Redis to be healthy and reports healthy itself only
@@ -126,12 +127,15 @@ groups for the feature writer, which needs DuckDB and the Kafka client. A third,
 | `ranker_ingest_events_total` | counter | `result` | Accepted, duplicate, or a rejection reason |
 | `ranker_ingest_batches_total` | counter | — | Batches written and committed |
 | `ranker_ingest_lag_seconds` | histogram | — | Ingestion time minus event time |
+| `ranker_ingest_flush_seconds` | histogram | — | Writing a batch, flushing dead letters and committing |
+| `ranker_ingest_heartbeat_timestamp_seconds` | gauge | — | When ingestion last polled its source |
+| `ranker_ingest_commit_timestamp_seconds` | gauge | — | When ingestion last wrote and committed a batch |
+| `ranker_ingest_newest_event_timestamp_seconds` | gauge | — | Event time of the newest event written to the offline store |
 
 Route templates rather than raw paths keep label cardinality bounded, and the
 outcome counters label at most 20 versions, counting the rest as `other`.
-Prometheus scrapes the API, the feature writer (`--metrics-port`) and, with
-object storage, the sync sidecar. The ingestion metrics are registered by the
-ingestion process, which does not serve them yet.
+Prometheus scrapes the API, the feature writer and the ingester (each with
+`--metrics-port`) and, with object storage, the sync sidecar.
 
 ## Alerts
 
@@ -140,7 +144,8 @@ Docker Compose: freshness (writer heartbeat, item refresh, newest event,
 artifact age), drift (feature and score PSI), and service health (any
 `ranker_error`, fallback rate above 10%, an open breaker, p99 above the 50 ms
 budget, a refused reload, a rollback), outcomes (impressions no longer
-arriving), and canaries (the candidate arm degrading against control).
+arriving), canaries (the candidate arm degrading against control), and
+ingestion (stopped, rejecting, lagging).
 [Monitoring](monitoring.md) explains each signal, the thresholds and
 the replay that measured them. `make alerts` runs the promtool tests in
 `deploy/prometheus/alerts_test.yml`.
