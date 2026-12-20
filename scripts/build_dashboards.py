@@ -433,7 +433,8 @@ def releases() -> dict[str, Any]:
     return dashboard(
         "ranker-releases",
         "Ranker: releases",
-        "What is serving, how it got there, and what was refused or rolled back.",
+        "What is serving, how it got there, what was refused or rolled back, and how "
+        "users responded to each version.",
         [
             [
                 Panel(
@@ -543,7 +544,60 @@ def releases() -> dict[str, Any]:
                     thresholds=[(600, "red")],
                 ),
             ],
+            [
+                timeseries(
+                    "List click rate by version, 1 hour",
+                    "Share of shown lists with an item viewed, carted or bought within the "
+                    "click window, from the feature writer. Lists in their open window are "
+                    "not clicked yet, so a falling rate needs make outcomes to confirm.",
+                    Query(_outcome_rate("clicked", "1h"), "{{model_version}}"),
+                    width=6,
+                    minimum=0,
+                    unit="percentunit",
+                ),
+                timeseries(
+                    "List conversion by version, 6 hours",
+                    "Share of shown lists with an item bought within the conversion window.",
+                    Query(_outcome_rate("converted", "6h"), "{{model_version}}"),
+                    width=6,
+                    minimum=0,
+                    unit="percentunit",
+                ),
+                timeseries(
+                    "Lists shown by version",
+                    "Lists with impressions on the event stream. ImpressionsMissing warns "
+                    "when the API serves but none arrive.",
+                    Query(
+                        "sum by (model_version) (rate(ranker_outcomes_total"
+                        f'{{unit="list",outcome="shown"}}[{RATE}]))',
+                        "{{model_version}}",
+                    ),
+                    width=6,
+                    unit="reqps",
+                ),
+                timeseries(
+                    "Feature writer events",
+                    "Stream events applied, already seen, or rejected by validation.",
+                    Query(
+                        f"sum by (result) (rate(ranker_feature_writer_events_total[{RATE}]))",
+                        "{{result}}",
+                    ),
+                    width=6,
+                    unit="reqps",
+                    stack=True,
+                ),
+            ],
         ],
+    )
+
+
+def _outcome_rate(outcome: str, window: str) -> str:
+    """Share of shown lists with ``outcome`` over ``window``, per model version."""
+    per_version = "sum by (model_version) (rate(ranker_outcomes_total{{{}}}[{}]))"
+    return (
+        per_version.format(f'unit="list",outcome="{outcome}"', window)
+        + " / "
+        + per_version.format('unit="list",outcome="shown"', window)
     )
 
 

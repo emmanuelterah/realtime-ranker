@@ -129,3 +129,17 @@ groups:
           severity: warning
         annotations:
           summary: "p99 recommend latency is above the 50 ms budget"
+
+  - name: ranker-outcomes
+    rules:
+      - alert: ImpressionsMissing
+        expr: |
+          sum(rate(ranker_feature_writer_events_total[15m])) > 0
+            and on () sum(rate(ranker_requests_total{endpoint="/v1/recommend"}[15m])) > 0
+            unless on () sum(rate(ranker_outcomes_total{unit="impression",outcome="shown"}[15m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The API serves lists and events arrive, but no impressions have for 30 minutes"
+          description: "Without impressions, click-through and conversion per model version cannot be measured. Check that clients still log impressions with request_id, position and model_version."

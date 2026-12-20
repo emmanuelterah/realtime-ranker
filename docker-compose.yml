@@ -68,7 +68,8 @@ services:
       timeout: 2s
       retries: 10
 
-  # Loads the latest snapshot into the feature store, then follows the event topic.
+  # Loads the latest snapshot into the feature store, then follows the event topic. It
+  # also counts impressions, clicks and conversions per model version on :9101/metrics.
   feature-writer:
     build:
       context: .
@@ -79,10 +80,14 @@ services:
       - ranker.ingestion.features
       - --redis-url
       - redis://features-redis:6379/0
+      - --metrics-port
+      - "9101"
       - --bootstrap
       - kafka
       - --bootstrap-servers
       - redpanda:29092
+    ports:
+      - "9101:9101"
     volumes:
       - ./data:/app/data:ro
     depends_on:

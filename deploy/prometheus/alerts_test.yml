@@ -140,3 +140,50 @@ tests:
             exp_annotations:
               summary: "The ranker artifact has not been pulled from object storage for over 10 minutes"
               description: "Servers keep the last version they pulled; new publishes are not reaching them. See the 'artifact pull failed' log line of the sync sidecar."
+
+  # Impressions stop at 10 minutes while events and requests continue: the 15-minute
+  # rate is 0 from minute 24, and the alert fires 15 minutes later.
+  - interval: 1m
+    input_series:
+      - series: 'ranker_feature_writer_events_total{instance="writer-1",result="applied"}'
+        values: "0+60x45"
+      - series: 'ranker_requests_total{instance="api-1",endpoint="/v1/recommend",status="200"}'
+        values: "0+60x45"
+      - series: 'ranker_outcomes_total{instance="writer-1",model_version="v1",unit="impression",outcome="shown"}'
+        values: "0+60x10 600x35"
+    alert_rule_test:
+      - eval_time: 38m
+        alertname: ImpressionsMissing
+        exp_alerts: []
+      - eval_time: 39m
+        alertname: ImpressionsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "The API serves lists and events arrive, but no impressions have for 30 minutes"
+              description: "Without impressions, click-through and conversion per model version cannot be measured. Check that clients still log impressions with request_id, position and model_version."
+
+  # Without a scraped feature writer there is nothing to compare, and no alert.
+  - interval: 1m
+    input_series:
+      - series: 'ranker_requests_total{instance="api-1",endpoint="/v1/recommend",status="200"}'
+        values: "0+60x45"
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: ImpressionsMissing
+        exp_alerts: []
+
+  # Impressions keep arriving: no alert.
+  - interval: 1m
+    input_series:
+      - series: 'ranker_feature_writer_events_total{instance="writer-1",result="applied"}'
+        values: "0+60x45"
+      - series: 'ranker_requests_total{instance="api-1",endpoint="/v1/recommend",status="200"}'
+        values: "0+60x45"
+      - series: 'ranker_outcomes_total{instance="writer-1",model_version="v1",unit="impression",outcome="shown"}'
+        values: "0+10x45"
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: ImpressionsMissing
+        exp_alerts: []
