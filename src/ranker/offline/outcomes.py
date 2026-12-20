@@ -41,6 +41,8 @@ SERVE_LOG_SCHEMA = pa.schema(
         pa.field("bucket", pa.string()),
         pa.field("fallback_reason", pa.string()),
         pa.field("served_items", pa.list_(pa.string())),
+        pa.field("experiment", pa.string()),
+        pa.field("arm", pa.string()),
     ]
 )
 
@@ -64,6 +66,13 @@ class Rate:
     denominator: int
     se: float = 0.0
 
+    @property
+    def design_effect(self) -> float | None:
+        """Variance over what independent rows would give, se**2 * n / (p * (1 - p))."""
+        if self.value is None or self.low is None or not 0 < self.value < 1:
+            return None
+        return self.se**2 * self.denominator / (self.value * (1 - self.value))
+
     def to_json(self) -> dict[str, Any]:
         """JSON-ready dict, rounded to six places."""
         return {
@@ -72,6 +81,7 @@ class Rate:
             "high": _round(self.high),
             "numerator": self.numerator,
             "denominator": self.denominator,
+            "design_effect": _round(self.design_effect),
         }
 
 
@@ -131,6 +141,8 @@ def read_serve_log(paths: Sequence[Path]) -> pa.Table:
             "bucket": record.get("bucket"),
             "fallback_reason": record.get("fallback_reason"),
             "served_items": [str(item[0]) for item in record.get("items") or []],
+            "experiment": record.get("experiment"),
+            "arm": record.get("arm"),
         }
         for record in recommend_records(paths)
     ]
@@ -187,7 +199,7 @@ def attribute(
         SELECT i.*,
                s.request_id IS NOT NULL AS matched,
                coalesce(s.served_version, i.model_version, 'unknown') AS version,
-               s.bucket,
+               s.bucket, s.experiment, s.arm,
                s.served_version IS NOT NULL AND i.model_version IS NOT NULL
                    AND s.served_version <> i.model_version AS version_mismatch,
                s.request_id IS NOT NULL
@@ -206,6 +218,7 @@ def attribute(
         """
         CREATE OR REPLACE TEMP TABLE lists AS
         SELECT request_id, any_value(version) AS version, any_value(bucket) AS bucket,
+               any_value(experiment) AS experiment, any_value(arm) AS arm,
                min(user_id) AS user_id, min(ts) AS ts,
                bool_or(clicked) AS clicked, bool_or(converted) AS converted
         FROM impressions GROUP BY request_id
@@ -226,9 +239,23 @@ def _per_user(
     return data[:, 0], data[:, 1]
 
 
-def _rate(con: duckdb.DuckDBPyConnection, table: str, flag: str, where: str) -> Rate:
+def rate_where(con: duckdb.DuckDBPyConnection, table: str, flag: str, where: str) -> Rate:
     """The clustered rate of ``flag`` among rows of ``table`` matching ``where``."""
     return ratio(*_per_user(con, table, flag, where))
+
+
+def newest_event(con: duckdb.DuckDBPyConnection) -> float:
+    """Epoch seconds of the newest attributed event; 0 if there are none."""
+    newest = con.execute("SELECT epoch(max(ts)) FROM ev").fetchone()
+    return float(newest[0]) if newest and newest[0] is not None else 0.0
+
+
+def closed(watermark: float, windows: Windows) -> tuple[str, str]:
+    """SQL conditions for rows whose click and conversion windows closed by ``watermark``."""
+    return (
+        f"epoch(ts) <= {watermark - windows.click_s}",
+        f"epoch(ts) <= {watermark - windows.conversion_s}",
+    )
 
 
 def report(
@@ -238,23 +265,21 @@ def report(
     con = con or duckdb.connect()
     con.execute("SET TimeZone = 'UTC'")
     attribute(con, events, serve_log, windows)
-    newest = con.execute("SELECT epoch(max(ts)) FROM ev").fetchone()
-    watermark = float(newest[0]) if newest and newest[0] is not None else 0.0
-    click_cut = f"epoch(ts) <= {watermark - windows.click_s}"
-    conversion_cut = f"epoch(ts) <= {watermark - windows.conversion_s}"
+    watermark = newest_event(con)
+    click_cut, conversion_cut = closed(watermark, windows)
 
     versions = []
     rates: dict[str, dict[str, Rate]] = {}
     for version, first, last in con.execute(
         "SELECT version, min(ts), max(ts) FROM lists GROUP BY version ORDER BY min(ts), version"
     ).fetchall():
-        scope = f"version = '{_quote(version)}'"
+        scope = f"version = '{sql_quote(version)}'"
         version_rates = {
-            "list_click_rate": _rate(con, "lists", "clicked", f"{scope} AND {click_cut}"),
-            "list_conversion_rate": _rate(
+            "list_click_rate": rate_where(con, "lists", "clicked", f"{scope} AND {click_cut}"),
+            "list_conversion_rate": rate_where(
                 con, "lists", "converted", f"{scope} AND {conversion_cut}"
             ),
-            "impression_click_rate": _rate(
+            "impression_click_rate": rate_where(
                 con, "impressions", "clicked", f"{scope} AND {click_cut}"
             ),
         }
@@ -272,16 +297,14 @@ def report(
         )
     return {
         "windows": {"click_s": windows.click_s, "conversion_s": windows.conversion_s},
-        "newest_event": datetime.fromtimestamp(watermark, UTC).isoformat()
-        if newest and newest[0] is not None
-        else None,
+        "newest_event": datetime.fromtimestamp(watermark, UTC).isoformat() if watermark else None,
         "quality": _quality(con),
         "versions": versions,
         "changes": _changes([v["model_version"] for v in versions], rates),
     }
 
 
-def _quote(value: str) -> str:
+def sql_quote(value: str) -> str:
     """``value`` with single quotes doubled for a SQL literal."""
     return value.replace("'", "''")
 
@@ -303,8 +326,8 @@ def _by_bucket(con: duckdb.DuckDBPyConnection, scope: str, click_cut: str) -> di
         f"SELECT DISTINCT bucket FROM lists WHERE {scope} AND bucket IS NOT NULL ORDER BY 1"
     ).fetchall()
     return {
-        bucket: _rate(
-            con, "lists", "clicked", f"{scope} AND bucket = '{_quote(bucket)}' AND {click_cut}"
+        bucket: rate_where(
+            con, "lists", "clicked", f"{scope} AND bucket = '{sql_quote(bucket)}' AND {click_cut}"
         ).to_json()
         for (bucket,) in buckets
     }

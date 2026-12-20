@@ -150,6 +150,8 @@ def test_ratio_clusters_by_user() -> None:
     clustered = ratio(np.array([2.0, 0.0]), np.array([2.0, 2.0]))
     assert one_each.value == clustered.value == 0.5
     assert clustered.se > one_each.se
+    assert clustered.design_effect is not None and one_each.design_effect is not None
+    assert clustered.design_effect > one_each.design_effect
     assert ratio(np.zeros(0), np.zeros(0)).value is None
     single = ratio(np.array([1.0]), np.array([2.0]))
     assert single.value == 0.5 and single.low is None
