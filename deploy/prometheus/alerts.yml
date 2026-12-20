@@ -149,19 +149,21 @@ groups:
       - alert: CanaryDegraded
         expr: |
           (
-            (sum(increase(ranker_canary_requests_total{arm="candidate",reason=~"ranker_error|retrieval_error|pipeline_error|deadline_exceeded|ranker_skipped"}[10m])) or vector(0))
-              / sum(increase(ranker_canary_requests_total{arm="candidate"}[10m]))
+            (sum by (experiment) (increase(ranker_canary_requests_total{arm="candidate",reason=~"ranker_error|retrieval_error|pipeline_error|deadline_exceeded|ranker_skipped"}[10m]))
+              or 0 * sum by (experiment) (increase(ranker_canary_requests_total{arm="candidate"}[10m])))
+              / sum by (experiment) (increase(ranker_canary_requests_total{arm="candidate"}[10m]))
             -
-            (sum(increase(ranker_canary_requests_total{arm="control",reason=~"ranker_error|retrieval_error|pipeline_error|deadline_exceeded|ranker_skipped"}[10m])) or vector(0))
-              / sum(increase(ranker_canary_requests_total{arm="control"}[10m]))
+            (sum by (experiment) (increase(ranker_canary_requests_total{arm="control",reason=~"ranker_error|retrieval_error|pipeline_error|deadline_exceeded|ranker_skipped"}[10m]))
+              or 0 * sum by (experiment) (increase(ranker_canary_requests_total{arm="control"}[10m])))
+              / sum by (experiment) (increase(ranker_canary_requests_total{arm="control"}[10m]))
           ) > 0.05
-            and on () sum(increase(ranker_canary_requests_total{arm="candidate"}[10m])) >= 100
+            and sum by (experiment) (increase(ranker_canary_requests_total{arm="candidate"}[10m])) >= 100
         for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "The canary's candidate arm falls back {{ $value | humanizePercentage }} more often than control"
-          description: "Errors, deadline misses and skipped ranking are over 5 points more frequent for candidate users over 10 minutes. Stop the canary with python -m ranker.sync.canary stop."
+          summary: "Experiment {{ $labels.experiment }}'s candidate arm falls back {{ $value | humanizePercentage }} more often than control"
+          description: "Errors, deadline misses and skipped ranking are over 5 points more frequent for its candidate users over 10 minutes. Stop it with python -m ranker.sync.canary stop <experiment>."
 
   - name: ranker-ingest
     rules:

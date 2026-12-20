@@ -625,8 +625,8 @@
     {
       "id": 12,
       "type": "table",
-      "title": "Running canary",
-      "description": "Experiment, candidate versions and their share of users; empty without a canary.",
+      "title": "Running experiments",
+      "description": "Each experiment's pinned versions and parameters and its share of users; empty without experiments.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -684,8 +684,8 @@
     {
       "id": 13,
       "type": "timeseries",
-      "title": "Canary requests by arm",
-      "description": "Recommend requests per arm while a canary runs.",
+      "title": "Experiment requests by arm",
+      "description": "Recommend requests in each experiment's arms.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -728,8 +728,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (arm) (rate(ranker_canary_requests_total[$__rate_interval]))",
-          "legendFormat": "{{arm}}",
+          "expr": "sum by (experiment, arm) (rate(ranker_canary_requests_total[$__rate_interval]))",
+          "legendFormat": "{{experiment}} {{arm}}",
           "instant": false,
           "range": true,
           "refId": "A"
@@ -739,8 +739,8 @@
     {
       "id": 14,
       "type": "timeseries",
-      "title": "Canary degraded share by arm",
-      "description": "Errors, deadline misses and skipped ranking per arm. CanaryDegraded warns when the candidate is 5 points above control.",
+      "title": "Experiment degraded share by arm",
+      "description": "Errors, deadline misses and skipped ranking per arm. CanaryDegraded warns when a candidate arm is 5 points above its control.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -784,8 +784,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(sum by (arm) (rate(ranker_canary_requests_total{reason=~\"ranker_error|retrieval_error|pipeline_error|deadline_exceeded|ranker_skipped\"}[$__rate_interval])) or 0 * sum by (arm) (rate(ranker_canary_requests_total[$__rate_interval]))) / sum by (arm) (rate(ranker_canary_requests_total[$__rate_interval]))",
-          "legendFormat": "{{arm}}",
+          "expr": "(sum by (experiment, arm) (rate(ranker_canary_requests_total{reason=~\"ranker_error|retrieval_error|pipeline_error|deadline_exceeded|ranker_skipped\"}[$__rate_interval])) or 0 * sum by (experiment, arm) (rate(ranker_canary_requests_total[$__rate_interval]))) / sum by (experiment, arm) (rate(ranker_canary_requests_total[$__rate_interval]))",
+          "legendFormat": "{{experiment}} {{arm}}",
           "instant": false,
           "range": true,
           "refId": "A"
@@ -795,7 +795,7 @@
     {
       "id": 15,
       "type": "timeseries",
-      "title": "Canary pipeline p99 by arm",
+      "title": "Experiment pipeline p99 by arm",
       "description": "Time inside the ranking pipeline per arm.",
       "datasource": {
         "type": "prometheus",
@@ -839,8 +839,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le, arm) (rate(ranker_canary_latency_seconds_bucket[$__rate_interval])))",
-          "legendFormat": "{{arm}}",
+          "expr": "histogram_quantile(0.99, sum by (le, experiment, arm) (rate(ranker_canary_latency_seconds_bucket[$__rate_interval])))",
+          "legendFormat": "{{experiment}} {{arm}}",
           "instant": false,
           "range": true,
           "refId": "A"

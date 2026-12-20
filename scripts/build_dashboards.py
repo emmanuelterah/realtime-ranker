@@ -588,9 +588,9 @@ def releases() -> dict[str, Any]:
             [
                 Panel(
                     "table",
-                    "Running canary",
-                    "Experiment, candidate versions and their share of users; empty without "
-                    "a canary.",
+                    "Running experiments",
+                    "Each experiment's pinned versions and parameters and its share of users; "
+                    "empty without experiments.",
                     [
                         Query(
                             "max by (experiment, component, version) (ranker_canary_info)",
@@ -600,33 +600,37 @@ def releases() -> dict[str, Any]:
                     width=6,
                 ),
                 timeseries(
-                    "Canary requests by arm",
-                    "Recommend requests per arm while a canary runs.",
-                    Query(f"sum by (arm) (rate(ranker_canary_requests_total[{RATE}]))", "{{arm}}"),
+                    "Experiment requests by arm",
+                    "Recommend requests in each experiment's arms.",
+                    Query(
+                        f"sum by (experiment, arm) (rate(ranker_canary_requests_total[{RATE}]))",
+                        "{{experiment}} {{arm}}",
+                    ),
                     width=6,
                     unit="reqps",
                 ),
                 timeseries(
-                    "Canary degraded share by arm",
+                    "Experiment degraded share by arm",
                     "Errors, deadline misses and skipped ranking per arm. CanaryDegraded warns "
-                    "when the candidate is 5 points above control.",
+                    "when a candidate arm is 5 points above its control.",
                     Query(
-                        f'(sum by (arm) (rate(ranker_canary_requests_total{{reason=~"{DEGRADED}"}}'
-                        f"[{RATE}])) or 0 * sum by (arm) (rate(ranker_canary_requests_total"
-                        f"[{RATE}]))) / sum by (arm) (rate(ranker_canary_requests_total[{RATE}]))",
-                        "{{arm}}",
+                        "(sum by (experiment, arm) (rate(ranker_canary_requests_total"
+                        f'{{reason=~"{DEGRADED}"}}[{RATE}])) or 0 * sum by (experiment, arm) '
+                        f"(rate(ranker_canary_requests_total[{RATE}]))) / sum by (experiment, arm) "
+                        f"(rate(ranker_canary_requests_total[{RATE}]))",
+                        "{{experiment}} {{arm}}",
                     ),
                     width=6,
                     minimum=0,
                     unit="percentunit",
                 ),
                 timeseries(
-                    "Canary pipeline p99 by arm",
+                    "Experiment pipeline p99 by arm",
                     "Time inside the ranking pipeline per arm.",
                     Query(
-                        "histogram_quantile(0.99, sum by (le, arm) "
+                        "histogram_quantile(0.99, sum by (le, experiment, arm) "
                         f"(rate(ranker_canary_latency_seconds_bucket[{RATE}])))",
-                        "{{arm}}",
+                        "{{experiment}} {{arm}}",
                     ),
                     width=6,
                     unit="s",
