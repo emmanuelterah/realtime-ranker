@@ -2,8 +2,10 @@
 
     python -m ranker.sync.publish ranker artifacts/ranker
     python -m ranker.sync.publish popularity artifacts/popularity.json
+    python -m ranker.sync.publish ranker artifacts/ranker --version ranker-7 --stage
 
 An artifact root publishes the version its ``LATEST`` names (or ``--version``).
+``--stage`` uploads it without moving the bucket's ``LATEST``, so a canary can pin it.
 Every file is checked against its manifest first; blobs already in the bucket are
 not uploaded again.
 """
@@ -38,10 +40,14 @@ class Published:
 
 
 def publish_files(
-    bucket: Bucket, kind: str, manifest: dict[str, Any], paths: dict[str, Path]
+    bucket: Bucket,
+    kind: str,
+    manifest: dict[str, Any],
+    paths: dict[str, Path],
+    point_latest: bool = True,
 ) -> Published:
     """Upload the blobs of ``paths`` (name -> local file) that the bucket lacks, then the
-    manifest, then point ``kind``'s ``LATEST`` at its version."""
+    manifest, then, if ``point_latest``, point ``kind``'s ``LATEST`` at its version."""
     version = str(manifest["version"])
     uploaded = uploaded_bytes = skipped_bytes = 0
     for name, sha in sorted(manifest["files"].items()):
@@ -57,18 +63,26 @@ def publish_files(
         uploaded_bytes += size
     body = json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
     bucket.put(bucket.manifest_key(kind, version), body)
-    bucket.put(bucket.latest_key(kind), (version + "\n").encode("utf-8"))
+    if point_latest:
+        bucket.put(bucket.latest_key(kind), (version + "\n").encode("utf-8"))
     return Published(kind, version, len(paths), uploaded, uploaded_bytes, skipped_bytes)
 
 
-def publish_version(bucket: Bucket, kind: str, root: Path, version: str | None = None) -> Published:
-    """Publish ``root/<version>``, by default the version ``root/LATEST`` names."""
+def publish_version(
+    bucket: Bucket,
+    kind: str,
+    root: Path,
+    version: str | None = None,
+    point_latest: bool = True,
+) -> Published:
+    """Publish ``root/<version>``, by default the version ``root/LATEST`` names, moving the
+    bucket's ``LATEST`` to it only if ``point_latest``."""
     if version is None:
         version = (root / LATEST).read_text(encoding="utf-8").strip()
     directory = root / version
     manifest = json.loads((directory / MANIFEST).read_text(encoding="utf-8"))
     paths = {name: directory / name for name in manifest["files"]}
-    return publish_files(bucket, kind, manifest, paths)
+    return publish_files(bucket, kind, manifest, paths, point_latest)
 
 
 def popularity_manifest(path: Path) -> dict[str, Any]:
@@ -88,12 +102,15 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("kind", choices=KINDS)
     parser.add_argument("path", type=Path, help="artifact root, or the popularity file")
     parser.add_argument("--version", default=None, help="version under the root (default: LATEST)")
+    parser.add_argument(
+        "--stage", action="store_true", help="upload without moving LATEST, for a canary"
+    )
     args = parser.parse_args(argv)
     bucket = Bucket.from_settings(SyncSettings())
     if args.kind == "popularity":
         result = publish_popularity(bucket, args.path)
     else:
-        result = publish_version(bucket, args.kind, args.path, args.version)
+        result = publish_version(bucket, args.kind, args.path, args.version, not args.stage)
     print(
         f"{result.kind} {result.version}: {result.uploaded} of {result.files} files uploaded "
         f"({result.uploaded_bytes:,} bytes), {result.skipped_bytes:,} bytes already stored"

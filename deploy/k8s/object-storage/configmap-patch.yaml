@@ -9,6 +9,7 @@ data:
   RANKER_ALS_DIR: /srv/artifacts/als
   RANKER_RANKER_DIR: /srv/artifacts/ranker
   RANKER_ALS_RANKER_DIR: /srv/artifacts/ranker_als
+  RANKER_CANARY_PATH: /srv/artifacts/canary.json
   RANKER_SYNC_BUCKET: ranker-artifacts
   RANKER_SYNC_PREFIX: ranker/
   RANKER_SYNC_INTERVAL_S: "30"

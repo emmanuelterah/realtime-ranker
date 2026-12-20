@@ -1,4 +1,4 @@
-"""Tests for canaries: specs, user assignment and serving two arms."""
+"""Tests for canaries: specs, user assignment, serving two arms, and the operator CLI."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from ranker.common.config import Settings
 from ranker.serving.app import build_pipeline, create_app, promoted
 from ranker.serving.canary import Canary, CanaryController
 from ranker.serving.reload import versions
+from ranker.sync.canary import LocalTarget, promote, start
 
 
 @pytest.fixture(name="cfg")
@@ -186,6 +187,21 @@ def test_the_api_serves_each_arm_its_models_and_logs_the_arm(
     assert {spec.arm(u) for u in users} == {CANDIDATE, CONTROL}
 
 
+def test_local_start_promote_and_stop(cfg: Settings) -> None:
+    """Start needs the pinned version; promote moves LATEST then removes the spec."""
+    target = LocalTarget(cfg)
+    with pytest.raises(CanaryError):
+        start(target, CanarySpec("exp", 0.1, {"ranker": "ranker-absent"}))
+    _stage(cfg.ranker_dir, "ranker-test-7")
+    start(target, CanarySpec("exp", 0.1, {"ranker": "ranker-test-7"}))
+    assert read_spec(cfg.canary_path) is not None
+    promote(target)
+    assert (cfg.ranker_dir / "LATEST").read_text(encoding="utf-8").strip() == "ranker-test-7"
+    assert read_spec(cfg.canary_path) is None
+    with pytest.raises(CanaryError):
+        promote(target)
+
+
 @pytest.mark.asyncio
 async def test_a_promotion_keeps_the_canary_until_control_serves_its_versions(
     cfg: Settings,
@@ -204,8 +220,7 @@ async def test_a_promotion_keeps_the_canary_until_control_serves_its_versions(
     )
     write_spec(cfg.canary_path, CanarySpec("exp", 0.3, {"ranker": "ranker-test-7"}))
     assert controller.load_now() == "started"
-    (cfg.ranker_dir / "LATEST").write_text("ranker-test-7\n", encoding="utf-8")
-    cfg.canary_path.unlink()
+    promote(LocalTarget(cfg))
     assert await controller.check() == "pending"
     assert await controller.check() == "promoting"
     assert installed.canary is not None

@@ -3,6 +3,7 @@
     <prefix>blobs/<sha256>                  file contents, stored once whatever version holds them
     <prefix><kind>/<version>/manifest.json  the version's manifest (``files``: name -> sha256)
     <prefix><kind>/LATEST                   the published version
+    <prefix>canary.json                     the running canary's spec, if any
 
 A publish uploads blobs first, then the manifest, then moves ``LATEST``, so a reader
 that sees a pointer finds everything it names.
@@ -84,6 +85,10 @@ class Bucket:
         """Key of ``kind``'s pointer."""
         return f"{self.prefix}{kind}/LATEST"
 
+    def canary_key(self) -> str:
+        """Key of the canary spec."""
+        return f"{self.prefix}canary.json"
+
     def get(self, key: str) -> bytes | None:
         """The object's bytes; ``None`` if there is none."""
         try:
@@ -97,6 +102,10 @@ class Bucket:
     def put(self, key: str, data: bytes) -> None:
         """Write ``data`` at ``key``."""
         self.client.put_object(Bucket=self.name, Key=key, Body=data)
+
+    def delete(self, key: str) -> None:
+        """Remove the object at ``key``, if any."""
+        self.client.delete_object(Bucket=self.name, Key=key)
 
     def exists(self, key: str) -> bool:
         """True if an object exists at ``key``."""

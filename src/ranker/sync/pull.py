@@ -8,6 +8,11 @@ files whose checksum a local version already holds are copied from it, the rest
 are downloaded, and every file is checked against the manifest. Only then is the
 directory renamed into place and ``LATEST`` replaced, so the server's hot reload
 never sees a partial version. The popularity file is replaced the same way.
+
+A canary spec in the bucket is pulled last: the versions it pins are assembled first
+(without moving ``LATEST``), then the spec is written, so the server never reads a spec
+naming a version it lacks. A spec removed from the bucket is removed locally, which
+stops the canary. Pinned versions are never pruned.
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ from pathlib import Path
 from prometheus_client import start_http_server
 
 from ranker.common.artifacts import LATEST, MANIFEST
+from ranker.common.canary import CanaryError, CanarySpec, read_spec
 from ranker.common.config import Settings
 from ranker.common.hashing import sha256_file
 from ranker.common.logging import configure_logging, get_logger
@@ -91,8 +97,11 @@ def _remote_version(bucket: Bucket, kind: str) -> tuple[str, dict[str, object]] 
     return version, json.loads(body)
 
 
-def pull_root(bucket: Bucket, kind: str, root: Path, keep: int) -> Pulled:
-    """Bring ``root`` to the published version of ``kind`` and keep ``keep`` versions."""
+def pull_root(
+    bucket: Bucket, kind: str, root: Path, keep: int, protect: frozenset[str] = frozenset()
+) -> Pulled:
+    """Bring ``root`` to the published version of ``kind`` and keep ``keep`` versions, and
+    any in ``protect``."""
     remote = _remote_version(bucket, kind)
     if remote is None:
         return Pulled(kind, "absent")
@@ -101,6 +110,19 @@ def pull_root(bucket: Bucket, kind: str, root: Path, keep: int) -> Pulled:
     current = pointer.read_text(encoding="utf-8").strip() if pointer.exists() else None
     if current == version and (root / version / MANIFEST).exists():
         return Pulled(kind, "unchanged", version)
+    downloaded, reused = _assemble(bucket, root, version, manifest)
+    _write_atomic(pointer, (version + "\n").encode("utf-8"))
+    prune(root, version, keep, protect)
+    return Pulled(kind, "updated", version, downloaded, reused)
+
+
+def _assemble(
+    bucket: Bucket, root: Path, version: str, manifest: dict[str, object]
+) -> tuple[int, int]:
+    """Put ``version`` under ``root``, checked against ``manifest``, unless it is already
+    there; returns (downloaded bytes, reused bytes)."""
+    if (root / version / MANIFEST).exists():
+        return 0, 0
     root.mkdir(parents=True, exist_ok=True)
     partial = root / f"{PARTIAL}{version}"
     shutil.rmtree(partial, ignore_errors=True)
@@ -121,16 +143,16 @@ def pull_root(bucket: Bucket, kind: str, root: Path, keep: int) -> Pulled:
         raise
     shutil.rmtree(root / version, ignore_errors=True)
     os.replace(partial, root / version)
-    _write_atomic(pointer, (version + "\n").encode("utf-8"))
-    prune(root, version, keep)
-    return Pulled(kind, "updated", version, downloaded, reused)
+    return downloaded, reused
 
 
-def prune(root: Path, current: str, keep: int) -> list[str]:
-    """Delete all but the ``keep`` most recently pulled versions (``current`` always stays)
-    and any leftover partial directories; returns the deleted names."""
+def prune(root: Path, current: str, keep: int, protect: frozenset[str] = frozenset()) -> list[str]:
+    """Delete all but the ``keep`` most recently pulled versions (``current`` and those in
+    ``protect`` always stay) and any leftover partial directories; returns the deleted
+    names."""
+    kept = {current, *protect}
     versions = [
-        d for d in root.iterdir() if d.is_dir() and (d / MANIFEST).exists() and d.name != current
+        d for d in root.iterdir() if d.is_dir() and (d / MANIFEST).exists() and d.name not in kept
     ]
     versions.sort(key=lambda d: d.stat().st_mtime, reverse=True)
     doomed = versions[max(0, keep - 1) :]
@@ -162,16 +184,56 @@ def pull_popularity(bucket: Bucket, path: Path) -> Pulled:
     return Pulled("popularity", "updated", version, downloaded, 0)
 
 
-def pull_all(bucket: Bucket, paths: dict[str, Path], keep: int) -> list[Pulled]:
-    """Pull every kind in ``KINDS`` order; a kind that fails is reported as ``failed`` and
-    the others still run."""
+def pull_canary(bucket: Bucket, paths: dict[str, Path], spec_path: Path) -> Pulled:
+    """Bring the local canary spec, and the versions it pins, to the bucket's."""
+    raw = bucket.get(bucket.canary_key())
+    if raw is None:
+        if spec_path.exists():
+            spec_path.unlink()
+            return Pulled("canary", "updated", None)
+        return Pulled("canary", "absent")
+    spec = CanarySpec.from_json(json.loads(raw))
+    downloaded = reused = 0
+    for kind, version in sorted(spec.versions.items()):
+        body = bucket.get(bucket.manifest_key(kind, version))
+        if body is None:
+            raise FileNotFoundError(f"the canary pins {kind} {version}, which has no manifest")
+        got, kept = _assemble(bucket, paths[kind], version, json.loads(body))
+        downloaded, reused = downloaded + got, reused + kept
+    if spec_path.exists() and spec_path.read_bytes() == raw:
+        return Pulled("canary", "unchanged", spec.name, downloaded, reused)
+    spec_path.parent.mkdir(parents=True, exist_ok=True)
+    _write_atomic(spec_path, raw)
+    return Pulled("canary", "updated", spec.name, downloaded, reused)
+
+
+def pinned(spec_path: Path) -> dict[str, frozenset[str]]:
+    """Versions the local canary spec pins, per kind; empty if there is no valid spec."""
+    try:
+        spec = read_spec(spec_path)
+    except CanaryError:
+        return {}
+    if spec is None:
+        return {}
+    return {kind: frozenset({version}) for kind, version in spec.versions.items()}
+
+
+def pull_all(
+    bucket: Bucket, paths: dict[str, Path], keep: int, spec_path: Path | None = None
+) -> list[Pulled]:
+    """Pull every kind in ``KINDS`` order, then the canary spec if ``spec_path`` is given; a
+    kind that fails is reported as ``failed`` and the others still run."""
+    protect = pinned(spec_path) if spec_path is not None else {}
     results = []
-    for kind in KINDS:
+    for kind in (*KINDS, "canary") if spec_path is not None else KINDS:
         try:
             if kind == "popularity":
                 pulled = pull_popularity(bucket, paths[kind])
+            elif kind == "canary":
+                assert spec_path is not None
+                pulled = pull_canary(bucket, paths, spec_path)
             else:
-                pulled = pull_root(bucket, kind, paths[kind], keep)
+                pulled = pull_root(bucket, kind, paths[kind], keep, protect.get(kind, frozenset()))
         except Exception:  # pylint: disable=broad-exception-caught
             get_logger().exception("artifact pull failed", extra={"fields": {"kind": kind}})
             pulled = Pulled(kind, "failed")
@@ -212,12 +274,12 @@ def main(argv: list[str] | None = None) -> None:
     bucket = Bucket.from_settings(sync)
     paths = local_paths(cfg)
     if args.once:
-        results = pull_all(bucket, paths, sync.keep_versions)
+        results = pull_all(bucket, paths, sync.keep_versions, cfg.canary_path)
         sys.exit(1 if any(r.result == "failed" for r in results) else 0)
     if sync.metrics_port:
         start_http_server(sync.metrics_port)
     while True:
-        pull_all(bucket, paths, sync.keep_versions)
+        pull_all(bucket, paths, sync.keep_versions, cfg.canary_path)
         time.sleep(sync.interval_s)
 
 

@@ -16,4 +16,5 @@ data:
   RANKER_ALS_DIR: /app/artifacts/als
   RANKER_RANKER_DIR: /app/artifacts/ranker
   RANKER_ALS_RANKER_DIR: /app/artifacts/ranker_als
+  RANKER_CANARY_PATH: /app/artifacts/canary.json
   RANKER_RANKER_BUDGET_MS: "15"

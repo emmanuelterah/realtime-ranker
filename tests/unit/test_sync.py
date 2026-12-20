@@ -12,12 +12,14 @@ from moto import mock_aws
 from prometheus_client import REGISTRY
 
 from ranker.common.artifacts import LATEST, publish
+from ranker.common.canary import CanaryError, CanarySpec, read_spec
 from ranker.common.config import Settings
 from ranker.common.schemas import RequestContext
 from ranker.serving.app import build_pipeline
 from ranker.sync.bucket import Bucket, local_paths
+from ranker.sync.canary import BucketTarget, promote, start
 from ranker.sync.publish import ChecksumError, publish_popularity, publish_version
-from ranker.sync.pull import pull_all, pull_popularity, pull_root
+from ranker.sync.pull import pull_all, pull_canary, pull_popularity, pull_root
 
 
 @pytest.fixture(name="bucket")
@@ -199,3 +201,38 @@ def test_pulled_artifacts_serve(
     assert pipeline.ranker is not None and pipeline.retriever is not None
     assert pipeline.ranker.version == "ranker-test"
     assert pipeline.recommend(RequestContext(), 5, user_id="u_000001").items
+
+
+def test_a_staged_canary_is_pulled_kept_from_pruning_and_promoted(
+    bucket: Bucket, tmp_path: Path
+) -> None:
+    """A staged version and the spec pinning it are pulled without moving LATEST, survive
+    pruning while pinned, and promotion moves LATEST and removes the local spec."""
+    build = tmp_path / "build"
+    _version(build, "v1", {"model.txt": "one"})
+    publish_version(bucket, "ranker", build)
+    _version(build, "v2", {"model.txt": "two"})
+    publish_version(bucket, "ranker", build, "v2", point_latest=False)
+    assert bucket.get(bucket.latest_key("ranker")) == b"v1\n"
+    target = BucketTarget(bucket)
+    with pytest.raises(CanaryError):
+        start(target, CanarySpec("exp", 0.1, {"ranker": "v9"}))
+    start(target, CanarySpec("exp", 0.1, {"ranker": "v2"}))
+    server = tmp_path / "server"
+    paths = {"ranker": server / "ranker"}
+    spec_path = server / "canary.json"
+    pull_root(bucket, "ranker", paths["ranker"], keep=1)
+    pulled = pull_canary(bucket, paths, spec_path)
+    assert pulled.result == "updated" and (paths["ranker"] / "v2" / "model.txt").exists()
+    assert (paths["ranker"] / LATEST).read_text(encoding="utf-8") == "v1\n"
+    assert read_spec(spec_path) == CanarySpec("exp", 0.1, {"ranker": "v2"})
+    assert pull_canary(bucket, paths, spec_path).result == "unchanged"
+    _version(build, "v3", {"model.txt": "three"})
+    publish_version(bucket, "ranker", build)
+    pull_all(bucket, {**paths, "popularity": server / "p.json"}, 1, spec_path)
+    assert (paths["ranker"] / "v2").exists() and (paths["ranker"] / "v3").exists()
+    assert not (paths["ranker"] / "v1").exists()
+    promote(target)
+    assert bucket.get(bucket.latest_key("ranker")) == b"v2\n"
+    assert pull_canary(bucket, paths, spec_path).result == "updated"
+    assert not spec_path.exists()
