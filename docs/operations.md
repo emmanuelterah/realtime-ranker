@@ -62,6 +62,7 @@ groups for the feature writer, which needs DuckDB and the Kafka client. A third,
 | `type` | mypy |
 | `alerts` | promtool unit tests of the alert rules and a syntax check of every dashboard query, in the Prometheus image (needs Docker) |
 | `dashboards` | Regenerate the Grafana dashboards from `scripts/build_dashboards.py` |
+| `abtest` | Judge a canary against its plan: `PLAN=plans/x.json`, events and `SERVE_LOG` as for `outcomes` ([Canaries and A/B tests](experiments.md)) |
 | `outcomes` | Click-through and conversion per model version from the offline store and the API request log in `SERVE_LOG` (default `logs/api.jsonl`, for example from `docker compose logs --no-log-prefix api`) |
 | `loadtest` | Open-loop load test |
 | `ingest`, `snapshot`, `contracts`, `evaluate` | The data pipeline, one step each |
@@ -117,6 +118,10 @@ groups for the feature writer, which needs DuckDB and the Kafka client. A third,
 | `ranker_outcomes_total` | counter | `model_version`, `unit`, `outcome` | Feature writer: impressions and lists `shown`, `clicked` and `converted`, by the version that served them |
 | `ranker_outcome_evictions_total` | counter | `unit` | Feature writer: tracked impressions or lists dropped at the cap before their windows closed |
 | `ranker_feature_writer_events_total` | counter | `result` | Feature writer: events `applied`, `duplicate` or `rejected` |
+| `ranker_canary_changes_total` | counter | `result` | Canary spec changes acted on: `started`, `updated`, `stopped`, `rejected`, `failed` |
+| `ranker_canary_info` | gauge | `experiment`, `component`, `version` | The running canary's share, per candidate component version |
+| `ranker_canary_requests_total` | counter | `arm`, `reason` | Recommend requests while a canary runs, by arm and fallback reason (`none` if ranked) |
+| `ranker_canary_latency_seconds` | histogram | `arm` | Pipeline time while a canary runs, by arm |
 | `ranker_ingest_events_total` | counter | `result` | Accepted, duplicate, or a rejection reason |
 | `ranker_ingest_batches_total` | counter | — | Batches written and committed |
 | `ranker_ingest_lag_seconds` | histogram | — | Ingestion time minus event time |
@@ -133,8 +138,9 @@ ingestion process, which does not serve them yet.
 Docker Compose: freshness (writer heartbeat, item refresh, newest event,
 artifact age), drift (feature and score PSI), and service health (any
 `ranker_error`, fallback rate above 10%, an open breaker, p99 above the 50 ms
-budget, a refused reload, a rollback), and outcomes (impressions no longer
-arriving). [Monitoring](monitoring.md) explains each signal, the thresholds and
+budget, a refused reload, a rollback), outcomes (impressions no longer
+arriving), and canaries (the candidate arm degrading against control).
+[Monitoring](monitoring.md) explains each signal, the thresholds and
 the replay that measured them. `make alerts` runs the promtool tests in
 `deploy/prometheus/alerts_test.yml`.
 

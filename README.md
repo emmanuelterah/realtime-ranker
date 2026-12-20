@@ -36,6 +36,7 @@ artifact whose checksums do not match.
 | Ranking | LightGBM LambdaMART over the 100 retrieved candidates with 24 point-in-time features and isotonic calibration; retrieval order as the fallback |
 | Online features | A Redis feature store written from the event stream by a deduplicating writer; serving reads the user per request and item aggregates every 30 s, and falls back to artifact features |
 | Monitoring | Freshness and PSI drift with alert rules, click-through and conversion per model version online and in an offline report, and Grafana dashboards generated from code |
+| Releases | Hot reload with shadow trials and probation, artifacts from object storage, and canaries to a hashed share of users with a planned A/B analysis |
 | Data | Ingestion from JSONL files or Kafka (at-least-once), validation with stable rejection codes and dead letters, a date-partitioned Parquet store, content-addressed snapshots and data contracts |
 | Evaluation | Labels from an ASOF join of outcomes to impressions, time-based splits with a cold-start holdout, retrieval and ranking metrics with bootstrap intervals, calibration error, promotion gates with paired lift intervals, and a reproducibility check; run on synthetic data and on the public RetailRocket log |
 
@@ -162,6 +163,15 @@ intervals that ignore repeat users covered it 77% to 82% of the time. A live run
 measured how far a before-and-after comparison of two versions can mislead
 ([Monitoring](docs/monitoring.md#outcomes)).
 
+New models can then be tested on users. A canary serves pinned versions to a
+hashed share of users, the same on every replica, synced through object
+storage, and an A/B analysis judges it against a plan written before it
+started. In a live run with two replicas, both started the canary 94 ms apart,
+no user was given different arms by the two, and promotion left no candidate
+user on the old model. On simulated experiments the planned rule promoted a
+candidate worse by the margin 0.5% of the time, and 9.0% when the results were
+peeked at ten times ([Canaries and A/B tests](docs/experiments.md)).
+
 ## Quickstart
 
 Requirements: Python 3.12 and [uv](https://docs.astral.sh/uv/).
@@ -221,6 +231,7 @@ On Linux, `uv sync` installs PyTorch from PyPI, which is the CUDA build (about
 | [Ranking](docs/ranking.md) | The LambdaMART ranker, its features, the leakage-safe training window, calibration and serving |
 | [Online features](docs/features.md) | The Redis feature store, its counters, the writer, serving reads, parity and what fresh features changed |
 | [Monitoring](docs/monitoring.md) | Freshness signals, PSI drift against the ranker's training reference, alert rules, the replay that set the thresholds, the Grafana dashboards, and outcome monitoring with attribution, intervals and their measured coverage |
+| [Canaries and A/B tests](docs/experiments.md) | Serving a canary to hashed users on every replica, syncing it through object storage, planning and analysing the A/B test, and what was measured |
 | [Operations](docs/operations.md) | Configuration, metrics, CI, local stack, failure handling |
 | [Decision records](docs/adr/README.md) | Each significant choice, the alternatives I rejected, and the consequences |
 | [Kubernetes](deploy/k8s/README.md) | Deploying the service to a cluster |
@@ -232,13 +243,13 @@ src/ranker/
   common/      schemas, settings, JSON logging, Prometheus metrics
   data/        synthetic generator, RetailRocket converter, popularity builder
   ingestion/   validation, file and Kafka sources, runner, dead letters, contracts, outcome tracker
-  offline/     Parquet store, content-addressed snapshots, outcome report
+  offline/     Parquet store, content-addressed snapshots, outcome report, A/B analysis
   training/    labels and splits, baselines, ALS, two-tower, ranker training, metrics, evaluation
   retrieval/   user-tower inference, HNSW index, artifact loading (no PyTorch)
   ranking/     ranker features, feature state, artifact loading and scoring, drift reference
   online/      online feature store: event updates, memory and Redis backends
-  serving/     API, middleware, pipeline, popularity store, cache, drift monitor, hot reload
-  sync/        publishing artifacts to object storage and pulling them into a server
+  serving/     API, middleware, pipeline, popularity store, cache, drift monitor, hot reload, canaries
+  sync/        publishing artifacts to object storage, pulling them into a server, canary control
 configs/       evaluation and training configs, hashed into every report
 reports/       committed evaluation reports (synthetic at the top, RetailRocket in retailrocket/)
 tests/         unit, integration and point-in-time tests

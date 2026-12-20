@@ -180,6 +180,10 @@ reasons and the latency methodology.
    the labels in step 5. An offline report joins impressions to the request
    log for the served version and intervals clustered by user
    ([Monitoring](monitoring.md#outcomes)).
+10. **Test new models on users.** A canary serves pinned candidate versions to
+    a hashed share of users on every replica, and an A/B analysis judges it
+    against a plan written before it started
+    ([Canaries and A/B tests](experiments.md)).
 
 The [data pipeline guide](data-pipeline.md) and the
 [evaluation guide](evaluation.md) cover steps 1–6; the
@@ -236,6 +240,7 @@ the consequences.
 | Artifacts from object storage, content-addressed, pulled by a sidecar | [ADR 0023](adr/0023-artifacts-from-object-storage.md) |
 | Grafana dashboards generated from code and provisioned read-only | [ADR 0024](adr/0024-dashboards-as-code.md) |
 | Outcome monitoring: last-touch counts in the feature writer and a report joined to the request log | [ADR 0025](adr/0025-outcome-monitoring.md) |
+| Canaries by hashed user, synced as a spec file, judged by a fixed-horizon plan | [ADR 0026](adr/0026-canaries-and-ab-tests.md) |
 
 ## 8. Testing
 
@@ -273,5 +278,6 @@ evaluation harness were shaped so each can be added without changing the API.
 | Redis Cluster support | Hash-tagged user keys and item tables sharded by item, so the feature store can outgrow one instance |
 | Ingestion metrics | A metrics endpoint for the process that writes the offline store, so ingest lag and rejections are scraped and alerted on |
 | Click attribution by list | Clients tag views and purchases with the `request_id` of the list they came from, so outcome counts need no last-touch rule |
-| Release safety | A staged canary across replicas and A/B analysis with a pre-registered primary metric; shadow trials and probation with rollback exist, but each replica runs its own |
+| Sequential testing and automatic promotion | Intervals valid at any look, so a canary can be judged as data arrives, and a job that runs the planned analysis and promotes or stops the canary; today an operator does both at the planned size |
+| Concurrent experiments | More than one canary at a time, in layers with independent hashes |
 | A stronger two-tower model | Item features beyond id and category, a sequence-aware user tower, and a wider search than 29 variants; tuning moved it by 2% on RetailRocket |

@@ -130,7 +130,10 @@ the published versions into it before the API starts, and a sidecar that
 keeps pulling every 30 seconds. The API's hot reload then picks up each
 publish, with its shadow trial and probation if configured. Rolling back a
 model is publishing the previous version again; rolling back the code is still
-a Deployment rollback. Set the bucket in `object-storage/configmap-patch.yaml`;
+a Deployment rollback. A canary started in the bucket
+(`python -m ranker.sync.canary start ...`) reaches every pod the same way: the
+sidecar writes `canary.json` next to the artifacts and each replica serves the
+same hashed share of users ([Canaries and A/B tests](../../docs/experiments.md)). Set the bucket in `object-storage/configmap-patch.yaml`;
 on AWS, leave the keys out of the secret and give the pod an IAM role instead
 (the secret is optional). The sidecar serves its metrics on port 9100; the
 `prometheus.io` annotations cover only the API's port, so scraping it needs a
