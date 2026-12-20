@@ -290,14 +290,16 @@ def serving() -> dict[str, Any]:
 
 
 def features_and_drift() -> dict[str, Any]:
-    """Freshness of features and artifacts, feature reads, and PSI against training."""
+    """Freshness of features and artifacts, feature reads, PSI against training, and
+    ingestion."""
     heartbeat = age("ranker_feature_writer_heartbeat_timestamp_seconds")
     newest = age("ranker_feature_newest_event_timestamp_seconds")
     refresh = age("ranker_feature_refresh_timestamp_seconds", "min")
     return dashboard(
         "ranker-features-drift",
         "Ranker: features and drift",
-        "Is the data behind the models fresh, and do live inputs look like training?",
+        "Is the data behind the models fresh, do live inputs look like training, and is "
+        "ingestion keeping up?",
         [
             [
                 stat(
@@ -422,6 +424,44 @@ def features_and_drift() -> dict[str, Any]:
                     "enough ranked requests.",
                     "sum(increase(ranker_drift_windows_total[24h])) or vector(0)",
                     width=12,
+                ),
+            ],
+            [
+                timeseries(
+                    "Ingested events by result",
+                    "accepted, duplicate, or a rejection reason. IngestionRejecting warns "
+                    "when rejections pass 1% for 15 minutes.",
+                    Query(
+                        f"sum by (result) (rate(ranker_ingest_events_total[{RATE}]))",
+                        "{{result}}",
+                    ),
+                    width=6,
+                    unit="reqps",
+                    stack=True,
+                ),
+                timeseries(
+                    "Ingestion event lag p99",
+                    "Ingestion time minus event time. IngestionLagging warns above 60 s.",
+                    Query(quantile(0.99, "ranker_ingest_lag_seconds"), "p99"),
+                    width=6,
+                    unit="s",
+                    thresholds=[(60, "red")],
+                ),
+                timeseries(
+                    "Ingestion flush p99",
+                    "Writing a batch to the offline store, flushing dead letters and committing.",
+                    Query(quantile(0.99, "ranker_ingest_flush_seconds"), "p99"),
+                    width=6,
+                    unit="s",
+                ),
+                stat(
+                    "Since ingestion last polled",
+                    "IngestionDown warns above 2 minutes.",
+                    age("ranker_ingest_heartbeat_timestamp_seconds"),
+                    width=6,
+                    height=8,
+                    unit="s",
+                    thresholds=[(120, "red")],
                 ),
             ],
         ],

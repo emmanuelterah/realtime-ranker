@@ -96,6 +96,29 @@ services:
       redpanda:
         condition: service_started
 
+  # Follows the event topic into the offline store (./data/offline) and serves its
+  # metrics on :9102.
+  ingester:
+    build:
+      context: .
+      target: jobs
+    command:
+      - python
+      - -m
+      - ranker.ingestion
+      - kafka
+      - --bootstrap
+      - redpanda:29092
+      - --metrics-port
+      - "9102"
+    ports:
+      - "9102:9102"
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      redpanda:
+        condition: service_started
+
   redpanda:
     image: redpandadata/redpanda:v24.3.6
     command:

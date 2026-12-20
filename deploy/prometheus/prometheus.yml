@@ -17,6 +17,12 @@ scrape_configs:
     static_configs:
       - targets: ["feature-writer:9101"]
 
+  # Ingestion into the offline store: events by result, lag, flushes, liveness.
+  - job_name: ranker-ingest
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["ingester:9102"]
+
   # The artifact puller, present only with docker-compose.objectstore.yml.
   - job_name: ranker-sync
     metrics_path: /metrics

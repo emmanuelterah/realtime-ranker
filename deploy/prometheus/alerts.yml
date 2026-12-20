@@ -162,3 +162,35 @@ groups:
         annotations:
           summary: "The canary's candidate arm falls back {{ $value | humanizePercentage }} more often than control"
           description: "Errors, deadline misses and skipped ranking are over 5 points more frequent for candidate users over 10 minutes. Stop the canary with python -m ranker.sync.canary stop."
+
+  - name: ranker-ingest
+    rules:
+      - alert: IngestionDown
+        expr: time() - max(ranker_ingest_heartbeat_timestamp_seconds > 0) > 120
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ingestion has not polled its source for over 2 minutes"
+          description: "Events are not reaching the offline store, so snapshots and training fall behind. Kafka keeps the events; restart ingestion and it resumes from its committed offsets."
+
+      - alert: IngestionRejecting
+        expr: |
+          sum(rate(ranker_ingest_events_total{result!~"accepted|duplicate"}[15m]))
+            / sum(rate(ranker_ingest_events_total[15m])) > 0.01
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Over 1% of incoming events are rejected"
+          description: "A producer is sending events that fail validation; they are in the dead-letter topic with their reason and source position."
+
+      - alert: IngestionLagging
+        expr: |
+          histogram_quantile(0.99, sum by (le) (rate(ranker_ingest_lag_seconds_bucket[10m]))) > 60
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p99 event lag in ingestion is over 60 seconds"
+          description: "Events reach the offline store over a minute after they happened, against the live-traffic contract of 60 s. A deliberate replay of old events also raises this."
