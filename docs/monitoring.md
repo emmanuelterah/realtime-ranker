@@ -1,4 +1,4 @@
-# Monitoring: freshness and drift
+# Monitoring: freshness, drift and outcomes
 
 Most of what can go wrong with this service raises nothing. If the feature
 writer dies, Redis stays reachable and serves the last values it had: every
@@ -9,7 +9,7 @@ feature means, the same holds. The request metrics stay green while the
 recommendations get worse, and the only place that would show is a business
 metric days later.
 
-I built two kinds of signal for this:
+I built three kinds of signal for this:
 
 - **Freshness:** how old the data behind each part of serving is. Is the
   writer alive, when did the newest event reach the store, when did this
@@ -17,8 +17,13 @@ I built two kinds of signal for this:
 - **Drift:** whether the ranker is being fed what it was trained on. For every
   feature and for the calibrated score, the population stability index (PSI)
   of live traffic against a reference stored with the ranker.
+- **Outcomes:** whether users respond to what is served. Click-through and
+  conversion of served lists per model version, counted online by the feature
+  writer and reported offline, with intervals, from the event stream joined to
+  the request log. This is the business metric, measured in minutes rather than
+  days.
 
-Both are Prometheus metrics with alert rules in
+Freshness and drift are Prometheus metrics with alert rules in
 [`deploy/prometheus/alerts.yml`](../deploy/prometheus/alerts.yml). The drift
 code also runs offline in [`scripts/drift_replay.py`](../scripts/drift_replay.py),
 which replays RetailRocket to measure the noise floor, the alert thresholds and
@@ -204,10 +209,12 @@ ranking anyway; a test checks that the served order is unchanged.
 | `LatencyBudget` | recommend p99 above 50 ms, for 10 min | warning |
 | `ModelReloadRefused` | a published model refused by hot reload in the last hour | warning |
 | `ModelRolledBack` | swapped-in models rolled back on probation in the last hour | warning |
+| `ImpressionsMissing` | the writer reads events and the API serves lists, but no impressions arrive for 15 min, for 15 min | warning |
 
 `RankerErrors` through `LatencyBudget` are the signals the operations guide
 already named as the ones I would alert on first; they are now rules.
-`ModelReloadRefused` and `ModelRolledBack` belong to [hot reload](serving.md#hot-reload).
+`ModelReloadRefused` and `ModelRolledBack` belong to [hot reload](serving.md#hot-reload),
+and `ImpressionsMissing` to [outcomes](#outcomes).
 
 Timestamp gauges read 0 until they are first set, and a service without an
 online store never sets them, so the freshness rules drop zero-valued series
@@ -218,8 +225,9 @@ delay a day-old signal.
 
 `deploy/prometheus/alerts_test.yml` holds promtool unit tests: the writer-down
 timeline, silence without an online store, a trending feature ignored while a
-stable one fires, a ranker error paging, a refused reload warning, and a
-rollback warning without counting as a refused reload. `make alerts` runs them in the
+stable one fires, a ranker error paging, a refused reload warning, a
+rollback warning without counting as a refused reload, and impressions
+stopping while traffic continues (with silence when no writer is scraped). `make alerts` runs them in the
 Prometheus image, and CI runs `make alerts`. A unit test checks that every
 metric a rule names is one the service exports, so a renamed metric cannot
 silently disable an alert. Docker Compose mounts the rules into Prometheus.
@@ -259,7 +267,7 @@ and three dashboards in a "Ranker" folder:
 |---|---|---|
 | Ranker: serving | Is the service answering, fast enough, and from the models? | Firing alerts; requests per second, 5xx share, p99 against the 50 ms budget, fallback share; latency quantiles; requests by status; fallbacks by reason; load shedding; result-cache hit ratio and errors; circuit breakers; event-loop lag; handler against end-to-end p99 |
 | Ranker: features and drift | Is the data behind the models fresh, and do live inputs look like training? | Ages of the writer heartbeat, newest event, oldest item refresh and oldest artifact data; feature reads by source; feature-store errors; PSI of stable features, of the score and of trending features over time; the latest PSI per feature; drift windows closed |
-| Ranker: releases | What is serving, how it got there, and what was refused? | Versions serving on each replica; time since the last load; refusals and rollbacks in 24 hours; reload outcomes and load time; shadow overlap and requests; event-loop lag; artifact pulls, pulled bytes and time since the last good pull |
+| Ranker: releases | What is serving, how it got there, what was refused, and how users responded? | Versions serving on each replica; time since the last load; refusals and rollbacks in 24 hours; reload outcomes and load time; shadow overlap and requests; event-loop lag; artifact pulls, pulled bytes and time since the last good pull; list click rate and conversion by version; lists shown by version; feature-writer events |
 
 Where an alert stands behind a panel, the panel's red threshold is the alert's
 and its description names the alert, so the two cannot disagree about what
@@ -270,7 +278,7 @@ pipeline uses and cleared at every swap.
 **Dashboards as code.** The JSON files in `deploy/grafana/dashboards/` are
 generated by `scripts/build_dashboards.py` (`make dashboards`), and Grafana
 loads them read-only. Grafana's JSON is long and repetitive: the three files
-have 626 to 796 lines each for 37 panels in all, and most of it is
+have 766 to 848 lines each for 41 panels in all, and most of it is
 the same layout, data source and threshold boilerplate. Generating it keeps
 that consistent, keeps diffs small, and lets tests read the queries. Tests check
 that the committed files are exactly what the script writes, that every
@@ -285,9 +293,245 @@ API at 50 requests per second with short drift windows and a shadow trial, a
 publish two minutes in, and Prometheus with the alert rules. All 44 queries
 parsed, and 41 returned data. The other three were "Fallbacks by reason" and
 the two result-cache queries: every user in that run had history and the cache
-was off. A run with unknown users filled the fallback panel. The dashboards
+was off. A run with unknown users filled the fallback panel. The four outcome
+panels came later and were checked in the [outcome run](#checked-end-to-end).
+The dashboards
 are checked as data, not as pictures: I have not reviewed their rendering in
 Grafana itself.
+
+## Outcomes
+
+Freshness and drift say whether the models are fed what they expect. Neither
+says whether users like what they get. A retrain can pass every gate, every
+drift check and every guardrail of probation, and still serve lists that
+people click less. Until now, the only record of that was the request log on
+one side and the event stream on the other, with nothing joining them.
+
+### What is counted
+
+Clients log an `impression` event for every item they show, with the
+response's `request_id`, the item's `position` and the `model_version`. The
+event schema already requires `request_id` and `position` on impressions. A view, add-to-cart or purchase of an item then counts for **the user's
+latest impression of that item at or before it**:
+
+- as a **click** if it comes within the click window (30 minutes by default),
+- as a **conversion** if it is a purchase within the conversion window
+  (24 hours by default).
+
+A **list** is one `request_id`. It is clicked or converted if any of its
+impressions is. The headline rates are per list: *list click rate* (lists with
+a click / lists shown) and *list conversion* (lists with a purchase / lists
+shown). Impression click rate and click rate by position are in the report too.
+
+I chose last-touch attribution because it is the rule the training labels
+already use: `ranker.training.dataset` credits outcomes with the same ASOF join
+(`o.ts >= i.ts` on user and item). A model that scores well offline is then
+judged online on the same definition of success. Per-list rates are the
+headline because a list is the unit the model produces, and the unit that
+releases change. Impressions within one list are not independent, so their
+rate is reported without an interval.
+
+### Two paths: online counts and an offline report
+
+**Online.** The feature writer already reads every event from the stream, so it
+counts outcomes as they arrive (`ranker.ingestion.outcome_tracker`). It holds
+the latest impression per (user, item) and each list's state, for one
+conversion window of event time behind the newest event. It exports
+`ranker_outcomes_total{model_version, unit, outcome}`, where `unit` is
+`impression` or `list` and `outcome` is `shown`, `clicked` or `converted`,
+on `--metrics-port` (9101 in Docker Compose). The writer also exports
+`ranker_feature_writer_events_total{result}`. The releases dashboard plots the
+list click rate over an hour and conversion over six hours per version.
+
+The tracker is a fail-open boundary: an error in it is logged and the features
+are still written. It keeps at most `RANKER_OUTCOME_MAX_TRACKED` impressions
+(1,000,000 by default) and as many lists. Past that, the oldest go and
+`ranker_outcome_evictions_total` counts them. At most 20 distinct versions get
+their own label; later ones are counted as `other`, so a client that sends
+junk versions cannot grow the label set without bound.
+
+**Offline.** `make outcomes` (`python -m ranker.offline.outcomes`) reads the
+events from the offline store, or any Parquet or JSONL file, and the API's
+request log. It joins each impression to the served list by `request_id` and
+writes `reports/outcomes.json` with a printed summary:
+
+```
+4800 lists, 48000 impressions; 0 lists not in the request log, 0 impressions not in their served list
+version                         lists               list CTR             conversion
+ranker-live-1                    2471  15.38% [14.09, 16.67]                    n/a
+ranker-live-2                    2329  45.38% [43.66, 47.11]                    n/a
+ranker-live-1 -> ranker-live-2: list CTR 30.01% [27.85, 32.16], conversion n/a
+```
+
+That output is from the live run below, and the gap between the two versions
+there is mostly an artifact of attribution, which the section on
+[before and after](#before-and-after-is-not-an-ab-test) explains.
+
+The join to the request log is what the online path cannot do:
+
+- **The version is the server's.** The request log records what the API
+  served, so a client that echoes a stale or wrong `model_version` is
+  corrected and counted (`impressions_with_other_version`).
+- **Integrity checks.** `impressions_not_in_served_list` counts impressions
+  whose item is not at that position of the served list, and
+  `lists_not_in_request_log` counts lists the API has no record of. Either
+  points at a client bug or a lost log.
+- **Coverage.** `request_log_lists_without_impressions` counts served lists
+  nobody saw.
+- **Buckets.** Click rate per serving bucket (ranked or a fallback path).
+
+A list whose click window has not closed by the newest event in the data is
+left out of the click rate, and likewise for conversion. Otherwise the most
+recent version would always look worse, because its clicks have not happened
+yet. In a short run the conversion window has not closed for any list, which
+is why the example shows `n/a`.
+
+### Intervals that account for repeat users
+
+One user contributes many lists, and a user who clicks a lot clicks on all of
+them. Treating lists as independent gives intervals that are too narrow. The
+report treats each rate as a ratio of per-user sums, R = Σy / Σx, and uses the
+delta-method variance clustered by user:
+
+    var(R) = n / (n − 1) · Σ (y_u − R·x_u)² / (Σ x_u)²
+
+I measured coverage on simulated traffic where the true rates are known. There
+were 1,000 users with click propensities drawn from a gamma distribution
+(shape 2, mean 1), so users differ the way real ones do. Lists per user were
+geometric with mean 6, and each list had 10 items. The click probability was
+the version's rate divided by log2(position + 1), and 5% of clicks became
+purchases. Each version served for a week. I ran this 500 times through the
+report's own code (see [Method](#method)):
+
+| | Version 1 | Version 2 |
+|---|---|---|
+| True list click rate | 34.47% | 36.97% |
+| Mean estimate | 34.47% | 36.94% |
+| Clustered 95% interval: coverage | 95.4% | 93.6% |
+| List-level binomial interval: coverage | 82.0% | 77.2% |
+| Clustered conversion interval: coverage | 95.6% | 94.0% |
+
+With 500 runs, a coverage estimate has a standard error of about 1 point, so
+93.6% to 95.6% is consistent with the nominal 95%. The binomial interval
+ignores users and misses the truth about one time in five. The clustered
+interval is wider (3.9 points against 2.4 on average), and that width is the
+honest uncertainty.
+
+The interval of a change between two versions treats them as independent.
+The same users appear under both, so the two rates are positively correlated,
+and that interval is conservative: it covered the true change in 98.4% of runs.
+
+### Checked end to end
+
+I ran the API on the RetailRocket two-tower and ranker artifacts at 40
+requests per second for two minutes, for 2,000 RetailRocket users. A second
+ranker version was published after one minute and swapped in by hot reload.
+All 4,800 requests returned 200 and were ranked (2,471 lists by
+`ranker-live-1`, 2,329 by `ranker-live-2`).
+[`scripts/simulate_outcomes.py`](../scripts/simulate_outcomes.py) then
+played the client. It turned every served list in the request log into
+impressions, clicked each with the planted rate (0.10 for the first version,
+0.13 for the second, at position 1) over log2(position + 1), and made 5% of
+clicks purchases. It printed the expected list click rates: 37.34% and 45.83%.
+
+The simulated stream went through the feature writer with outcome tracking
+and a metrics endpoint, paced over 150 seconds, with Prometheus scraping it and
+the API, and with the alert rules loaded. The results:
+
+- **Online and offline agree exactly.** The writer counted 380 clicked of
+  2,471 lists and 1,057 of 2,329; the offline report gave the same 15.38% and
+  45.38%. The dashboard query read 15.8% and 46.9%, because `rate()`
+  extrapolates each series to the window's edges. The parity also holds as a
+  unit test on a simulated stream.
+- **The request log join was clean.** There were 0 lists missing from the log
+  and 0 impressions outside their served list, and `ImpressionsMissing` stayed
+  quiet.
+- **The report recovered the planted rates** when attribution was not in
+  play. Keeping only each user's first list (1,823 lists) gave 37.54%
+  [35.01, 40.06] for the first version against 37.34% planted, 47.45%
+  [42.61, 52.28] for the second against 45.83%, and a change of +9.9 points
+  [4.5, 15.4] against +8.5.
+
+### Before and after is not an A/B test
+
+With every list kept, the first version measured 15.4% where 37.3% was planted,
+and the change came out at +30.0 points [27.9, 32.2] for a planted +8.5.
+Nothing in the counting was wrong; attribution did it. Each of the 2,000 users
+was served about every 50 seconds, and with no online features in the run, the
+ranker showed a user the same items each time. A simulated click 2 to 300
+seconds after a list often came after a newer list showing the same item, and
+last-touch credited the newer one. 1,375 of the 2,535 clicks (54%) moved to a
+later list. Of the first version's 1,160 clicks, 627 moved to lists served by
+the second version after the swap.
+
+That is the general problem with comparing versions served one after the
+other: they differ in time, in who was active, and, as here, in which version
+was last to show an item before a click. The intervals cover sampling noise,
+not that bias. The report therefore labels a change "before → after", and the
+dashboard says when to doubt a falling line. A causal comparison needs both
+versions serving at once to randomly assigned users, which is the canary and
+A/B piece in [Not built yet](DESIGN.md#10-not-built-yet). The attribution
+problem gets smaller in real traffic, where a user rarely requests the same
+surface every minute, but only randomization removes it.
+
+### Cost
+
+- **Online.** The tracker handles about 210,000 events per second on one core
+  (4.7 µs each), and holds about 300 bytes per tracked impression, lists
+  included: 283 MB for 1 million. In the feature writer, reading the 50,649
+  events of the live run from a file into Redis, the median of three runs went
+  from 24,000 events per second without tracking to 20,400 with it. The cap of
+  1 million tracked impressions bounds memory at about 300 MB. At 1,000
+  impressions per second it holds about 17 minutes, less than the default
+  click window. A busier deployment should raise the cap or accept that late
+  clicks and conversions are counted only offline; `ranker_outcome_evictions_total`
+  shows when that happens.
+- **Offline.** DuckDB builds the report in 2.9 to 3.0 seconds for 2.4 million
+  impressions and 240,000 lists, and in 6.8 seconds for 5.4 million impressions,
+  with peak memory of 1.1 to 1.2 GB and 2.1 GB. The temporary tables live in memory, so
+  a larger log should be reported in time slices or with a DuckDB memory limit
+  so it spills to disk.
+
+### Method
+
+- Coverage: a scratch script generated each simulated run as Parquet with
+  NumPy and called `ranker.offline.outcomes.report` on it. True rates came from
+  2 million propensity draws. A final unrelated event 20 days after the start
+  closed every window. Each run took 0.47 s for about 122,000 events.
+- Live run: the API ran under uvicorn with `RANKER_RELOAD_INTERVAL_S=1`, no
+  shadow trial and no probation, and logged at INFO to a file. A local
+  Prometheus 3.5 scraped it and the writer every 5 seconds with
+  `deploy/prometheus/alerts.yml` loaded.
+- Costs: `time.perf_counter` around `observe_many` for 1,043,731 events
+  (100,000 lists) held in memory, with resident memory read before and after;
+  the writer runs used a local Redis; peak memory of the offline report is
+  `ru_maxrss` of a process that only ran the report.
+
+### Alternatives I rejected
+
+- **Joining in the API.** The API could remember what it served and receive
+  clicks. That adds state and a write path to the latency-critical service for
+  something that is not on the request path.
+- **A separate consumer for outcomes.** Cleaner failure isolation, but one
+  more process to deploy and watch, reading the same stream as the writer. The
+  writer already validates every event; the tracker cuts its throughput by 15%
+  and cannot stop it.
+- **Counting from the request log online.** The request log has a salted user
+  hash, not the user id the events carry, and joining two streams online needs
+  a buffer for whichever side arrives late. The offline report does that join
+  where it is cheap.
+- **Attribution by request id on clicks.** Clients could tag clicks with the
+  `request_id` of the list they came from, which is exact. The event schema
+  does not require it today, and the training labels use last-touch, so I kept
+  one definition. It would remove the repeat-exposure bias above and is the
+  better long-term contract.
+- **Bootstrap intervals.** A user-level bootstrap needs hundreds of
+  resamples of every user's counts. The delta method is closed-form, and its
+  coverage is measured above.
+- **An alert on falling click rate.** What counts as a fall depends on traffic,
+  season and surface, and before/after comparisons are biased as measured
+  above. I alert only on missing impressions, which is unambiguous, and leave
+  the rate to the dashboard and the report.
 
 ## Limitations
 
@@ -305,9 +549,16 @@ Grafana itself.
   whose scores are distributed differently. That is a real difference between
   training and serving, and the monitor surfaces it. On RetailRocket the same
   feature stays at a median of 0.03.
-- **Outcomes are not monitored.** Click-through or conversion on served lists
-  needs the event stream joined to the request log, which nothing does yet.
-  Neither are labels in the drift sense.
-- **The ingestion processes export no metrics endpoint**, so
+- **Outcome comparisons between versions are before and after.** Without
+  versions serving at once to randomly assigned users, a change in click rate
+  mixes the model with time and with attribution, as measured above.
+- **Online outcome counts depend on stream order.** The tracker credits an
+  interaction only to an impression it has already seen. Kafka keys events by
+  user, so one user's events stay in order, but a client that sends a click
+  before its impressions loses it online; the offline report still counts it.
+  A writer restart forgets tracked impressions, so their later clicks are
+  missed online.
+- **The ingestion process exports no metrics endpoint**, so
   `ranker_ingest_lag_seconds` and the other ingest counters are not scraped
-  and have no rules. The heartbeat is the writer's only signal.
+  and have no rules. The feature writer now serves its own event counts and
+  outcomes.

@@ -19,11 +19,11 @@ make loadtest            # 200 RPS for 15 s against the running API
 | API | 8000 | — |
 | Redis 7.4 | 6379 | Result cache (`allkeys-lru`, 512 MB, no persistence) |
 | Redis 7.4 (`features-redis`) | 6380 | Online feature store (`noeviction`, append-only file) |
-| Feature writer | — | Loads the latest snapshot into the feature store, then follows the event topic |
+| Feature writer | 9101 | Loads the latest snapshot into the feature store, then follows the event topic; serves event and outcome metrics ([Monitoring](monitoring.md#outcomes)) |
 | Redpanda 24.3 | 19092 | Kafka-compatible event stream |
 | MinIO | 9000, 9001 | Object storage, reserved for artifacts and snapshots |
 | MLflow 2.17 | 5000 | Experiment tracking, reserved for training runs |
-| Prometheus 3.1 | 9090 | Scrapes `/metrics` every 5 s |
+| Prometheus 3.1 | 9090 | Scrapes the API and the feature writer every 5 s |
 | Grafana 11.4 | 3000 | Serving, features-and-drift and releases dashboards, provisioned from `deploy/grafana/` ([Monitoring](monitoring.md#dashboards)) |
 
 The compose API waits for Redis to be healthy and reports healthy itself only
@@ -62,6 +62,7 @@ groups for the feature writer, which needs DuckDB and the Kafka client. A third,
 | `type` | mypy |
 | `alerts` | promtool unit tests of the alert rules and a syntax check of every dashboard query, in the Prometheus image (needs Docker) |
 | `dashboards` | Regenerate the Grafana dashboards from `scripts/build_dashboards.py` |
+| `outcomes` | Click-through and conversion per model version from the offline store and the API request log in `SERVE_LOG` (default `logs/api.jsonl`, for example from `docker compose logs --no-log-prefix api`) |
 | `loadtest` | Open-loop load test |
 | `ingest`, `snapshot`, `contracts`, `evaluate` | The data pipeline, one step each |
 | `pipeline` | `data` through `evaluate` |
@@ -113,13 +114,18 @@ groups for the feature writer, which needs DuckDB and the Kafka client. A third,
 | `ranker_sync_bytes_total` | counter | `kind`, `source` | Bytes of pulled files, `downloaded` or `reused` from a local version |
 | `ranker_sync_success_timestamp_seconds` | gauge | `kind` | Last pull of a kind that did not fail |
 | `ranker_model_info` | gauge | `component`, `version` | 1 for each version the serving pipeline uses |
+| `ranker_outcomes_total` | counter | `model_version`, `unit`, `outcome` | Feature writer: impressions and lists `shown`, `clicked` and `converted`, by the version that served them |
+| `ranker_outcome_evictions_total` | counter | `unit` | Feature writer: tracked impressions or lists dropped at the cap before their windows closed |
+| `ranker_feature_writer_events_total` | counter | `result` | Feature writer: events `applied`, `duplicate` or `rejected` |
 | `ranker_ingest_events_total` | counter | `result` | Accepted, duplicate, or a rejection reason |
 | `ranker_ingest_batches_total` | counter | — | Batches written and committed |
 | `ranker_ingest_lag_seconds` | histogram | — | Ingestion time minus event time |
 
-Route templates rather than raw paths keep label cardinality bounded. The
-ingestion metrics are registered by the ingestion and writer processes, which
-do not serve them yet, so Prometheus only scrapes the API.
+Route templates rather than raw paths keep label cardinality bounded, and the
+outcome counters label at most 20 versions, counting the rest as `other`.
+Prometheus scrapes the API, the feature writer (`--metrics-port`) and, with
+object storage, the sync sidecar. The ingestion metrics are registered by the
+ingestion process, which does not serve them yet.
 
 ## Alerts
 
@@ -127,7 +133,8 @@ do not serve them yet, so Prometheus only scrapes the API.
 Docker Compose: freshness (writer heartbeat, item refresh, newest event,
 artifact age), drift (feature and score PSI), and service health (any
 `ranker_error`, fallback rate above 10%, an open breaker, p99 above the 50 ms
-budget, a refused reload, a rollback). [Monitoring](monitoring.md) explains each signal, the thresholds and
+budget, a refused reload, a rollback), and outcomes (impressions no longer
+arriving). [Monitoring](monitoring.md) explains each signal, the thresholds and
 the replay that measured them. `make alerts` runs the promtool tests in
 `deploy/prometheus/alerts_test.yml`.
 

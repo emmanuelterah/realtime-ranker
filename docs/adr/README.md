@@ -31,3 +31,4 @@ things change, so the reasoning stays visible.
 | [0022](0022-probation-and-rollback.md) | Probation with automatic rollback, judged on request outcomes and event-loop lag | Accepted |
 | [0023](0023-artifacts-from-object-storage.md) | Artifacts from object storage, content-addressed, pulled by a sidecar | Accepted |
 | [0024](0024-dashboards-as-code.md) | Grafana dashboards generated from code and provisioned read-only | Accepted |
+| [0025](0025-outcome-monitoring.md) | Outcome monitoring: last-touch counts in the feature writer and a report joined to the request log | Accepted |

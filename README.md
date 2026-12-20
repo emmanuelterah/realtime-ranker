@@ -35,6 +35,7 @@ artifact whose checksums do not match.
 | Retrieval | Two-tower model trained in PyTorch, served from NumPy and a faiss HNSW index; implicit ALS as a collaborative baseline; popularity as the fallback for users without history |
 | Ranking | LightGBM LambdaMART over the 100 retrieved candidates with 24 point-in-time features and isotonic calibration; retrieval order as the fallback |
 | Online features | A Redis feature store written from the event stream by a deduplicating writer; serving reads the user per request and item aggregates every 30 s, and falls back to artifact features |
+| Monitoring | Freshness and PSI drift with alert rules, click-through and conversion per model version online and in an offline report, and Grafana dashboards generated from code |
 | Data | Ingestion from JSONL files or Kafka (at-least-once), validation with stable rejection codes and dead letters, a date-partitioned Parquet store, content-addressed snapshots and data contracts |
 | Evaluation | Labels from an ASOF join of outcomes to impressions, time-based splits with a cold-start holdout, retrieval and ranking metrics with bootstrap intervals, calibration error, promotion gates with paired lift intervals, and a reproducibility check; run on synthetic data and on the public RetailRocket log |
 
@@ -153,6 +154,14 @@ and a stopped feature writer crossed them in the first daily window
 dashboards, for serving, features and drift, and releases, generated from code
 and checked against the metrics the service exports.
 
+Click-through and conversion of served lists are counted per model version,
+online by the feature writer and offline by a report that joins impressions to
+the request log, with intervals clustered by user. On simulated traffic with
+known rates the intervals covered the truth 93.6% to 95.4% of the time, where
+intervals that ignore repeat users covered it 77% to 82% of the time. A live run also
+measured how far a before-and-after comparison of two versions can mislead
+([Monitoring](docs/monitoring.md#outcomes)).
+
 ## Quickstart
 
 Requirements: Python 3.12 and [uv](https://docs.astral.sh/uv/).
@@ -211,7 +220,7 @@ On Linux, `uv sync` installs PyTorch from PyPI, which is the CUDA build (about
 | [Retrieval](docs/retrieval.md) | ALS, the two-tower model, hard negatives, the artifact format and HNSW serving |
 | [Ranking](docs/ranking.md) | The LambdaMART ranker, its features, the leakage-safe training window, calibration and serving |
 | [Online features](docs/features.md) | The Redis feature store, its counters, the writer, serving reads, parity and what fresh features changed |
-| [Monitoring](docs/monitoring.md) | Freshness signals, PSI drift against the ranker's training reference, alert rules, the replay that set the thresholds, and the Grafana dashboards |
+| [Monitoring](docs/monitoring.md) | Freshness signals, PSI drift against the ranker's training reference, alert rules, the replay that set the thresholds, the Grafana dashboards, and outcome monitoring with attribution, intervals and their measured coverage |
 | [Operations](docs/operations.md) | Configuration, metrics, CI, local stack, failure handling |
 | [Decision records](docs/adr/README.md) | Each significant choice, the alternatives I rejected, and the consequences |
 | [Kubernetes](deploy/k8s/README.md) | Deploying the service to a cluster |
@@ -222,8 +231,8 @@ On Linux, `uv sync` installs PyTorch from PyPI, which is the CUDA build (about
 src/ranker/
   common/      schemas, settings, JSON logging, Prometheus metrics
   data/        synthetic generator, RetailRocket converter, popularity builder
-  ingestion/   validation, file and Kafka sources, runner, dead letters, contracts
-  offline/     Parquet store, content-addressed snapshots
+  ingestion/   validation, file and Kafka sources, runner, dead letters, contracts, outcome tracker
+  offline/     Parquet store, content-addressed snapshots, outcome report
   training/    labels and splits, baselines, ALS, two-tower, ranker training, metrics, evaluation
   retrieval/   user-tower inference, HNSW index, artifact loading (no PyTorch)
   ranking/     ranker features, feature state, artifact loading and scoring, drift reference
@@ -233,7 +242,7 @@ src/ranker/
 configs/       evaluation and training configs, hashed into every report
 reports/       committed evaluation reports (synthetic at the top, RetailRocket in retailrocket/)
 tests/         unit, integration and point-in-time tests
-scripts/       load generator, code-rule checker, RetailRocket download, dashboard builder
+scripts/       load generator, code-rule checker, RetailRocket download, dashboard builder, outcome simulator
 deploy/        Kubernetes manifests (and an object-storage overlay), Prometheus config and alert rules, Grafana dashboards
 docs/          design, component guides, decision records
 ```

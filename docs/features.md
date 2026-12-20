@@ -143,6 +143,11 @@ of 62,925 events; CI checks the same thing on every run.
 Locally it writes about 12,000 events per second to a Redis on the same
 machine: 62,925 events in 5.1 seconds, using 9.6 MB of Redis memory.
 
+With `--metrics-port`, it serves Prometheus metrics: events by result
+(`ranker_feature_writer_events_total`) and click-through and conversion per
+model version, counted from the impressions and interactions it reads
+([Monitoring](monitoring.md#outcomes)).
+
 The writer needs DuckDB (for the bootstrap) and confluent-kafka, which are not
 in the serving image. The Dockerfile has a second target, `jobs`, that
 installs the core and offline groups for it.
