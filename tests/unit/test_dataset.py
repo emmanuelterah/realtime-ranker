@@ -29,6 +29,18 @@ def test_outcome_credited_to_most_recent_prior_impression(tmp_path: Path) -> Non
     assert _labels(ds.con) == {"imp1": 0, "imp2": 3}
 
 
+def test_an_outcome_tagged_with_a_list_is_credited_to_that_list(tmp_path: Path) -> None:
+    """A view carrying an earlier list's request_id labels that list, not the latest one."""
+    events = [
+        impression("imp1", "u1", "a", "2026-05-01T10:00:00Z", "r1"),
+        impression("imp2", "u1", "a", "2026-05-01T11:00:00Z", "r2"),
+        {**outcome("v1", "view", "u1", "a", "2026-05-01T11:00:05Z"), "request_id": "r1"},
+        outcome("late", "view", "u9", "zz", "2026-05-05T00:00:00Z"),
+    ]
+    ds = build_dataset(snapshot_from_events(tmp_path, events), NO_COLD)
+    assert _labels(ds.con) == {"imp1": 1, "imp2": 0}
+
+
 def test_outcome_before_impression_never_labels_it(tmp_path: Path) -> None:
     """An outcome before the impression does not count."""
     events = [

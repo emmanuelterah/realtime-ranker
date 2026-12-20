@@ -4,10 +4,11 @@ python -m ranker.offline.outcomes --serve-log logs/api.jsonl --out reports/outco
 
 Impressions come from the event stream (the offline store by default); each is joined to
 the API's request log by ``request_id`` for the version, bucket and list that were served.
-Attribution follows ``ranker.ingestion.outcome_tracker``: an interaction counts for the
-user's latest impression of the item at or before it, as a click within the click window
-and, for a purchase, a conversion within the conversion window. Lists whose window had not
-closed by the newest event are left out of that rate.
+Attribution follows ``ranker.ingestion.outcome_tracker``: an interaction tagged with the
+``request_id`` of a list that showed the item counts for that impression; any other counts
+for the user's latest impression of the item at or before it. It is a click within the
+click window and, for a purchase, a conversion within the conversion window. Lists whose
+window had not closed by the newest event are left out of that rate.
 
 Intervals are 95% and account for one user contributing many lists: for a ratio
 R = sum(y) / sum(x) over users u, the delta-method variance is
@@ -185,10 +186,31 @@ def attribute(
     )
     con.execute(
         """
+        CREATE OR REPLACE TEMP TABLE outc AS
+        SELECT event_id, event_type, user_id, item_id, ts, nullif(request_id, '') AS request_id
+        FROM ev WHERE event_type IN ('view', 'add_to_cart', 'transaction')
+        """
+    )
+    con.execute(
+        """
+        CREATE OR REPLACE TEMP TABLE by_list AS
+        SELECT DISTINCT ON (o.event_id) o.event_id AS out_id, i.event_id AS imp_id,
+               o.event_type, epoch(o.ts) - epoch(i.ts) AS delay_s
+        FROM outc o
+        JOIN imp i
+          ON o.request_id = i.request_id AND o.user_id = i.user_id
+         AND o.item_id = i.item_id AND o.ts >= i.ts
+        ORDER BY o.event_id, i.ts DESC
+        """
+    )
+    con.execute(
+        """
         CREATE OR REPLACE TEMP TABLE credit AS
-        SELECT i.event_id AS imp_id, o.event_type,
-               epoch(o.ts) - epoch(i.ts) AS delay_s
-        FROM (SELECT * FROM ev WHERE event_type IN ('view', 'add_to_cart', 'transaction')) o
+        SELECT imp_id, event_type, delay_s, 'list' AS method FROM by_list
+        UNION ALL
+        SELECT i.event_id AS imp_id, o.event_type, epoch(o.ts) - epoch(i.ts) AS delay_s,
+               CASE WHEN o.request_id IS NULL THEN 'last_touch' ELSE 'fallback' END AS method
+        FROM (SELECT * FROM outc WHERE event_id NOT IN (SELECT out_id FROM by_list)) o
         ASOF JOIN imp i
           ON o.user_id = i.user_id AND o.item_id = i.item_id AND o.ts >= i.ts
         """
@@ -360,6 +382,8 @@ def _quality(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
         FROM impressions
         """
     ).fetchone() or (0, 0, 0, 0, 0)
+    credited = dict(con.execute("SELECT method, count(*) FROM credit GROUP BY method").fetchall())
+    (interactions,) = con.execute("SELECT count(*) FROM outc").fetchone() or (0,)
     (served,) = con.execute("SELECT count(*) FROM served").fetchone() or (0,)
     (unshown,) = con.execute(
         "SELECT count(*) FROM served s ANTI JOIN lists l ON s.request_id = l.request_id"
@@ -372,6 +396,10 @@ def _quality(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
         "impressions_with_other_version": int(row[4]),
         "request_log_lists": int(served),
         "request_log_lists_without_impressions": int(unshown),
+        "interactions": int(interactions),
+        "credited_by_list": int(credited.get("list", 0)),
+        "credited_by_last_touch": int(credited.get("last_touch", 0)),
+        "tagged_credited_by_last_touch": int(credited.get("fallback", 0)),
     }
 
 

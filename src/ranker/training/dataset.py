@@ -229,18 +229,42 @@ def build_dataset(snapshot_dir: Path, cfg: EvalConfig) -> Dataset:
         FROM imp GROUP BY user_id, item_id, ts
         """
     )
+    # An outcome tagged with the request_id of a list that showed the item counts for that
+    # impression; any other for the user's latest earlier impression of the item.
+    con.execute(
+        f"""
+        CREATE TABLE outc AS
+        SELECT event_id, user_id, item_id, ts, nullif(request_id, '') AS request_id,
+               CASE event_type {grade_case} END AS grade
+        FROM ev WHERE event_type IN {tuple(sorted(grades))}
+        """
+    )
+    con.execute(
+        """
+        CREATE TABLE by_list AS
+        SELECT DISTINCT ON (o.event_id) o.event_id, i.impression_id, o.grade, o.ts,
+               i.ts AS shown_at
+        FROM outc o
+        JOIN imp i
+          ON o.request_id = i.request_id AND o.user_id = i.user_id
+         AND o.item_id = i.item_id AND o.ts >= i.ts
+        ORDER BY o.event_id, i.ts DESC, i.impression_id
+        """
+    )
     con.execute(
         f"""
         CREATE TABLE credited AS
-        SELECT i.impression_id, max(o.grade) AS grade, count(*) AS outcomes
+        SELECT impression_id, max(grade) AS grade, count(*) AS outcomes
         FROM (
-            SELECT user_id, item_id, ts, CASE event_type {grade_case} END AS grade
-            FROM ev WHERE event_type IN {tuple(sorted(grades))}
-        ) o
-        ASOF JOIN imp_asof i
-          ON o.user_id = i.user_id AND o.item_id = i.item_id AND o.ts >= i.ts
-        WHERE o.ts < i.ts + INTERVAL {window_s} SECOND
-        GROUP BY i.impression_id
+            SELECT impression_id, grade, ts, shown_at FROM by_list
+            UNION ALL
+            SELECT i.impression_id, o.grade, o.ts, i.ts AS shown_at
+            FROM (SELECT * FROM outc WHERE event_id NOT IN (SELECT event_id FROM by_list)) o
+            ASOF JOIN imp_asof i
+              ON o.user_id = i.user_id AND o.item_id = i.item_id AND o.ts >= i.ts
+        )
+        WHERE ts < shown_at + INTERVAL {window_s} SECOND
+        GROUP BY impression_id
         """
     )
 

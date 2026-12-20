@@ -98,6 +98,25 @@ def test_tracker_credits_the_latest_impression_once() -> None:
     assert tracker.counts[("old", "impression", "clicked")] == 0
 
 
+def test_report_credits_tagged_interactions_to_their_list(tmp_path: Path) -> None:
+    """The offline report credits a tagged view to its list and counts how it credited."""
+    events = _jsonl(
+        tmp_path / "events.jsonl",
+        [
+            imp("i1", "u1", "a", "2026-05-01T10:00:00Z", "r1", version="old"),
+            imp("i2", "u1", "a", "2026-05-01T10:01:00Z", "r2", version="new"),
+            {**outcome("o1", "view", "u1", "a", "2026-05-01T10:02:00Z"), "request_id": "r1"},
+            {**outcome("o2", "view", "u1", "a", "2026-05-01T10:03:00Z"), "request_id": "r9"},
+            outcome("late", "view", "nobody", "z", "2026-05-03T00:00:00Z"),
+        ],
+    )
+    result = report(str(events), read_serve_log([]), WINDOWS)
+    rates = {v["model_version"]: v["list_click_rate"]["value"] for v in result["versions"]}
+    assert rates == {"old": 1.0, "new": 1.0}
+    quality = result["quality"]
+    assert (quality["credited_by_list"], quality["tagged_credited_by_last_touch"]) == (1, 1)
+
+
 def test_tracker_ignores_interactions_without_an_earlier_impression() -> None:
     """Views of items never shown, or shown only afterwards, are not credited."""
     tracker = OutcomeTracker(600, 600)
@@ -204,6 +223,10 @@ def test_report_rates_versions_and_quality(tmp_path: Path) -> None:
         "impressions_with_other_version": 1,
         "request_log_lists": 4,
         "request_log_lists_without_impressions": 1,
+        "interactions": 1,
+        "credited_by_list": 0,
+        "credited_by_last_touch": 1,
+        "tagged_credited_by_last_touch": 0,
     }
     by_version = {v["model_version"]: v for v in result["versions"]}
     assert [v["model_version"] for v in result["versions"]] == ["v1", "v2"]
