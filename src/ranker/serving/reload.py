@@ -48,7 +48,7 @@ def _stat(path: Path) -> tuple[int, int] | None:
     return stat.st_mtime_ns, stat.st_size
 
 
-def _pointer(root: Path) -> str | None:
+def pointer(root: Path) -> str | None:
     """The version named by ``root/LATEST``; ``None`` if absent."""
     try:
         return (root / LATEST).read_text(encoding="utf-8").strip()
@@ -60,10 +60,10 @@ def artifact_signature(cfg: Settings) -> Signature:
     """What identifies the configured artifacts on disk."""
     return (
         _stat(cfg.popularity_path),
-        _pointer(cfg.retrieval_dir),
-        _pointer(cfg.als_dir),
-        _pointer(cfg.ranker_dir),
-        _pointer(cfg.als_ranker_dir),
+        pointer(cfg.retrieval_dir),
+        pointer(cfg.als_dir),
+        pointer(cfg.ranker_dir),
+        pointer(cfg.als_ranker_dir),
     )
 
 

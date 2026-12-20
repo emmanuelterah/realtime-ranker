@@ -201,3 +201,28 @@ WRITER_EVENTS = Counter(
     "Events the feature writer read from the stream by result (applied, duplicate, rejected)",
     ["result"],
 )
+
+CANARY_CHANGES = Counter(
+    "ranker_canary_changes_total",
+    "Canary spec changes acted on by result (started, updated, stopped, rejected, failed)",
+    ["result"],
+)
+
+CANARY_INFO = Gauge(
+    "ranker_canary_info",
+    "The running canary's share of users, per experiment and candidate component version",
+    ["experiment", "component", "version"],
+)
+
+CANARY_REQUESTS = Counter(
+    "ranker_canary_requests_total",
+    "Recommend requests while a canary runs, by arm and fallback reason (none if ranked)",
+    ["arm", "reason"],
+)
+
+CANARY_LATENCY = Histogram(
+    "ranker_canary_latency_seconds",
+    "Time inside the ranking pipeline while a canary runs, by arm",
+    ["arm"],
+    buckets=(0.001, 0.002, 0.005, 0.01, 0.02, 0.03, 0.05, 0.1),
+)

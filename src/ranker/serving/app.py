@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -13,11 +14,14 @@ from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request,
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from ranker import __version__
+from ranker.common.canary import CANDIDATE, CanarySpec
 from ranker.common.config import Settings
 from ranker.common.logging import configure_logging, get_logger
 from ranker.common.metrics import (
     ARTIFACT_DATA_TIME,
     CACHE_EVENTS,
+    CANARY_LATENCY,
+    CANARY_REQUESTS,
     FALLBACK_COUNT,
     FEATURE_SOURCE,
     ITEMS_RETURNED,
@@ -32,6 +36,7 @@ from ranker.retrieval import als
 from ranker.retrieval.artifact import ArtifactError, load, resolve
 from ranker.retrieval.retriever import CandidateRetriever, Retriever
 from ranker.serving.cache import ResultCache, build_cache
+from ranker.serving.canary import Canary, CanaryController
 from ranker.serving.drift import DriftMonitor
 from ranker.serving.middleware import ObserveMiddleware
 from ranker.serving.online import OnlineFeatures, build_online_features
@@ -47,7 +52,7 @@ from ranker.serving.pipeline import (
 )
 from ranker.serving.popularity import PopularityStore
 from ranker.serving.probation import GuardCriteria
-from ranker.serving.reload import ModelReloader, versions
+from ranker.serving.reload import ModelReloader, pointer, versions
 from ranker.serving.shadow import ShadowCriteria
 
 RECOMMEND_PATH = "/v1/recommend"
@@ -78,18 +83,23 @@ def hash_user(user_id: str, salt: str) -> str:
     return hashlib.sha256(f"{salt}:{user_id}".encode()).hexdigest()[:16]
 
 
-def _load_source(cfg: Settings, source: str) -> CandidateRetriever | None:
-    """The ``source`` retriever from its artifact root; ``None`` if absent or invalid."""
+def _load_source(
+    cfg: Settings, source: str, version: str | None = None
+) -> CandidateRetriever | None:
+    """The ``source`` retriever from its artifact root, at ``version`` if given, else at
+    ``LATEST``; ``None`` if absent or invalid."""
     root = cfg.als_dir if source == "als" else cfg.retrieval_dir
-    if not (root / "LATEST").exists():
+    if version is None and not (root / "LATEST").exists():
         get_logger().info("no candidate artifact", extra={"fields": {"source": source}})
         return None
     try:
         retriever: CandidateRetriever
         if source == "als":
-            retriever = als.AlsRetriever(als.load(als.resolve(root)), cfg.retrieval_history_len)
+            directory = root / version if version else als.resolve(root)
+            retriever = als.AlsRetriever(als.load(directory), cfg.retrieval_history_len)
         else:
-            artifact = load(resolve(root), ef_search=cfg.retrieval_ef_search)
+            directory = root / version if version else resolve(root)
+            artifact = load(directory, ef_search=cfg.retrieval_ef_search)
             retriever = Retriever(artifact, cfg.retrieval_history_len)
     except (ArtifactError, OSError, ValueError, KeyError) as exc:
         get_logger().error(
@@ -104,11 +114,15 @@ def _load_source(cfg: Settings, source: str) -> CandidateRetriever | None:
     return retriever
 
 
-def load_retriever(cfg: Settings) -> CandidateRetriever | None:
-    """The configured candidate source, else the other one; ``None`` means popularity only."""
+def load_retriever(
+    cfg: Settings, pins: Mapping[str, str] | None = None
+) -> CandidateRetriever | None:
+    """The configured candidate source, else the other one, each at its pinned version if
+    ``pins`` names one; ``None`` means popularity only."""
+    pins = pins or {}
     preferred = cfg.candidate_source
     for source in (preferred, "als" if preferred == "two_tower" else "two_tower"):
-        retriever = _load_source(cfg, source)
+        retriever = _load_source(cfg, source, pins.get("als" if source == "als" else "retrieval"))
         if retriever is not None:
             if source != preferred:
                 get_logger().warning(
@@ -162,16 +176,19 @@ def record_data_times(pipeline: RankingPipeline) -> dict[str, float]:
 router = APIRouter()
 
 
-def build_pipeline(cfg: Settings) -> RankingPipeline:
-    """A pipeline over the artifacts on disk now, without a drift monitor."""
+def build_pipeline(cfg: Settings, pins: Mapping[str, str] | None = None) -> RankingPipeline:
+    """A pipeline over the artifacts on disk now, with the versions in ``pins`` in place of
+    ``LATEST``, without a drift monitor."""
+    pins = pins or {}
     store = PopularityStore.load(cfg.popularity_path, allow_missing=cfg.allow_missing_artifact)
-    retriever = load_retriever(cfg)
+    retriever = load_retriever(cfg, pins)
+    ranker_kind = "ranker_als" if retriever is not None and retriever.name == "als" else "ranker"
     return RankingPipeline(
         store,
         cfg.model_version,
         retriever,
         cfg.retrieval_candidates,
-        load_ranker(cfg, retriever),
+        load_ranker(cfg, retriever, pins.get(ranker_kind)),
         category_decay=cfg.category_decay,
     )
 
@@ -224,6 +241,25 @@ def install(application: FastAPI, pipeline: RankingPipeline) -> None:
     application.state.pipeline = pipeline
 
 
+def promoted(cfg: Settings, spec: CanarySpec) -> bool:
+    """True if every version ``spec`` pins is what its root's ``LATEST`` names."""
+    roots = {
+        "retrieval": cfg.retrieval_dir,
+        "als": cfg.als_dir,
+        "ranker": cfg.ranker_dir,
+        "ranker_als": cfg.als_ranker_dir,
+    }
+    return all(pointer(roots[kind]) == version for kind, version in spec.versions.items())
+
+
+def install_canary(application: FastAPI, canary: Canary | None) -> None:
+    """Serve ``canary``'s arm (``None``: no canary), keeping its item features current."""
+    online: OnlineFeatures | None = application.state.online
+    if online is not None:
+        online.follow(canary.pipeline if canary else None)
+    application.state.canary = canary
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     """Load the artifacts and cache, start feature refresh and hot reload; stop them and
@@ -238,6 +274,18 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     if online is not None:
         await online.start()
     application.state.online = online
+    application.state.canary = None
+    canaries = CanaryController(
+        cfg.canary_path,
+        lambda pins: build_pipeline(cfg, pins),
+        lambda: application.state.pipeline,
+        lambda canary: install_canary(application, canary),
+        interval_s=cfg.reload_interval_s,
+        promoted=lambda spec: promoted(cfg, spec),
+    )
+    await asyncio.to_thread(canaries.load_now)
+    canaries.start()
+    application.state.canaries = canaries
     reloader = None
     if cfg.reload_interval_s > 0:
         reloader = ModelReloader(
@@ -271,6 +319,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await canaries.close()
         if reloader is not None:
             await reloader.close()
         await cache.close()
@@ -278,18 +327,20 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             await online.close()
 
 
-def load_ranker(cfg: Settings, retriever: CandidateRetriever | None) -> RankerArtifact | None:
-    """Load the ranker for ``retriever``'s source if it was trained on that source and
-    version; ``None`` otherwise."""
+def load_ranker(
+    cfg: Settings, retriever: CandidateRetriever | None, version: str | None = None
+) -> RankerArtifact | None:
+    """Load the ranker for ``retriever``'s source, at ``version`` if given, else at
+    ``LATEST``, if it was trained on that source and version; ``None`` otherwise."""
     if retriever is None:
         return None
     root = cfg.als_ranker_dir if retriever.name == "als" else cfg.ranker_dir
-    if not (root / "LATEST").exists():
+    if version is None and not (root / "LATEST").exists():
         get_logger().info("no ranker artifact; serving retrieval order")
         return None
     try:
         ranker = ranking_model.load(
-            ranking_model.resolve(root),
+            root / version if version else ranking_model.resolve(root),
             retrieval_version=retriever.version,
             source=retriever.name,
         )
@@ -393,6 +444,7 @@ async def model_info(request: Request) -> dict[str, Any]:
         "ranker": ranker,
         "features": request.app.state.online.info() if request.app.state.online else None,
         "reload": request.app.state.reloader.info() if request.app.state.reloader else None,
+        "canary": request.app.state.canaries.info(),
     }
 
 
@@ -449,21 +501,41 @@ def _rank(
         return pipeline.global_fallback(req.k, req.exclude_items)
 
 
+def _arm(request: Request, user_id: str) -> tuple[RankingPipeline, str | None, str | None]:
+    """The pipeline that serves ``user_id``, and the running experiment and the user's arm in
+    it (``None`` without a canary, or once a promotion has given control the candidate's
+    model). Raises 503 if no model is loaded."""
+    pipeline: RankingPipeline = request.app.state.pipeline
+    if not pipeline.ready:
+        raise HTTPException(status_code=503, detail="no model artifact loaded")
+    canary: Canary | None = request.app.state.canary
+    if canary is None or canary.pipeline.model_version == pipeline.model_version:
+        return pipeline, None, None
+    arm = canary.arm(user_id)
+    return (canary.pipeline if arm == CANDIDATE else pipeline), canary.spec.name, arm
+
+
+def _count_arm(arm: str, result: RecommendResult, elapsed_ms: float, response: Response) -> None:
+    """Count a request served while a canary runs, and name its arm in a header."""
+    CANARY_REQUESTS.labels(arm, result.fallback_reason or "none").inc()
+    CANARY_LATENCY.labels(arm).observe(elapsed_ms / 1000)
+    response.headers["X-Arm"] = arm
+
+
 @router.post(RECOMMEND_PATH, response_model=RecommendResponse)
 async def recommend(
     req: RecommendRequest, request: Request, response: Response, background: BackgroundTasks
 ) -> RecommendResponse:
     """Ranked items from cache, else the pipeline; global popularity on error or deadline.
 
-    A freshly ranked, undegraded response may also be ranked by a shadow candidate after
-    it is sent; every freshly ranked one is recorded for reload probation.
+    While a canary runs, users in its candidate arm are served by the canary's pipeline.
+    A freshly ranked, undegraded control response may also be ranked by a shadow candidate
+    after it is sent; every freshly ranked control one is recorded for reload probation.
     """
     cfg: Settings = request.app.state.settings
-    pipeline: RankingPipeline = request.app.state.pipeline
     cache: ResultCache = request.app.state.cache
     reloader: ModelReloader | None = request.app.state.reloader
-    if not pipeline.ready:
-        raise HTTPException(status_code=503, detail="no model artifact loaded")
+    pipeline, experiment, arm = _arm(request, req.user_id)
 
     started = time.perf_counter()
     deadline = request.state.started + cfg.request_timeout_ms / 1000
@@ -495,17 +567,22 @@ async def recommend(
             and time.perf_counter() < deadline
         ):
             await cache.set(key, _to_cache(result))
-        trial = reloader.trial if reloader else None
-        undegraded = result.fallback_reason not in FALLBACK_NOT_CACHED
-        if trial is not None and undegraded and trial.wants():
+        trial = reloader.trial if reloader and arm != CANDIDATE else None
+        if (
+            trial is not None
+            and result.fallback_reason not in FALLBACK_NOT_CACHED
+            and trial.wants()
+        ):
             background.add_task(
                 trial.observe, req.context, req.k, req.exclude_items, req.user_id, user, result
             )
 
     elapsed_ms = (time.perf_counter() - started) * 1000
     RECOMMEND_LATENCY.observe(elapsed_ms / 1000)
-    if cached is None and reloader is not None:
+    if cached is None and reloader is not None and arm != CANDIDATE:
         reloader.observe(pipeline.model_version, result.fallback_reason, elapsed_ms)
+    if arm is not None:
+        _count_arm(arm, result, elapsed_ms, response)
     ITEMS_RETURNED.observe(len(result.items))
     if result.fallback_reason:
         FALLBACK_COUNT.labels(result.fallback_reason).inc()
@@ -523,6 +600,8 @@ async def recommend(
                 "device": req.context.device,
                 "locale": req.context.locale,
                 "model_version": pipeline.model_version,
+                "experiment": experiment,
+                "arm": arm,
                 "bucket": result.bucket,
                 "candidate_count": result.candidate_count,
                 "fallback_used": result.fallback_used,

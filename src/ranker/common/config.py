@@ -59,6 +59,10 @@ class Settings(BaseSettings):
     drift_min_requests: int = 100
     drift_sample_every: int = 1
 
+    # Canary spec (``ranker.common.canary``): when the file exists, a share of users is
+    # served by pinned candidate versions. Checked with the artifacts by hot reload.
+    canary_path: Path = Path("artifacts/canary.json")
+
     # Seconds between checks for newly published artifacts; 0 turns hot reload off.
     reload_interval_s: float = 30.0
     # Shadow scoring of a reloaded candidate before it serves: the number of requests it

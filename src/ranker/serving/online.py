@@ -36,6 +36,7 @@ class OnlineFeatures:
         """Refresh ``pipeline``'s item aggregates from ``store`` every ``refresh_s`` seconds."""
         self.store = store
         self._pipeline = pipeline
+        self._follower: RankingPipeline | None = None
         self._refresh_s = refresh_s
         self._task: asyncio.Task[None] | None = None
         self.refreshed_at: float | None = None
@@ -62,6 +63,8 @@ class OnlineFeatures:
             )
             return False
         self._pipeline.set_item_state(state)
+        if self._follower is not None:
+            self._follower.set_item_state(state)
         self.refreshed_at = time.time()
         FEATURE_STATE_AGE.set(0.0)
         FEATURE_REFRESHED.set(self.refreshed_at)
@@ -86,6 +89,13 @@ class OnlineFeatures:
         if self._pipeline.item_state is not None:
             pipeline.set_item_state(self._pipeline.item_state)
         self._pipeline = pipeline
+
+    def follow(self, pipeline: RankingPipeline | None) -> None:
+        """Also refresh ``pipeline`` (a canary's), handing it the current item aggregates;
+        ``None`` stops."""
+        if pipeline is not None and self._pipeline.item_state is not None:
+            pipeline.set_item_state(self._pipeline.item_state)
+        self._follower = pipeline
 
     async def user(self, user_id: str) -> UserFeatures | None:
         """The user's online features; ``None`` if absent or unavailable."""
