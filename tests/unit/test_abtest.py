@@ -13,6 +13,7 @@ from helpers import impression, outcome
 from ranker.common.canary import CANDIDATE, CONTROL, arm_of
 from ranker.offline.abtest import Plan, analyse, decide, load_plan, required_lists, srm_p_value
 from ranker.offline.outcomes import Windows, read_serve_log
+from ranker.offline.sequential import radius, sequential_size, tightest
 
 WINDOWS = Windows(click_s=600, conversion_s=3600)
 
@@ -76,12 +77,38 @@ def test_sample_ratio_check_flags_a_split_that_misses_the_share() -> None:
 def test_decide_follows_the_plan() -> None:
     """Invalid before anything else, then waiting, then promote or stop by the margin."""
     plan = Plan("exp", 0.5, "list_click_rate", 0.01, 100)
-    ok = {"value": 0.0, "low": -0.005, "high": 0.005}
+    ok = (-0.005, 0.005)
     assert decide(plan, 1e-5, 1_000, ok)[0] == "invalid"
     assert decide(plan, 0.5, 50, ok)[0] == "waiting"
+    assert decide(plan, 0.5, 1_000, None)[0] == "waiting"
     assert decide(plan, 0.5, 1_000, ok)[0] == "promote"
-    assert decide(plan, 0.5, 1_000, {"value": 0.0, "low": -0.02, "high": 0.02})[0] == "stop"
-    assert "better" in decide(plan, 0.5, 1_000, {"value": 0.1, "low": 0.05, "high": 0.15})[1]
+    assert decide(plan, 0.5, 1_000, (-0.02, 0.02))[0] == "stop"
+    assert "better" in decide(plan, 0.5, 1_000, (0.05, 0.15))[1]
+
+
+def test_a_sequential_plan_decides_early_or_at_its_maximum() -> None:
+    """Promote when the sequence clears -margin, stop when it is below 0 or at the maximum."""
+    plan = Plan("exp", 0.5, "list_click_rate", 0.01, 100, "sequential", 1_000, 50.0)
+    assert decide(plan, 0.5, 200, (-0.005, 0.03))[0] == "promote"
+    assert decide(plan, 0.5, 200, (-0.06, -0.001)) == ("stop", "the candidate is worse")
+    assert decide(plan, 0.5, 200, (-0.03, 0.02))[0] == "waiting"
+    assert decide(plan, 0.5, 1_000, (-0.03, 0.02))[0] == "stop"
+    with pytest.raises(ValueError):
+        Plan("exp", 0.5, "list_click_rate", 0.01, 100, "sequential", 50, 1.0)
+
+
+def test_sequences_are_wider_than_intervals_and_sized_for_power() -> None:
+    """The sequence is wider than one look's interval; at the maximum an equal candidate's
+    lower bound sits power standard errors above -margin."""
+    width = tightest()[1]
+    assert 2.9 < width < 3.1
+    max_lists, rho = sequential_size(0.35, 0.02, 0.5, 1.0)
+    assert max_lists > required_lists(0.35, 0.02, 0.5, 1.0)
+    se = math.sqrt(0.35 * 0.65 * 4 / max_lists)
+    assert radius(se, rho) == pytest.approx(width * se, rel=1e-3)
+    assert radius(se, rho) + 0.841621 * se == pytest.approx(0.02, rel=1e-3)
+    with pytest.raises(ValueError):
+        radius(0.0, rho)
 
 
 def test_analysis_promotes_a_better_candidate_and_stops_a_worse_one(tmp_path: Path) -> None:
@@ -98,6 +125,10 @@ def test_analysis_promotes_a_better_candidate_and_stops_a_worse_one(tmp_path: Pa
     assert analyse(events, read_serve_log([log]), plan, WINDOWS)["decision"] == "stop"
     skewed = Plan("exp", 0.1, "list_click_rate", 0.05, 300)
     assert analyse(events, read_serve_log([log]), skewed, WINDOWS)["decision"] == "invalid"
+    early = Plan("exp", 0.5, "list_click_rate", 0.05, 100, "sequential", 10_000, 40.0)
+    sequential = analyse(events, read_serve_log([log]), early, WINDOWS)
+    assert sequential["decision"] == "stop" and sequential["reason"] == "the candidate is worse"
+    assert sequential["bounds"]["kind"] == "confidence sequence"
 
 
 def test_plans_load_with_their_hash(tmp_path: Path) -> None:

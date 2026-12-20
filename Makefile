@@ -1,7 +1,7 @@
 .PHONY: help setup data popularity serve test test-fast lint type alerts dashboards loadtest docker-up \
 	docker-down deploy publish-artifacts \
 	ingest snapshot contracts evaluate pipeline kafka-produce kafka-ingest test-kafka \
-	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis outcomes abtest \
+	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis outcomes abtest promote \
 	als ranker-als \
 	retailrocket-fetch retailrocket-data retailrocket-ingest retailrocket-evaluate retailrocket \
 	retailrocket-tune retailrocket-seeds retailrocket-als retailrocket-diverse retailrocket-drift
@@ -44,6 +44,7 @@ help:
 	@echo "test-redis  - online store integration test (needs: docker compose up -d features-redis)"
 	@echo "outcomes    - click-through and conversion per model version from the offline store and SERVE_LOG"
 	@echo "abtest      - judge a canary against its plan: PLAN=plans/x.json, events and SERVE_LOG as for outcomes"
+	@echo "promote     - the promotion job, as a dry run: judge the running canary by PLAN and say what it would do"
 	@echo "kafka-produce / kafka-ingest - the same ingestion through Redpanda"
 	@echo "test-kafka  - Kafka integration test (needs: docker compose up -d redpanda)"
 	@echo ""
@@ -179,6 +180,10 @@ outcomes:
 # A plan written before the canary starts: python -m ranker.offline.abtest plan --help
 abtest:
 	uv run python -m ranker.offline.abtest analyse --plan $(PLAN) --serve-log $(SERVE_LOG)
+
+# Add --apply (python -m ranker.offline.promote ... --apply) to promote or stop for real.
+promote:
+	uv run python -m ranker.offline.promote --plan $(PLAN) --serve-log $(SERVE_LOG)
 
 kafka-produce:
 	uv run python -m ranker.ingestion produce --input data/events.jsonl
