@@ -118,4 +118,6 @@ class Settings(BaseSettings):
     kafka_bootstrap: str = "localhost:19092"
     kafka_topic: str = "ranker.events.v2"
     kafka_group: str = "ranker-ingest"
+    # Port of the ingestion process's metrics endpoint; 0 turns it off.
+    ingest_metrics_port: int = 0
     offline_root: Path = Path("data/offline")

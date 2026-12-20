@@ -66,6 +66,27 @@ INGEST_EVENTS = Counter(
 
 INGEST_BATCHES = Counter("ranker_ingest_batches_total", "Batches written and committed")
 
+INGEST_HEARTBEAT = Gauge(
+    "ranker_ingest_heartbeat_timestamp_seconds",
+    "Wall time ingestion last polled its source, whether or not messages arrived",
+)
+
+INGEST_COMMITTED = Gauge(
+    "ranker_ingest_commit_timestamp_seconds",
+    "Wall time ingestion last wrote a batch and committed its source position",
+)
+
+INGEST_NEWEST_EVENT = Gauge(
+    "ranker_ingest_newest_event_timestamp_seconds",
+    "Event time of the newest event ingestion has written to the offline store",
+)
+
+INGEST_FLUSH = Histogram(
+    "ranker_ingest_flush_seconds",
+    "Time to write a batch to the offline store, flush dead letters and commit",
+    buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10),
+)
+
 INGEST_LAG = Histogram(
     "ranker_ingest_lag_seconds",
     "Ingestion time minus event time (contract: p99 < 60 s for live traffic)",

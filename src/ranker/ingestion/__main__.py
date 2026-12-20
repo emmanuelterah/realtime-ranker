@@ -3,6 +3,9 @@
 python -m ranker.ingestion file --input data/events.jsonl
 python -m ranker.ingestion kafka --from-beginning --idle-timeout 10
 python -m ranker.ingestion produce --input data/events.jsonl
+
+``--metrics-port`` (or ``RANKER_INGEST_METRICS_PORT``) serves Prometheus metrics while
+ingesting: events by result, event lag, batches, flush time and liveness timestamps.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ import shutil
 from pathlib import Path
 
 from confluent_kafka import Producer
+from prometheus_client import start_http_server
 
 from ranker.common.config import Settings
 from ranker.common.logging import configure_logging
@@ -54,6 +58,9 @@ def build_parser(cfg: Settings) -> argparse.ArgumentParser:
     common.add_argument("--no-catalog", action="store_true")
     common.add_argument("--batch-size", type=int, default=5_000)
     common.add_argument("--max-messages", type=int, default=None)
+    common.add_argument(
+        "--metrics-port", type=int, default=cfg.ingest_metrics_port, help="0 serves none"
+    )
 
     f = sub.add_parser("file", parents=[common], help="ingest a JSONL file")
     f.add_argument("--input", type=Path, default=Path("data/events.jsonl"))
@@ -135,6 +142,8 @@ def main() -> None:
         run_produce(args)
         return
 
+    if args.metrics_port:
+        start_http_server(args.metrics_port)
     store = OfflineStore(args.root)
     validator = Validator(None if args.no_catalog else _catalog(args.catalog))
     if args.mode == "file":

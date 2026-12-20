@@ -10,7 +10,15 @@ from datetime import UTC, datetime
 from types import FrameType
 
 from ranker.common.logging import get_logger
-from ranker.common.metrics import INGEST_BATCHES, INGEST_EVENTS, INGEST_LAG
+from ranker.common.metrics import (
+    INGEST_BATCHES,
+    INGEST_COMMITTED,
+    INGEST_EVENTS,
+    INGEST_FLUSH,
+    INGEST_HEARTBEAT,
+    INGEST_LAG,
+    INGEST_NEWEST_EVENT,
+)
 from ranker.ingestion.dead_letter import DeadLetterSink
 from ranker.ingestion.sources import Message, Source
 from ranker.ingestion.validate import DUPLICATE, Deduplicator, Rejection, Validator
@@ -65,6 +73,7 @@ class IngestionRunner:
         self._poll_timeout = poll_timeout_s
         self._dedupe = deduplicator or Deduplicator()
         self._stop = False
+        self._newest = 0.0
         self.stats = IngestStats()
 
     def request_stop(self, *_: object) -> None:
@@ -100,6 +109,7 @@ class IngestionRunner:
                 messages = (
                     self._source.poll(max(budget, 0), self._poll_timeout) if budget > 0 else []
                 )
+                INGEST_HEARTBEAT.set(time.time())
                 now = time.monotonic()
                 if messages:
                     last_message = now
@@ -151,9 +161,15 @@ class IngestionRunner:
 
     def _flush(self, messages: list[Message], events: list[StoredEvent]) -> None:
         """Write the batch, flush dead letters, then commit the source, in that order."""
+        started = time.perf_counter()
         written = self._store.write(events)
         self._dead_letter.flush()
         self._source.commit(messages)
+        INGEST_FLUSH.observe(time.perf_counter() - started)
         self.stats.batches += 1
         self.stats.files_written += len(written)
         INGEST_BATCHES.inc()
+        INGEST_COMMITTED.set(time.time())
+        if events:
+            self._newest = max(self._newest, *(e.event.ts.timestamp() for e in events))
+            INGEST_NEWEST_EVENT.set(self._newest)

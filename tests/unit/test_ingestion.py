@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pyarrow.parquet as pq
 import pytest
+from prometheus_client import REGISTRY
 
 from ranker.ingestion.dead_letter import FileDeadLetter
 from ranker.ingestion.runner import IngestionRunner
@@ -177,3 +180,19 @@ def test_commit_happens_after_durable_write(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="before commit"):
         runner.run()
     assert len(list((root / "events").rglob("*.parquet"))) == 1
+
+
+def test_ingestion_exports_liveness_freshness_and_flush_time(tmp_path: Path) -> None:
+    """A run sets the heartbeat and commit times, the newest event time, and times flushes."""
+    flushes = REGISTRY.get_sample_value("ranker_ingest_flush_seconds_count") or 0
+    started = time.time()
+    lines = [json.dumps(_event(i, day=3)) for i in range(6)]
+    _ingest(_write_jsonl(tmp_path / "in.jsonl", lines), tmp_path / "store", batch_size=4)
+    for name in (
+        "ranker_ingest_heartbeat_timestamp_seconds",
+        "ranker_ingest_commit_timestamp_seconds",
+    ):
+        assert (REGISTRY.get_sample_value(name) or 0) >= started
+    newest = datetime(2026, 5, 3, 12, 0, 5, tzinfo=UTC).timestamp()
+    assert REGISTRY.get_sample_value("ranker_ingest_newest_event_timestamp_seconds") == newest
+    assert (REGISTRY.get_sample_value("ranker_ingest_flush_seconds_count") or 0) - flushes == 2
