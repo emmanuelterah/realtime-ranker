@@ -1,7 +1,7 @@
 .PHONY: help setup data popularity serve test test-fast lint type alerts dashboards loadtest docker-up \
 	docker-down deploy publish-artifacts \
 	ingest snapshot contracts evaluate pipeline kafka-produce kafka-ingest test-kafka \
-	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis \
+	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis outcomes \
 	als ranker-als \
 	retailrocket-fetch retailrocket-data retailrocket-ingest retailrocket-evaluate retailrocket \
 	retailrocket-tune retailrocket-seeds retailrocket-als retailrocket-diverse retailrocket-drift
@@ -42,6 +42,7 @@ help:
 	@echo "ranker-rounds - validation NDCG@10 by tree count, for choosing ranker.n_estimators"
 	@echo "features    - load the latest snapshot and events.jsonl into the online store (Redis on :6380)"
 	@echo "test-redis  - online store integration test (needs: docker compose up -d features-redis)"
+	@echo "outcomes    - click-through and conversion per model version from the offline store and SERVE_LOG"
 	@echo "kafka-produce / kafka-ingest - the same ingestion through Redpanda"
 	@echo "test-kafka  - Kafka integration test (needs: docker compose up -d redpanda)"
 	@echo ""
@@ -168,6 +169,11 @@ features:
 
 test-redis:
 	RANKER_REDIS_IT=redis://localhost:6380/15 uv run pytest tests/integration/test_redis_features.py
+
+# The API's JSON request log, e.g. docker compose logs --no-log-prefix api > logs/api.jsonl
+SERVE_LOG ?= logs/api.jsonl
+outcomes:
+	uv run python -m ranker.offline.outcomes --serve-log $(SERVE_LOG)
 
 kafka-produce:
 	uv run python -m ranker.ingestion produce --input data/events.jsonl

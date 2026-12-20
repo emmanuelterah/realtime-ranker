@@ -93,6 +93,11 @@ class Settings(BaseSettings):
     features_timeout_ms: int = 5
     # Seconds between reads of every item aggregate from the store.
     features_refresh_s: float = 30.0
+    # Outcome attribution: a view, add-to-cart or purchase of an item counts for the
+    # user's latest impression of it, as a click within the click window and, for a
+    # purchase, as a conversion within the conversion window.
+    outcome_click_window_s: float = 1_800.0
+    outcome_conversion_window_s: float = 86_400.0
 
     # Per-request budget; past it, ranking is skipped for global popularity.
     request_timeout_ms: int = 50
