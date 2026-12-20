@@ -232,6 +232,7 @@ a difference of +8.5 points:
 | Before and after, all lists by version | 18.4% | 47.3% | +28.9 [26.8, 31.1] |
 | A/B, all experiment lists | 22.9% [21.6, 24.3] | 24.5% [21.8, 27.3] | +1.6 [−1.5, 4.7] |
 | A/B, each user's first list | 37.1% [34.6, 39.7] | 47.3% [41.9, 52.7] | +10.2 [4.2, 16.1] |
+| A/B, all experiment lists, every click tagged with its list | 36.4% [34.7, 38.1] | 47.2% [43.9, 50.5] | +10.8 [7.0, 14.5] |
 
 The randomized comparison removes the before-and-after bias, but last-touch
 attribution still matters. Each user was served about every 50 seconds, and a
@@ -240,8 +241,13 @@ list. That deflates both arms alike and shrinks the difference towards zero
 (+1.6 where +8.5 was planted) instead of inflating it. With one list per user
 it recovered the planted difference within its interval. In this setting a
 canary errs toward "no difference", which with a non-inferiority rule still
-gives the right decision. Clients that tag clicks with the list's `request_id`
-would remove the effect entirely; that is in [Not built yet](DESIGN.md#10-not-built-yet).
+gives the right decision. With every click tagged with its list's
+`request_id` ([attribution by list](monitoring.md#tagging-clicks-with-their-list)),
+the same lists gave both arms' planted rates within their intervals and a
+difference of +10.8 [7.0, 14.5], with no need to throw lists away. With half
+the clicks tagged the difference was +8.7 [5.1, 12.3], but both arms were
+still diluted (31.3% and 40.0%). The tagged runs are new draws of the
+simulated clicks over the same served lists.
 
 ### Method
 

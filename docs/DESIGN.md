@@ -161,10 +161,10 @@ reasons and the latency methodology.
    bytes no longer match its manifest.
 4. **Check contracts.** Null rates, duplicates, catalog completeness and gaps
    are measured on the snapshot; blocking failures stop the pipeline.
-5. **Label and split.** Outcomes are credited to the latest earlier
-   impression within 24 hours. Impressions too young to have a settled label
-   are dropped. Data is split by time, with a hashed set of users held out of
-   training.
+5. **Label and split.** Outcomes are credited to the impression of the list
+   they name, or else to the latest earlier impression, within 24 hours.
+   Impressions too young to have a settled label are dropped. Data is split by
+   time, with a hashed set of users held out of training.
 6. **Evaluate and gate.** Every model is fitted only on events before the
    split boundary and scored on the requests after it. Promotion gates compare
    models on a named metric and fail the run if a required lift is missing.
@@ -176,7 +176,7 @@ reasons and the latency methodology.
    the online store, then follows the event stream, so serving sees each
    event within seconds instead of at the next build.
 9. **Measure outcomes.** The writer also counts, per model version, how many
-   served lists were clicked and converted, with the same last-touch rule as
+   served lists were clicked and converted, with the same attribution rule as
    the labels in step 5. An offline report joins impressions to the request
    log for the served version and intervals clustered by user
    ([Monitoring](monitoring.md#outcomes)).
@@ -241,6 +241,7 @@ the consequences.
 | Grafana dashboards generated from code and provisioned read-only | [ADR 0024](adr/0024-dashboards-as-code.md) |
 | Outcome monitoring: last-touch counts in the feature writer and a report joined to the request log | [ADR 0025](adr/0025-outcome-monitoring.md) |
 | Canaries by hashed user, synced as a spec file, judged by a fixed-horizon plan | [ADR 0026](adr/0026-canaries-and-ab-tests.md) |
+| Outcomes credited to the list a click names, last-touch otherwise | [ADR 0027](adr/0027-click-attribution-by-list.md) |
 
 ## 8. Testing
 
@@ -277,7 +278,6 @@ evaluation harness were shaped so each can be added without changing the API.
 | Online features in Kubernetes | Manifests for the feature writer and a persistent, non-evicting Redis; today they run in Docker Compose only |
 | Redis Cluster support | Hash-tagged user keys and item tables sharded by item, so the feature store can outgrow one instance |
 | Ingestion metrics | A metrics endpoint for the process that writes the offline store, so ingest lag and rejections are scraped and alerted on |
-| Click attribution by list | Clients tag views and purchases with the `request_id` of the list they came from, so outcome counts need no last-touch rule |
 | Sequential testing and automatic promotion | Intervals valid at any look, so a canary can be judged as data arrives, and a job that runs the planned analysis and promotes or stops the canary; today an operator does both at the planned size |
 | Concurrent experiments | More than one canary at a time, in layers with independent hashes |
 | A stronger two-tower model | Item features beyond id and category, a sequence-aware user tower, and a wider search than 29 variants; tuning moved it by 2% on RetailRocket |

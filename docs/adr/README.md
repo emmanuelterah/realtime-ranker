@@ -33,3 +33,4 @@ things change, so the reasoning stays visible.
 | [0024](0024-dashboards-as-code.md) | Grafana dashboards generated from code and provisioned read-only | Accepted |
 | [0025](0025-outcome-monitoring.md) | Outcome monitoring: last-touch counts in the feature writer and a report joined to the request log | Accepted |
 | [0026](0026-canaries-and-ab-tests.md) | Canaries by hashed user, synced as a spec file, judged by a fixed-horizon plan | Accepted |
+| [0027](0027-click-attribution-by-list.md) | Outcomes credited to the list a click names, last-touch otherwise | Accepted |

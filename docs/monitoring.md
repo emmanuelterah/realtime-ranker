@@ -316,8 +316,15 @@ one side and the event stream on the other, with nothing joining them.
 
 Clients log an `impression` event for every item they show, with the
 response's `request_id`, the item's `position` and the `model_version`. The
-event schema already requires `request_id` and `position` on impressions. A view, add-to-cart or purchase of an item then counts for **the user's
-latest impression of that item at or before it**:
+event schema already requires `request_id` and `position` on impressions. A
+view, add-to-cart or purchase of an item then counts for:
+
+1. **the impression in the list it names**, if it carries the `request_id` of
+   a list that showed the item to that user at or before it;
+2. otherwise, **the user's latest impression of that item at or before it**
+   (last-touch), including when the list it names did not show the item.
+
+It counts:
 
 - as a **click** if it comes within the click window (30 minutes by default),
 - as a **conversion** if it is a purchase within the conversion window
@@ -328,10 +335,15 @@ impressions is. The headline rates are per list: *list click rate* (lists with
 a click / lists shown) and *list conversion* (lists with a purchase / lists
 shown). Impression click rate and click rate by position are in the report too.
 
-I chose last-touch attribution because it is the rule the training labels
-already use: `ranker.training.dataset` credits outcomes with the same ASOF join
-(`o.ts >= i.ts` on user and item). A model that scores well offline is then
-judged online on the same definition of success. Per-list rates are the
+I built last-touch first because it is the rule the training labels used:
+`ranker.training.dataset` credited outcomes with the same ASOF join
+(`o.ts >= i.ts` on user and item). It needs nothing from clients beyond
+impressions, but it guesses which list a click came from, and the measurements
+below show how badly that guess can go. A tag on the click removes the guess;
+last-touch stays as the fallback for clients that do not send one. Training
+labels, the offline report and the online counts all use the same two-step
+rule, so a model that scores well offline is judged online on the same
+definition of success. Per-list rates are the
 headline because a list is the unit the model produces, and the unit that
 releases change. Impressions within one list are not independent, so their
 rate is reported without an interval.
@@ -345,11 +357,17 @@ conversion window of event time behind the newest event. It exports
 `ranker_outcomes_total{model_version, unit, outcome}`, where `unit` is
 `impression` or `list` and `outcome` is `shown`, `clicked` or `converted`,
 on `--metrics-port` (9101 in Docker Compose). The writer also exports
-`ranker_feature_writer_events_total{result}`. The releases dashboard plots the
+`ranker_feature_writer_events_total{result}` and
+`ranker_outcome_attribution_total{method}`, which counts interactions credited
+by their list (`list`), by last-touch because untagged (`last_touch`), by
+last-touch although tagged (`fallback`, a list that did not show the item), or
+not at all (`none`). A rising `fallback` points at a client sending wrong ids. The releases dashboard plots the
 list click rate over an hour and conversion over six hours per version.
 
 The tracker is a fail-open boundary: an error in it is logged and the features
-are still written. It keeps at most `RANKER_OUTCOME_MAX_TRACKED` impressions
+are still written. It keeps every impression by (`request_id`, item), with
+the latest per (user, item) for last-touch, and at most
+`RANKER_OUTCOME_MAX_TRACKED` impressions
 (1,000,000 by default) and as many lists. Past that, the oldest go and
 `ranker_outcome_evictions_total` counts them. At most 20 distinct versions get
 their own label; later ones are counted as `other`, so a client that sends
@@ -377,6 +395,9 @@ The join to the request log is what the online path cannot do:
 - **The version is the server's.** The request log records what the API
   served, so a client that echoes a stale or wrong `model_version` is
   corrected and counted (`impressions_with_other_version`).
+- **Attribution counts.** `credited_by_list`, `credited_by_last_touch` and
+  `tagged_credited_by_last_touch` show how much of the data the exact rule
+  covers.
 - **Integrity checks.** `impressions_not_in_served_list` counts impressions
   whose item is not at that position of the served list, and
   `lists_not_in_request_log` counts lists the API has no record of. Either
@@ -481,14 +502,37 @@ difference shrank towards zero instead of growing. The attribution problem
 gets smaller in real traffic, where a user rarely requests the same surface
 every minute, and goes away only when clients tag clicks with their list.
 
+### Tagging clicks with their list
+
+I reran the same served lists through the simulator with a share of clicks and
+purchases tagged with their list's `request_id` (`--tag-share`). Planted rates
+were unchanged: 37.34% and 45.83% expected, a change of +8.5 points.
+
+| Clicks tagged | First version | Second version | Change | Credited by list |
+|---:|---|---|---|---:|
+| 0% | 15.46% [14.10, 16.81] | 45.86% [44.15, 47.56] | +30.4 [28.2, 32.6] | 0 of 2,655 |
+| 50% | 28.17% [26.36, 29.98] | 49.46% [47.55, 51.37] | +21.3 [18.7, 23.9] | 1,316 of 2,655 |
+| 100% | 37.56% [35.63, 39.48] | 47.23% [45.19, 49.27] | +9.7 [6.9, 12.5] | 2,655 of 2,655 |
+
+With every click tagged, both versions' intervals contain their planted rates
+and the change contains +8.5, on every list rather than only each user's first.
+Tagging half the clicks removed about two fifths of the error in the change
+(+21.3 against +30.4 for a planted +8.5); only full tagging removed it. (The 0% row differs slightly from the run above because the simulator draws
+one more random number per click.) What remains is a before-and-after
+comparison, so time and audience still differ between versions; the tag only
+removes the attribution error.
+
 ### Cost
 
-- **Online.** The tracker handles about 210,000 events per second on one core
-  (4.7 µs each), and holds about 300 bytes per tracked impression, lists
-  included: 283 MB for 1 million. In the feature writer, reading the 50,649
-  events of the live run from a file into Redis, the median of three runs went
-  from 24,000 events per second without tracking to 20,400 with it. The cap of
-  1 million tracked impressions bounds memory at about 300 MB. At 1,000
+- **Online.** The tracker handles about 154,000 events per second on one core
+  (6.5 µs each), and holds about 440 bytes per tracked impression, lists
+  included: 420 MB for 1 million. Keeping every impression by list for tagged
+  clicks, rather than only the latest per (user, item), cost 1.8 µs and 140
+  bytes per impression over last-touch alone (4.7 µs and 300 bytes). In the
+  feature writer, reading the 50,655 events of the fully tagged live run from
+  a file into Redis, the median of three runs went from 23,400 events per
+  second without tracking to 19,100 with it. The cap of 1 million tracked
+  impressions bounds memory at about 440 MB. At 1,000
   impressions per second it holds about 17 minutes, less than the default
   click window. A busier deployment should raise the cap or accept that late
   clicks and conversions are counted only offline; `ranker_outcome_evictions_total`
@@ -527,11 +571,13 @@ every minute, and goes away only when clients tag clicks with their list.
   hash, not the user id the events carry, and joining two streams online needs
   a buffer for whichever side arrives late. The offline report does that join
   where it is cheap.
-- **Attribution by request id on clicks.** Clients could tag clicks with the
-  `request_id` of the list they came from, which is exact. The event schema
-  does not require it today, and the training labels use last-touch, so I kept
-  one definition. It would remove the repeat-exposure bias above and is the
-  better long-term contract.
+- **Requiring the tag.** Crediting only tagged interactions would make every
+  count exact, but a client that does not tag yet would show no clicks at all.
+  Falling back to last-touch keeps it measured while tagging rolls out, and the
+  attribution counts show how much of the data each rule covers.
+- **Attribution by list only in monitoring.** Training labels could have kept
+  pure last-touch. Then a model would be trained on one definition of a click
+  and judged on another; the same two-step rule applies in all three places.
 - **Bootstrap intervals.** A user-level bootstrap needs hundreds of
   resamples of every user's counts. The delta method is closed-form, and its
   coverage is measured above.

@@ -38,7 +38,7 @@ artifact whose checksums do not match.
 | Monitoring | Freshness and PSI drift with alert rules, click-through and conversion per model version online and in an offline report, and Grafana dashboards generated from code |
 | Releases | Hot reload with shadow trials and probation, artifacts from object storage, and canaries to a hashed share of users with a planned A/B analysis |
 | Data | Ingestion from JSONL files or Kafka (at-least-once), validation with stable rejection codes and dead letters, a date-partitioned Parquet store, content-addressed snapshots and data contracts |
-| Evaluation | Labels from an ASOF join of outcomes to impressions, time-based splits with a cold-start holdout, retrieval and ranking metrics with bootstrap intervals, calibration error, promotion gates with paired lift intervals, and a reproducibility check; run on synthetic data and on the public RetailRocket log |
+| Evaluation | Labels from outcomes credited to the list they name, or by an ASOF join to the latest impression, time-based splits with a cold-start holdout, retrieval and ranking metrics with bootstrap intervals, calibration error, promotion gates with paired lift intervals, and a reproducibility check; run on synthetic data and on the public RetailRocket log |
 
 ## Results
 
@@ -161,7 +161,11 @@ the request log, with intervals clustered by user. On simulated traffic with
 known rates the intervals covered the truth 93.6% to 95.4% of the time, where
 intervals that ignore repeat users covered it 77% to 82% of the time. A live run also
 measured how far a before-and-after comparison of two versions can mislead
-([Monitoring](docs/monitoring.md#outcomes)).
+([Monitoring](docs/monitoring.md#outcomes)). Much of that came from crediting
+each click to the latest list that showed the item. Clicks that carry their
+list's `request_id` are now credited to that list, in training labels and
+monitoring alike: with every click tagged, a planted +8.5-point change measured
++9.7 [6.9, 12.5], where last-touch alone gave +30.4.
 
 New models can then be tested on users. A canary serves pinned versions to a
 hashed share of users, the same on every replica, synced through object

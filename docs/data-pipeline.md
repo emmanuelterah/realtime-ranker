@@ -37,6 +37,7 @@ the pipeline and serving.
 |---|---|
 | `schema_version` is mandatory | Consumers must be able to handle versions `n` and `n-1` during a migration |
 | Impressions require `request_id` and `position` | Without them an outcome cannot be joined to what was shown, and position bias cannot be corrected |
+| Views, carts and purchases may carry `request_id` | The list the user came from; when it showed the item, the outcome is credited to that impression rather than to the latest one ([Monitoring](monitoring.md#what-is-counted)) |
 | Unknown fields are rejected | A misspelled field would otherwise vanish silently |
 | Timestamps are normalised to UTC | Naive timestamps are treated as UTC, so every comparison downstream is unambiguous |
 | Events are immutable | Corrections are new events; nothing is updated in place |

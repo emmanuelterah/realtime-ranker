@@ -24,10 +24,15 @@ An impression gets a graded label from what the user did next:
 | add to cart | 2 |
 | transaction | 3 |
 
-Each outcome is credited to the **most recent impression of the same (user,
-item) at or before it**, using a DuckDB `ASOF JOIN`, provided the outcome
-happened within 24 hours of that impression. An impression's label is the
-highest grade credited to it.
+An outcome that carries the `request_id` of a list that showed its item is
+credited to **that impression**. Any other outcome is credited to the **most
+recent impression of the same (user, item) at or before it**, using a DuckDB
+`ASOF JOIN`. Either way the outcome must have happened within 24 hours of the
+impression. An impression's label is the highest grade credited to it. The
+synthetic and RetailRocket events carry no such tags, so their labels are
+last-touch; I checked that adding the tagged path left every label of both
+datasets unchanged. The same rule credits clicks in
+[outcome monitoring](monitoring.md#what-is-counted).
 
 Two details keep this deterministic and honest:
 
