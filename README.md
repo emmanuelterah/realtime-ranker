@@ -273,7 +273,7 @@ configs/       evaluation and training configs, hashed into every report
 reports/       committed evaluation reports (synthetic at the top, RetailRocket in retailrocket/)
 tests/         unit, integration and point-in-time tests
 scripts/       load generator, code-rule checker, RetailRocket download, dashboard builder, outcome simulator
-deploy/        Kubernetes manifests (an object-storage overlay, online-features and promotion components), Prometheus config and alert rules, Grafana dashboards
+deploy/        Kubernetes manifests (overlays, and online-features, promotion and features-from-bucket components), Prometheus config and alert rules, Grafana dashboards
 docs/          design, component guides, decision records
 ```
 

@@ -40,3 +40,4 @@ things change, so the reasoning stays visible.
 | [0031](0031-online-features-in-kubernetes.md) | The online feature store in Kubernetes: one persistent Redis, one writer, replay into an empty store | Accepted |
 | [0032](0032-scheduled-promotion.md) | Scheduled promotion: request-log segments and event files shipped to the bucket, judged by a CronJob | Accepted |
 | [0033](0033-redis-cluster-layout.md) | A feature-store layout for Redis Cluster: hash-tagged users, item shards, two scripts per event | Accepted |
+| [0034](0034-fill-the-feature-store-from-the-bucket.md) | Fill an empty feature store from the event files in the bucket, and only an empty one | Accepted |

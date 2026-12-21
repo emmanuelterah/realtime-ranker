@@ -249,6 +249,7 @@ the consequences.
 | The online feature store in Kubernetes: one persistent Redis, one writer, replay into an empty store | [ADR 0031](adr/0031-online-features-in-kubernetes.md) |
 | Scheduled promotion: request-log segments and event files shipped to the bucket, judged by a CronJob | [ADR 0032](adr/0032-scheduled-promotion.md) |
 | A feature-store layout for Redis Cluster: hash-tagged users, item shards, two scripts per event | [ADR 0033](adr/0033-redis-cluster-layout.md) |
+| Fill an empty feature store from the event files in the bucket, and only an empty one | [ADR 0034](adr/0034-fill-the-feature-store-from-the-bucket.md) |
 
 ## 8. Testing
 

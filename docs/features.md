@@ -146,7 +146,11 @@ serving can tell a dead writer from a quiet stream
 
 With `--bootstrap`, it first loads every event in the latest snapshot, oldest
 first, which also sets the reference instant. The stream then repeats events
-the snapshot already contained, and the dedupe markers drop them. After
+the snapshot already contained, and the dedupe markers drop them. It does so
+only when the store is empty. A store with data is never filled again: once
+the markers of the first load have expired, a second load would count every
+snapshot event twice, and Docker Compose starts the writer with
+`--bootstrap` on every restart. After
 bootstrapping the synthetic snapshot, replaying the full event file applied 0
 of 62,925 events; CI checks the same thing on every run.
 
@@ -285,20 +289,48 @@ the object-storage overlay takes it with one `components:` line
 
 ### Where the first state comes from
 
-In Docker Compose the writer bootstraps from the latest offline snapshot. The
-offline store is a local Parquet directory that no Kubernetes workload has,
-so the writer there starts from the topic instead. On start it checks whether
-the store is empty (it has no reference instant). If so, it rewinds every
-partition to the oldest retained event, even when its consumer group already
-has committed offsets; otherwise it resumes from them. Without this check a
-store that lost its volume would resume from the group's offsets and serve
-users with no history, silently. The rewind happens once per partition per
-process: a partition assigned again after a rebalance keeps its committed
-offset, because replaying it again would count events older than the dedupe
-window twice. The topic's retention therefore bounds how much history a new
-store gets; with a seven-day retention, the 30-day counters start from seven
-days of events. Unit tests cover the start decision and the once-only rewind;
-I have not run the writer against a Kafka cluster in Kubernetes.
+On start the writer checks whether the store is empty (it has no reference
+instant). If it is, the writer fills it and then replays the topic from its
+oldest retained event, even when its consumer group already has committed
+offsets; otherwise it skips the fill and resumes from those offsets. Without
+the check, a store that lost its volume would resume from the group's offsets
+and serve users with no history, silently. The rewind happens once per
+partition per process: a partition assigned again after a rebalance keeps its
+committed offset, because replaying it again would count events older than
+the dedupe window twice.
+
+What fills it depends on where it runs. In Docker Compose it is the latest
+offline snapshot (`--bootstrap`). In Kubernetes the offline store lives on the
+ingester's volume, but its event files are also in the bucket under
+`logs/events/`, shipped for the promotion job. With
+`--bootstrap-bucket logs/events/` the writer downloads them into its `/tmp`,
+reads them oldest first with duplicates removed, loads them and deletes them
+([ADR 0034](adr/0034-fill-the-feature-store-from-the-bucket.md)). The copy
+lags the ingester by up to a shipping interval and the ingester's own batch
+age, and the replay of the topic that follows covers that gap; the events in
+both are dropped by the markers. Without a bucket, the writer starts from the
+topic alone, and its retention bounds the history a new store gets.
+
+I checked both on RetailRocket, against a store filled from the snapshot,
+with moto as S3 and a file standing in for a topic that keeps seven days
+(51,203 events). To make the bucket lag, I removed its last four days of
+files, keeping 465 of 475:
+
+| Filled from | Events loaded, then from the topic | Users identical to the snapshot store | Items whose 30-day views differ by over 1% |
+|---|---|---:|---:|
+| Bucket, then topic | 1,655,435, then 28,394 new and 22,809 already loaded | 17,370 of 17,370 | 0 of 4,174 |
+| Topic only | 51,203 | 387 of 17,370 | 4,174 of 4,174 (11 missing) |
+
+With the bucket, every user's history and totals and every item feature equal
+the snapshot store's exactly; the largest relative difference in any item
+feature was 0. From the topic alone, 98% of users differ from the snapshot
+store, and every item's 30-day counters are short. The fill took 67 s
+against 59 s from a local snapshot, the difference being the download. A
+restart with the same flags skipped the fill and applied none of the topic's
+51,203 events again. An integration test runs the same check on a small
+store with a real Redis and moto, and unit tests cover the start decision and
+the once-only rewind. I have not run the writer against a Kafka cluster in
+Kubernetes.
 
 ### Sizing
 
@@ -483,9 +515,11 @@ its pipeline handles them for scripts is untested.
   the pod is rescheduled and its volume reattached; serving falls back to
   artifact features meanwhile. A replica with Sentinel, or a managed Redis,
   would shorten that.
-- **No snapshot bootstrap in Kubernetes.** A new store there starts from the
-  topic's retention. The ingester's offline store is on its own volume and in
-  the bucket, but nothing builds a snapshot from it for the writer.
+- **The bucket fill reads every file each time.** A new store downloads the
+  whole `logs/events/` prefix, which grows with history; a compacted snapshot
+  in the bucket would be faster to fetch. Without the promotion component
+  shipping event files, a new store in Kubernetes starts from the topic's
+  retention.
 - **No established quality gain.** On synthetic data the gain cannot appear,
   for the reasons above. On RetailRocket the point-in-time ranker scores
   0.336 NDCG@10 against 0.325 frozen, and leads in every split and segment,

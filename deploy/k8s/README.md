@@ -133,7 +133,10 @@ components:
 
 On its first start the writer finds the store empty and replays the topic from
 its oldest retained event; after that it resumes from its consumer group's
-offsets. If the volume is lost, the next start replays again. The writer
+offsets. If the volume is lost, the next start replays again. A store filled
+this way has only the topic's retention as history; with the ingester and the
+bucket in place, the writer can fill it from the shipped event files first
+([Everything together](#everything-together)). The writer
 reports Redis memory at each heartbeat, and `FeatureStoreMemoryHigh` warns at
 85% of `maxmemory`. Nearly all of the memory is dedupe markers for the events
 in the last `RANKER_FEATURES_DEDUPE_TTL_S` seconds (seven days by default),
@@ -192,6 +195,24 @@ python -m ranker.sync.lifecycle --expire logs/serve/=60 --expire logs/events/=73
 ```
 
 Keep the request-log expiry longer than the CronJob's 30-day pull.
+
+## Everything together
+
+`full/` applies the object-storage overlay with both components and one more,
+`features-from-bucket/`, which starts the writer with
+`--bootstrap-bucket logs/events/`:
+
+```bash
+kubectl apply -k deploy/k8s/full
+```
+
+When the writer finds the feature store empty, it downloads the event files
+the ingester shipped into its `/tmp` (an `emptyDir` of up to 10 GiB), loads
+them, deletes them, and then replays the topic from its start; the events in
+both are counted once. When the store has data, it skips all of that and
+resumes from its offsets. The writer reads the bucket settings from
+`ranker-config` and the credentials from `ranker-sync`, like the other
+bucket readers.
 
 ## Configuration
 

@@ -69,5 +69,7 @@ directory that no Kubernetes workload has.
   acknowledged event was missing after a kill.
 - A new or emptied store gets only the topic's retained history, so 30-day
   counters start short if retention is shorter.
+  [ADR 0034](0034-fill-the-feature-store-from-the-bucket.md) fills it from the
+  bucket first.
 - The manifests are checked by unit tests that parse them; I have not
   applied them to a cluster.
