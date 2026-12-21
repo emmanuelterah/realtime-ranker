@@ -37,3 +37,4 @@ things change, so the reasoning stays visible.
 | [0028](0028-sequential-plans-and-promotion-job.md) | Sequential plans with a confidence sequence, and a promotion job | Accepted |
 | [0029](0029-experiment-layers.md) | Concurrent experiments in layers, with serving parameters | Accepted |
 | [0030](0030-user-tower-options.md) | Position-weighted, item-space history in the user tower | Accepted |
+| [0031](0031-online-features-in-kubernetes.md) | The online feature store in Kubernetes: one persistent Redis, one writer, replay into an empty store | Accepted |

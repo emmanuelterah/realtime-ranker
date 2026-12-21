@@ -246,6 +246,7 @@ the consequences.
 | Sequential plans with a confidence sequence, and a promotion job | [ADR 0028](adr/0028-sequential-plans-and-promotion-job.md) |
 | Concurrent experiments in layers, with serving parameters | [ADR 0029](adr/0029-experiment-layers.md) |
 | Position-weighted, item-space history in the user tower | [ADR 0030](adr/0030-user-tower-options.md) |
+| The online feature store in Kubernetes: one persistent Redis, one writer, replay into an empty store | [ADR 0031](adr/0031-online-features-in-kubernetes.md) |
 
 ## 8. Testing
 
@@ -279,7 +280,6 @@ evaluation harness were shaped so each can be added without changing the API.
 
 | Piece | Purpose |
 |---|---|
-| Online features in Kubernetes | Manifests for the feature writer and a persistent, non-evicting Redis; today they run in Docker Compose only |
 | Redis Cluster support | Hash-tagged user keys and item tables sharded by item, so the feature store can outgrow one instance |
 | Scheduled promotion in Kubernetes | Shipping the API's request log to where the promotion job can read it, and a CronJob that runs the job |
 | A stronger two-tower model | Item features beyond id and category, and an attention-based sequence model; with position-weighted, item-space history it is level with ALS on RetailRocket Recall@100, short of the 10% lead the gate asks for |

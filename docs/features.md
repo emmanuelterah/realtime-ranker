@@ -256,6 +256,111 @@ The user read adds about 0.2 ms at the median. The two slower p99 runs come
 from Redis sharing cores with the API on a two-core machine. In production,
 Redis would run on its own host.
 
+## Running it in Kubernetes
+
+The component in `deploy/k8s/online-features` adds the store to a Kubernetes
+deployment ([ADR 0031](adr/0031-online-features-in-kubernetes.md)):
+
+| Resource | What it does |
+|---|---|
+| `StatefulSet` `features-redis` | One Redis 7.4 on a 5 GiB volume, append-only file fsynced every second, `noeviction`, `maxmemory 1gb` in a 2 GiB container, password required |
+| `Service` `features-redis` | Headless; the API and writer connect by its DNS name |
+| `Deployment` `feature-writer` | One writer from the `jobs` image, following the topic, metrics on 9101 |
+| `NetworkPolicy` `features-redis` | Only the API and the writer reach port 6379 |
+| API patch | Sets `RANKER_FEATURES_REDIS_URL` from the `ranker-features` secret |
+
+`kubectl apply -k deploy/k8s/with-features` applies it on top of the base;
+the object-storage overlay takes it with one `components:` line
+([deployment guide](../deploy/k8s/README.md#online-features)).
+
+### Where the first state comes from
+
+In Docker Compose the writer bootstraps from the latest offline snapshot. The
+offline store is a local Parquet directory that no Kubernetes workload has,
+so the writer there starts from the topic instead. On start it checks whether
+the store is empty (it has no reference instant). If so, it rewinds every
+partition to the oldest retained event, even when its consumer group already
+has committed offsets; otherwise it resumes from them. Without this check a
+store that lost its volume would resume from the group's offsets and serve
+users with no history, silently. The rewind happens once per partition per
+process: a partition assigned again after a rebalance keeps its committed
+offset, because replaying it again would count events older than the dedupe
+window twice. The topic's retention therefore bounds how much history a new
+store gets; with a seven-day retention, the 30-day counters start from seven
+days of events. Unit tests cover the start decision and the once-only rewind;
+I have not run the writer against a Kafka cluster in Kubernetes.
+
+### Sizing
+
+I loaded the whole RetailRocket snapshot (1,683,829 events, 17,370 users,
+4,174 items) into an empty Redis 7.0 with the writer's `--bootstrap` and read
+`INFO memory`, then deleted every dedupe marker and read it again:
+
+| | Memory |
+|---|---:|
+| Everything | 234.7 MB |
+| Dedupe markers, one per event | 217.0 MB, 128.9 bytes each |
+| User histories and totals, item tables | 17.7 MB |
+
+Nearly all of the store is dedupe markers, so memory follows the number of
+events in the dedupe window, not the number of users or items. At about
+129 bytes per event, a 1 GiB `maxmemory` holds a seven-day window of about
+8 million events with this many users, roughly 13 events per second
+sustained. A busier stream needs either more memory or a shorter
+`RANKER_FEATURES_DEDUPE_TTL_S`. The window has to cover the longest
+redelivery: one uncommitted batch after a writer restart, or the overlap
+between a snapshot and the stream when bootstrapping. A day is enough for
+the first. The append-only file was 131 MB on disk, and the writer process
+peaked at 422 MB resident during the 69-second load.
+
+`maxmemory` is half the container's memory limit. An append-only file
+rewrite forks Redis, and every page written during the rewrite is copied, so
+in the worst case the pod holds the data twice. A test fails if a manifest
+change sets `maxmemory` above half the limit.
+
+### When the store is full or restarts
+
+Under `noeviction`, Redis refuses writes once `maxmemory` is reached. Each
+event is one Lua script, and Redis refuses a script at its first write, so
+an event is applied whole or not at all. The writer raises on the refused
+batch without committing its offsets and exits; Kubernetes restarts it, and
+it fails again until memory is raised. Features stop moving but serving is
+unaffected, exactly as when the writer is down. An integration test fills a
+real Redis under `noeviction`, checks that the writes are refused, raises the
+limit, replays every event and checks that only the refused ones apply and
+that features and histories equal a clean write's. The writer reports
+`used_memory` and `maxmemory` at each heartbeat, and `FeatureStoreMemoryHigh`
+warns at 85%, before the writer stops
+([Monitoring](monitoring.md#alert-rules)).
+
+To check recovery from a killed Redis pod, I loaded the snapshot into two
+stores. One loaded cleanly. For the other, I sent `SIGKILL` to Redis 35
+seconds into the load, restarted it from its append-only file (0.93 s; 810,447
+events had survived), and ran the load again: it applied the remaining
+873,382 events and skipped the rest as duplicates. A fingerprint over every
+key except the heartbeat (the histories, totals, item tables and the full set
+of dedupe markers) was identical for both stores. Restarting the full 235 MB
+store took 2.5 s, during which the readiness probe keeps the pod out of the
+service and the API falls back to artifact features.
+
+The replay above re-reads everything, so it would hide lost writes. The
+stream does not: the writer commits offsets once Redis acknowledges a batch,
+and never re-reads committed events. So I also counted lost acknowledgements
+directly. A script applied the snapshot in batches, recorded every event
+Redis acknowledged, killed Redis with `SIGKILL` eight seconds in, right after
+an acknowledgement, restarted it and looked up each acknowledged event's
+marker. Over four runs, two with `appendfsync everysec` and two with
+`always`, 0 of 180,000 to 212,000 acknowledged events were missing. Redis
+writes the append-only file before it replies, and a killed process leaves
+what it wrote in the kernel's page cache, so a pod kill loses nothing. A node
+crash or power loss can lose what was not yet fsynced: up to about a second
+with `everysec`, events the writer has committed and will not replay, so
+their counts and histories stay short. `appendfsync always` closes that gap;
+loading the snapshot took 73.3 s with it against 70.0 s with `everysec` on
+this machine's local disk. I kept `everysec`: the store is derived data, the
+loss needs a node crash and is a second of events, and on network volumes,
+which I have not measured, `always` would cost more.
+
 ## Limitations
 
 - **Item aggregates can be 30 seconds old.** That is the refresh interval;
@@ -265,8 +370,12 @@ Redis would run on its own host.
 - **Single Redis instance.** The Lua script touches keys in several hash
   slots, so the store does not run on Redis Cluster as written. Hash tags per
   user would fix the user keys; the item tables would need sharding by item.
-- **Not deployed to Kubernetes.** The writer and the feature Redis run in
-  Docker Compose only.
+- **One Redis pod in Kubernetes.** A node failure takes the store away until
+  the pod is rescheduled and its volume reattached; serving falls back to
+  artifact features meanwhile. A replica with Sentinel, or a managed Redis,
+  would shorten that.
+- **No snapshot bootstrap in Kubernetes.** A new store there starts from the
+  topic's retention, not from the offline store.
 - **No established quality gain.** On synthetic data the gain cannot appear,
   for the reasons above. On RetailRocket the point-in-time ranker scores
   0.336 NDCG@10 against 0.325 frozen, and leads in every split and segment,

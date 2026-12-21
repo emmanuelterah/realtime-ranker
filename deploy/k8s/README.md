@@ -1,8 +1,10 @@
 # Deploying to Kubernetes
 
 These manifests run the API as a horizontally scaled, non-root deployment
-with health probes, autoscaling and a disruption budget. They assume a cluster
-that already provides Redis and a registry you can push to.
+with health probes, autoscaling and a disruption budget, and optionally the
+online feature store with its writer. They assume a cluster that already
+provides the cache Redis, Kafka for the feature writer, and a registry you can
+push to.
 
 ## What gets deployed
 
@@ -90,11 +92,56 @@ curl -s -X POST localhost:8080/v1/recommend \
 
 `/v1/model` shows which retrieval and ranker artifacts, if any, each pod loaded.
 
-The online feature store is not deployed by these manifests. Without
+The base manifests do not deploy the online feature store. Without
 `RANKER_FEATURES_REDIS_URL`, pods serve artifact features, as they did before
-the store existed. Running it here needs a persistent Redis with
-`noeviction` and a Deployment for the feature writer built from the `jobs`
-image target; both run in Docker Compose today.
+the store existed. The next section adds it.
+
+## Online features
+
+`online-features/` is a Kustomize component with the feature store and its
+writer ([how it works](../../docs/features.md#running-it-in-kubernetes)):
+
+| Resource | Purpose |
+|---|---|
+| `StatefulSet` `features-redis` | One Redis on a 5 GiB volume: append-only file, `noeviction`, `maxmemory 1gb` in a 2 GiB container, password required |
+| `Service` `features-redis` | Headless service for the StatefulSet |
+| `Deployment` `feature-writer` | One writer from the `jobs` image, following the topic; `Recreate` on rollout |
+| `NetworkPolicy` `features-redis` | Only `ranker-api` and `feature-writer` pods reach port 6379 |
+| `ConfigMap` `feature-writer-config` | Kafka bootstrap servers and topic, metrics port 9101 |
+| API patch | `RANKER_FEATURES_REDIS_URL` from the `ranker-features` secret |
+
+```bash
+docker build --target jobs -t ghcr.io/<you>/realtime-ranker-jobs:0.1.0 .
+docker push ghcr.io/<you>/realtime-ranker-jobs:0.1.0
+PASSWORD="$(openssl rand -hex 24)"
+kubectl create secret generic ranker-features -n ranker \
+  --from-literal=REDIS_PASSWORD="$PASSWORD" \
+  --from-literal=RANKER_FEATURES_REDIS_URL="redis://:$PASSWORD@features-redis.ranker.svc.cluster.local:6379/0"
+kubectl apply -k deploy/k8s/with-features
+kubectl rollout status statefulset/features-redis -n ranker
+kubectl logs -n ranker deploy/feature-writer
+```
+
+Set the Kafka address in `online-features/writer-config.yaml`; the cluster has
+to provide Kafka, as it provides the cache Redis. To use the store with the
+object-storage overlay, add it there:
+
+```yaml
+components:
+  - ../online-features
+```
+
+On its first start the writer finds the store empty and replays the topic from
+its oldest retained event; after that it resumes from its consumer group's
+offsets. If the volume is lost, the next start replays again. The writer
+reports Redis memory at each heartbeat, and `FeatureStoreMemoryHigh` warns at
+85% of `maxmemory`. Nearly all of the memory is one dedupe marker per event in
+the last `RANKER_FEATURES_DEDUPE_TTL_S` seconds (seven days by default), about
+129 bytes each, so size `maxmemory` from the event rate. Keep it at most half
+the container limit: an append-only file rewrite forks Redis and can copy
+every page. The writer has no liveness probe: a restart cannot fix a Kafka
+or Redis outage, and `FeatureWriterDown` pages when its heartbeat stops. Its
+metrics are on port 9101, covered by its `prometheus.io` annotations.
 
 ## Configuration
 
@@ -143,8 +190,12 @@ PodMonitor or a second scrape job.
 
 - **Ingress and TLS.** These depend on the cluster's ingress controller and
   certificate setup.
-- **NetworkPolicy.** Add one before exposing the service outside the cluster.
-- **Redis.** The manifests expect it at `redis.ranker.svc.cluster.local`. In
-  production, use a managed, highly available Redis.
+- **NetworkPolicy for the API.** Only the feature store has one. Add one for
+  the API before exposing the service outside the cluster.
+- **The cache Redis and Kafka.** The manifests expect the cache at
+  `redis.ranker.svc.cluster.local` and Kafka at the address in
+  `online-features/writer-config.yaml`. In production, use managed, highly
+  available services. The feature store's single Redis pod could be swapped
+  for one by changing the URL in the `ranker-features` secret.
 - **Load-tested resource limits.** The requests and limits are a starting
   point; set them from a load test on your nodes.
