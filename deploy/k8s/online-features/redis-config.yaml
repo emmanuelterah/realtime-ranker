@@ -1,0 +1,20 @@
+# The feature store must never evict: losing a user's history or an item counter silently
+# skews ranking. A full store refuses writes instead; the writer then exits without
+# committing, and replays the batch once memory is raised. maxmemory stays well below the
+# container limit, because an AOF rewrite forks and copied pages count against the limit.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: features-redis-config
+  namespace: ranker
+data:
+  redis.conf: |
+    bind * -::*
+    port 6379
+    protected-mode no
+    dir /data
+    appendonly yes
+    appendfsync everysec
+    save ""
+    maxmemory 1gb
+    maxmemory-policy noeviction

@@ -1,0 +1,18 @@
+# The online feature store: a persistent Redis that never evicts, the feature writer that
+# keeps it current from the event topic, and the API pointed at it. Add it to an overlay
+# with `components: [../online-features]` (paths relative to that overlay), or apply
+# deploy/k8s/with-features. Needs the ranker-features secret (secret.example.yaml).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - redis-config.yaml
+  - redis-service.yaml
+  - redis-statefulset.yaml
+  - writer-config.yaml
+  - writer-deployment.yaml
+  - network-policy.yaml
+patches:
+  - path: api-patch.yaml
+images:
+  - name: ghcr.io/yourorg/realtime-ranker-jobs
+    newTag: 0.1.0

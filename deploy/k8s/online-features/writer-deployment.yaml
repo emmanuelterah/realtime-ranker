@@ -1,0 +1,66 @@
+# One writer. Recreate keeps a rollout from running two at once, which would split the
+# topic between them and halve each one's outcome counts. On a first start, or after the
+# store was emptied, the writer replays the topic from its oldest retained event.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: feature-writer
+  namespace: ranker
+  labels:
+    app: feature-writer
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: feature-writer
+  template:
+    metadata:
+      labels:
+        app: feature-writer
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9101"
+        prometheus.io/path: /metrics
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: writer
+          image: ghcr.io/yourorg/realtime-ranker-jobs:0.1.0
+          command: ["python", "-m", "ranker.ingestion.features", "kafka"]
+          ports:
+            - name: metrics
+              containerPort: 9101
+          envFrom:
+            - configMapRef:
+                name: feature-writer-config
+          env:
+            - name: RANKER_FEATURES_REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ranker-features
+                  key: RANKER_FEATURES_REDIS_URL
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      terminationGracePeriodSeconds: 30

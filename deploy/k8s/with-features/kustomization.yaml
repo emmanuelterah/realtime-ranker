@@ -1,0 +1,7 @@
+# The base deployment with the online feature store: kubectl apply -k deploy/k8s/with-features
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../
+components:
+  - ../online-features

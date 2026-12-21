@@ -1,0 +1,18 @@
+# Points the API at the feature store. If it is unreachable, requests fall back to
+# artifact features behind a circuit breaker.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ranker-api
+  namespace: ranker
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          env:
+            - name: RANKER_FEATURES_REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ranker-features
+                  key: RANKER_FEATURES_REDIS_URL

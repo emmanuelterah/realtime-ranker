@@ -1,0 +1,23 @@
+# Only the API and the feature writer reach the feature store. Takes effect where the
+# cluster's network plugin enforces NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: features-redis
+  namespace: ranker
+spec:
+  podSelector:
+    matchLabels:
+      app: features-redis
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: ranker-api
+        - podSelector:
+            matchLabels:
+              app: feature-writer
+      ports:
+        - port: 6379
+          protocol: TCP
