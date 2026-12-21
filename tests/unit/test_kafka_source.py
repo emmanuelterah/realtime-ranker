@@ -124,3 +124,16 @@ def test_resume_keeps_committed_offsets() -> None:
     KafkaSource(consumer, "events", partition_factory=TP)
     consumer.on_assign(consumer, [TP("events", 0)])
     assert consumer.assigned == []
+
+
+def test_rewind_happens_once_per_partition() -> None:
+    """A partition assigned again after a rebalance keeps its committed offset; a new one is
+    rewound."""
+    consumer = FakeConsumer([])
+    KafkaSource(consumer, "events", start="beginning", partition_factory=TP, offset_beginning=-2)
+    consumer.on_assign(consumer, [TP("events", 0)])
+    consumer.assigned = []
+    consumer.on_assign(consumer, [TP("events", 0)])
+    assert consumer.assigned == []
+    consumer.on_assign(consumer, [TP("events", 0), TP("events", 1)])
+    assert [p.offset for p in consumer.assigned] == [-1001, -2]

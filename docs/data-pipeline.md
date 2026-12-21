@@ -108,8 +108,10 @@ duplicates are removed when a snapshot is taken.
 **Kafka.** A `confluent_kafka.Consumer` with auto-commit off and
 `auto.offset.reset=earliest`. After a flush it synchronously commits, per
 partition, the offset after the highest one in the batch. `--from-beginning`
-or `--from-offset N` rewinds every assigned partition when the group is
-assigned, which makes a full replay one flag. Broker-reported errors are
+or `--from-offset N` rewinds each partition the first time the process is
+assigned it, which makes a full replay one flag. A partition assigned again
+after a rebalance resumes from its committed offset, so a rebalance in the
+middle of a replay does not start it over. Broker-reported errors are
 logged and skipped. Topics are created explicitly (three partitions) because
 brokers commonly disable auto-creation.
 

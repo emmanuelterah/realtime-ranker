@@ -74,7 +74,8 @@ class FileSource:
 
 
 class KafkaSource:
-    """Kafka consumer with manual commits and optional rewind on assignment."""
+    """Kafka consumer with manual commits and an optional rewind of each partition the first
+    time it is assigned."""
 
     def __init__(
         self,
@@ -90,6 +91,7 @@ class KafkaSource:
         self._start = start
         self._tp = partition_factory
         self._offset_beginning = offset_beginning
+        self._rewound: set[int] = set()
         self.exhausted = False
         consumer.subscribe([topic], on_assign=self._on_assign)
 
@@ -114,15 +116,18 @@ class KafkaSource:
         return cls(consumer, topic, start, TopicPartition, OFFSET_BEGINNING)
 
     def _on_assign(self, consumer: Any, partitions: list[Any]) -> None:
-        """On partition assignment, rewind to the requested start position, if any."""
-        if self._start is None:
+        """Rewind partitions assigned for the first time to the requested start position, if
+        any; a partition assigned again after a rebalance resumes from its committed offset."""
+        fresh = [tp for tp in partitions if tp.partition not in self._rewound]
+        if self._start is None or not fresh:
             return
         offset = self._offset_beginning if self._start == "beginning" else int(self._start)
-        for tp in partitions:
+        for tp in fresh:
             tp.offset = offset
+            self._rewound.add(tp.partition)
         get_logger().info(
             "kafka partitions rewound",
-            extra={"fields": {"topic": self._topic, "offset": self._start, "n": len(partitions)}},
+            extra={"fields": {"topic": self._topic, "offset": self._start, "n": len(fresh)}},
         )
         consumer.assign(partitions)
 
