@@ -43,9 +43,13 @@ jobs:
       - name: Alert rules
         run: make alerts
 
+      - name: Redis Cluster
+        run: make redis-cluster
+
       - name: Tests
         env:
           RANKER_REDIS_IT: redis://localhost:6379/15
+          RANKER_REDIS_CLUSTER_IT: redis://127.0.0.1:7001/0
         run: uv run pytest
 
       - name: End-to-end smoke

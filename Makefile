@@ -1,7 +1,7 @@
 .PHONY: help setup data popularity serve test test-fast lint type alerts dashboards loadtest docker-up \
 	docker-down deploy publish-artifacts \
 	ingest snapshot contracts evaluate pipeline kafka-produce kafka-ingest test-kafka \
-	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis outcomes abtest promote \
+	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis redis-cluster test-redis-cluster outcomes abtest promote \
 	als ranker-als \
 	retailrocket-fetch retailrocket-data retailrocket-ingest retailrocket-evaluate retailrocket \
 	retailrocket-tune retailrocket-seeds retailrocket-als retailrocket-diverse retailrocket-drift
@@ -42,6 +42,7 @@ help:
 	@echo "ranker-rounds - validation NDCG@10 by tree count, for choosing ranker.n_estimators"
 	@echo "features    - load the latest snapshot and events.jsonl into the online store (Redis on :6380)"
 	@echo "test-redis  - online store integration test (needs: docker compose up -d features-redis)"
+	@echo "redis-cluster / test-redis-cluster - a local three-node Redis Cluster, and the store tests on it"
 	@echo "outcomes    - click-through and conversion per model version from the offline store and SERVE_LOG"
 	@echo "abtest      - judge a canary against its plan: PLAN=plans/x.json, events and SERVE_LOG as for outcomes"
 	@echo "promote     - the promotion job, as a dry run: judge the running canary by PLAN and say what it would do"
@@ -171,6 +172,22 @@ features:
 
 test-redis:
 	RANKER_REDIS_IT=redis://localhost:6380/15 uv run pytest tests/integration/test_redis_features.py
+
+# Three Redis Cluster primaries on 127.0.0.1:7001-7003 in one container on the host network.
+redis-cluster:
+	docker rm -f ranker-redis-cluster >/dev/null 2>&1 || true
+	docker run -d --name ranker-redis-cluster --network host redis:7.4-alpine sh -c '\
+		for p in 7001 7002 7003; do mkdir -p /tmp/$$p; redis-server --port $$p \
+		--cluster-enabled yes --cluster-config-file /tmp/$$p/nodes.conf --dir /tmp/$$p \
+		--save "" --appendonly no --daemonize yes; done; sleep 1; \
+		echo yes | redis-cli --cluster create 127.0.0.1:7001 127.0.0.1:7002 127.0.0.1:7003 \
+		--cluster-replicas 0; tail -f /dev/null'
+	for i in $$(seq 1 30); do \
+		docker exec ranker-redis-cluster redis-cli -p 7001 cluster info 2>/dev/null \
+			| grep -q cluster_state:ok && exit 0; sleep 1; done; exit 1
+
+test-redis-cluster:
+	RANKER_REDIS_CLUSTER_IT=redis://127.0.0.1:7001/0 uv run pytest tests/integration/test_redis_features.py
 
 # The API's JSON request log, e.g. docker compose logs --no-log-prefix api > logs/api.jsonl
 SERVE_LOG ?= logs/api.jsonl
