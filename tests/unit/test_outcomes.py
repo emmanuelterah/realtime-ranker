@@ -354,6 +354,10 @@ async def test_writer_feeds_valid_events_to_the_tracker(tmp_path: Path) -> None:
             """Ignore heartbeats."""
             del at
 
+        async def memory_use(self) -> tuple[int, int]:
+            """No memory in use and no limit."""
+            return 0, 0
+
     rejected = REGISTRY.get_sample_value(
         "ranker_feature_writer_events_total", {"result": "rejected"}
     )

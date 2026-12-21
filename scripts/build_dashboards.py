@@ -378,6 +378,18 @@ def features_and_drift() -> dict[str, Any]:
             ],
             [
                 timeseries(
+                    "Feature store memory",
+                    "Memory the feature store's Redis uses and its maxmemory, read by the writer "
+                    "at each heartbeat. Writes are refused at the limit; FeatureStoreMemoryHigh "
+                    "warns above 85%.",
+                    Query("max(ranker_feature_store_memory_bytes)", "used"),
+                    Query("max(ranker_feature_store_maxmemory_bytes > 0)", "limit"),
+                    unit="bytes",
+                    minimum=0,
+                ),
+            ],
+            [
+                timeseries(
                     "Stable-feature PSI",
                     "PSI of each stable feature over the last closed daily window. "
                     "RankerFeatureDrift fires above 0.6.",

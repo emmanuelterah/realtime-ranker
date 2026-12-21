@@ -177,6 +177,12 @@ class RedisFeatureStore:
         """Record that the writer was alive at epoch seconds ``at``."""
         await self._client.set(self._key("heartbeat"), repr(at))
 
+    async def memory_use(self) -> tuple[int, int]:
+        """(used memory, maxmemory) of the Redis server in bytes; maxmemory 0 means no limit.
+        Raises on Redis errors."""
+        info = await self._client.info("memory")
+        return int(info["used_memory"]), int(info.get("maxmemory", 0))
+
     async def freshness(self) -> tuple[float | None, float | None]:
         """(newest event time, writer heartbeat), each ``None`` if never written. Raises on
         Redis errors."""

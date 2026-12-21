@@ -484,6 +484,73 @@
     {
       "id": 9,
       "type": "timeseries",
+      "title": "Feature store memory",
+      "description": "Memory the feature store's Redis uses and its maxmemory, read by the writer at each heartbeat. Writes are refused at the limit; FeatureStoreMemoryHigh warns above 85%.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "stacking": {
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(ranker_feature_store_memory_bytes)",
+          "legendFormat": "used",
+          "instant": false,
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(ranker_feature_store_maxmemory_bytes > 0)",
+          "legendFormat": "limit",
+          "instant": false,
+          "range": true,
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
       "title": "Stable-feature PSI",
       "description": "PSI of each stable feature over the last closed daily window. RankerFeatureDrift fires above 0.6.",
       "datasource": {
@@ -492,7 +559,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 20,
+        "y": 28,
         "w": 12,
         "h": 8
       },
@@ -542,7 +609,7 @@
       ]
     },
     {
-      "id": 10,
+      "id": 11,
       "type": "timeseries",
       "title": "Score PSI",
       "description": "RankerScoreDrift fires above 0.15.",
@@ -552,7 +619,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 20,
+        "y": 28,
         "w": 6,
         "h": 8
       },
@@ -602,7 +669,7 @@
       ]
     },
     {
-      "id": 11,
+      "id": 12,
       "type": "timeseries",
       "title": "Trending-feature PSI",
       "description": "Features that drift by construction; shown, never alerted on.",
@@ -612,7 +679,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 20,
+        "y": 28,
         "w": 6,
         "h": 8
       },
@@ -658,7 +725,7 @@
       ]
     },
     {
-      "id": 12,
+      "id": 13,
       "type": "bargauge",
       "title": "Latest PSI by stable feature",
       "description": "The last closed window, highest first.",
@@ -668,7 +735,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 28,
+        "y": 36,
         "w": 12,
         "h": 10
       },
@@ -716,7 +783,7 @@
       }
     },
     {
-      "id": 13,
+      "id": 14,
       "type": "stat",
       "title": "Drift windows closed, last 24 hours",
       "description": "One per replica per day when traffic is steady; none means no window has enough ranked requests.",
@@ -726,7 +793,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 28,
+        "y": 36,
         "w": 12,
         "h": 4
       },
@@ -763,7 +830,7 @@
       ]
     },
     {
-      "id": 14,
+      "id": 15,
       "type": "timeseries",
       "title": "Ingested events by result",
       "description": "accepted, duplicate, or a rejection reason. IngestionRejecting warns when rejections pass 1% for 15 minutes.",
@@ -773,7 +840,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 38,
+        "y": 46,
         "w": 6,
         "h": 8
       },
@@ -818,7 +885,7 @@
       ]
     },
     {
-      "id": 15,
+      "id": 16,
       "type": "timeseries",
       "title": "Ingestion event lag p99",
       "description": "Ingestion time minus event time. IngestionLagging warns above 60 s.",
@@ -828,7 +895,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 38,
+        "y": 46,
         "w": 6,
         "h": 8
       },
@@ -877,7 +944,7 @@
       ]
     },
     {
-      "id": 16,
+      "id": 17,
       "type": "timeseries",
       "title": "Ingestion flush p99",
       "description": "Writing a batch to the offline store, flushing dead letters and committing.",
@@ -887,7 +954,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 38,
+        "y": 46,
         "w": 6,
         "h": 8
       },
@@ -932,7 +999,7 @@
       ]
     },
     {
-      "id": 17,
+      "id": 18,
       "type": "stat",
       "title": "Since ingestion last polled",
       "description": "IngestionDown warns above 2 minutes.",
@@ -942,7 +1009,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 38,
+        "y": 46,
         "w": 6,
         "h": 8
       },

@@ -41,6 +41,15 @@ groups:
           summary: "No new event has reached the online store for over 90 minutes"
           description: "The writer is alive but nothing new is arriving: check the producer and the topic."
 
+      - alert: FeatureStoreMemoryHigh
+        expr: max(ranker_feature_store_memory_bytes / (ranker_feature_store_maxmemory_bytes > 0)) > 0.85
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The online feature store is above 85% of its memory limit"
+          description: "At the limit Redis refuses writes and the feature writer stops. Raise maxmemory with the container limit, or shorten RANKER_FEATURES_DEDUPE_TTL_S."
+
       - alert: ArtifactSyncFailing
         expr: time() - min by (kind) (ranker_sync_success_timestamp_seconds > 0) > 600
         for: 5m

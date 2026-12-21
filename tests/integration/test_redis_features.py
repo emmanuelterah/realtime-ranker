@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 import numpy as np
 import pytest
 import redis.asyncio as aioredis
+import redis.exceptions
 
 from ranker.online.redis_store import RedisFeatureStore
 from ranker.online.store import MemoryFeatureStore
@@ -90,4 +91,37 @@ async def test_reference_is_set_once() -> None:
     try:
         assert await store.init_ref(T0 + timedelta(days=5)) == T0.timestamp()
     finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_a_full_store_refuses_writes_and_a_replay_converges() -> None:
+    """Under noeviction a full Redis refuses writes; replaying everything once memory is
+    raised applies only the refused events and yields the features of a clean write."""
+    events = _events()
+    memory = MemoryFeatureStore(T0)
+    memory.apply_all(events)
+    store = await _store()
+    admin = aioredis.from_url(os.environ["RANKER_REDIS_IT"])
+    saved = await admin.config_get("maxmemory*")
+    try:
+        await admin.config_set("maxmemory-policy", "noeviction")
+        assert await store.apply_many(events[:120]) == 120
+        used, _ = await store.memory_use()
+        await admin.config_set("maxmemory", str(used - 1))
+        with pytest.raises(redis.exceptions.ResponseError, match="maxmemory"):
+            await store.apply_many(events)
+        assert (await store.memory_use())[1] == used - 1
+        await admin.config_set("maxmemory", "0")
+        assert await store.apply_many(events) == len(events) - 120
+        for n in range(5):
+            assert await store.user(f"u{n}") == memory.user(f"u{n}")
+        history = memory.user("u1").history  # type: ignore[union-attr]
+        state, view = await store.state(AS_OF), memory.state(AS_OF)
+        state.user_total, state.user_last = view.user_total, view.user_last
+        np.testing.assert_allclose(_rows(state, history), _rows(view, history), rtol=1e-9)
+    finally:
+        await admin.config_set("maxmemory", saved["maxmemory"])
+        await admin.config_set("maxmemory-policy", saved["maxmemory-policy"])
+        await admin.aclose()
         await store.close()

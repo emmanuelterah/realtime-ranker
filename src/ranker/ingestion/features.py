@@ -26,7 +26,7 @@ from prometheus_client import start_http_server
 
 from ranker.common.config import Settings
 from ranker.common.logging import configure_logging, get_logger
-from ranker.common.metrics import WRITER_EVENTS
+from ranker.common.metrics import FEATURE_STORE_MAXMEMORY, FEATURE_STORE_MEMORY, WRITER_EVENTS
 from ranker.ingestion.outcome_tracker import OutcomeTracker
 from ranker.ingestion.sources import FileSource, KafkaSource, Source
 from ranker.ingestion.validate import Rejection, Validator
@@ -137,9 +137,13 @@ class FeatureWriter:
         return self.stats
 
     async def _beat(self) -> None:
-        """Write a heartbeat if ``heartbeat_s`` has passed since the last one."""
+        """Write a heartbeat and read the store's memory use if ``heartbeat_s`` has passed
+        since the last one."""
         if time.monotonic() - self._beat_at >= self._heartbeat_s:
             await self._store.heartbeat(time.time())
+            used, limit = await self._store.memory_use()
+            FEATURE_STORE_MEMORY.set(used)
+            FEATURE_STORE_MAXMEMORY.set(limit)
             self._beat_at = time.monotonic()
 
     async def _write(self, messages: list[Any]) -> None:
@@ -180,6 +184,7 @@ def build_parser(cfg: Settings) -> argparse.ArgumentParser:
     parser.add_argument("--redis-url", default=cfg.features_redis_url or "redis://localhost:6379/0")
     parser.add_argument("--prefix", default=cfg.features_prefix)
     parser.add_argument("--history-len", type=int, default=cfg.retrieval_history_len)
+    parser.add_argument("--dedupe-ttl", type=int, default=cfg.features_dedupe_ttl_s)
     parser.add_argument("--bootstrap", action="store_true", help="load the latest snapshot first")
     parser.add_argument("--root", type=Path, default=cfg.offline_root)
     parser.add_argument("--snapshot", default=None)
@@ -199,12 +204,22 @@ def build_parser(cfg: Settings) -> argparse.ArgumentParser:
     return parser
 
 
+def kafka_start(*, from_beginning: bool, store_empty: bool, bootstrapped: bool) -> str | None:
+    """``"beginning"`` when the topic must be replayed: asked for, or the store is empty and
+    no snapshot fills it; ``None`` to resume from the group's committed offsets."""
+    if from_beginning or (store_empty and not bootstrapped):
+        return "beginning"
+    return None
+
+
 async def run(args: argparse.Namespace) -> WriterStats:
     """Bootstrap if asked, then write the stream."""
     client = aioredis.from_url(args.redis_url)
-    store = RedisFeatureStore(client, prefix=args.prefix, history_len=args.history_len)
+    store = RedisFeatureStore(
+        client, prefix=args.prefix, history_len=args.history_len, dedupe_ttl_s=args.dedupe_ttl
+    )
     try:
-        await store.load_ref()
+        store_empty = await store.load_ref() is None
         if args.bootstrap:
             loaded = await bootstrap(store, resolve_snapshot(args.root, args.snapshot))
             print(f"bootstrap: {loaded.applied} applied, {loaded.duplicates} already present")
@@ -212,7 +227,13 @@ async def run(args: argparse.Namespace) -> WriterStats:
         if args.mode == "file":
             source = FileSource(args.input)
         else:
-            start = "beginning" if args.from_beginning else None
+            start = kafka_start(
+                from_beginning=args.from_beginning,
+                store_empty=store_empty,
+                bootstrapped=args.bootstrap,
+            )
+            if start and not args.from_beginning:
+                get_logger().info("feature store is empty; replaying the topic from the start")
             source = KafkaSource.connect(args.bootstrap_servers, args.topic, args.group, start)
         idle = getattr(args, "idle_timeout", None)
         tracker = OutcomeTracker(

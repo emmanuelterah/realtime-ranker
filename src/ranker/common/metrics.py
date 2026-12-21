@@ -224,6 +224,16 @@ OUTCOME_ATTRIBUTION = Counter(
     ["method"],
 )
 
+FEATURE_STORE_MEMORY = Gauge(
+    "ranker_feature_store_memory_bytes",
+    "Memory the online feature store's Redis uses, as of the feature writer's last heartbeat",
+)
+
+FEATURE_STORE_MAXMEMORY = Gauge(
+    "ranker_feature_store_maxmemory_bytes",
+    "The online feature store's Redis maxmemory, 0 if unlimited, as of the writer's last heartbeat",
+)
+
 WRITER_EVENTS = Counter(
     "ranker_feature_writer_events_total",
     "Events the feature writer read from the stream by result (applied, duplicate, rejected)",

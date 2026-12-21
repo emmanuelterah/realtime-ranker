@@ -8,9 +8,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from prometheus_client import REGISTRY
 
 from helpers import impression, outcome, snapshot_from_events
-from ranker.ingestion.features import FeatureWriter, snapshot_events
+from ranker.common.metrics import FEATURE_STORE_MAXMEMORY, FEATURE_STORE_MEMORY
+from ranker.ingestion.features import FeatureWriter, kafka_start, snapshot_events
 from ranker.ingestion.sources import FileSource
 from ranker.ingestion.validate import Validator
 from ranker.online.store import MemoryFeatureStore
@@ -49,6 +51,10 @@ class FakeStore:
         """Record a heartbeat."""
         self.beats.append(at)
 
+    async def memory_use(self) -> tuple[int, int]:
+        """A fixed memory reading: 300 bytes used of 1,000."""
+        return 300, 1_000
+
 
 def _write(path: Path, rows: list[Any]) -> None:
     """Write JSON lines, passing strings through as-is."""
@@ -80,6 +86,38 @@ async def test_writer_heartbeats_at_most_once_per_interval(tmp_path: Path) -> No
     writer = FeatureWriter(FileSource(path), store, Validator(), batch_size=1, heartbeat_s=3600)  # type: ignore[arg-type]
     await writer.run()
     assert len(store.beats) == 1
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_reports_the_store_memory(tmp_path: Path) -> None:
+    """Each heartbeat sets the store's used and maximum memory gauges."""
+    path = tmp_path / "events.jsonl"
+    _write(path, EVENTS)
+    FEATURE_STORE_MEMORY.set(0)
+    FEATURE_STORE_MAXMEMORY.set(0)
+    await FeatureWriter(FileSource(path), FakeStore(), Validator()).run()  # type: ignore[arg-type]
+    used = REGISTRY.get_sample_value("ranker_feature_store_memory_bytes")
+    limit = REGISTRY.get_sample_value("ranker_feature_store_maxmemory_bytes")
+    assert (used, limit) == (300, 1_000)
+
+
+@pytest.mark.parametrize(
+    ("from_beginning", "store_empty", "bootstrapped", "expected"),
+    [
+        (False, False, False, None),
+        (False, True, False, "beginning"),
+        (False, True, True, None),
+        (True, False, False, "beginning"),
+    ],
+)
+def test_kafka_start_replays_into_an_empty_store(
+    from_beginning: bool, store_empty: bool, bootstrapped: bool, expected: str | None
+) -> None:
+    """The topic is replayed when asked, or when the store is empty and no snapshot fills it."""
+    got = kafka_start(
+        from_beginning=from_beginning, store_empty=store_empty, bootstrapped=bootstrapped
+    )
+    assert got == expected
 
 
 def test_snapshot_events_are_complete_and_ordered(tmp_path: Path) -> None:

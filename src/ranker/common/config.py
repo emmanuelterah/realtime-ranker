@@ -99,6 +99,9 @@ class Settings(BaseSettings):
     features_refresh_s: float = 30.0
     # Port of the feature writer's metrics endpoint; 0 turns it off.
     features_metrics_port: int = 0
+    # How long the writer remembers an event id to drop redeliveries; nearly all of the
+    # store's memory is these markers.
+    features_dedupe_ttl_s: int = 7 * 86_400
 
     # Outcome attribution: a view, add-to-cart or purchase of an item counts for the
     # user's latest impression of it, as a click within the click window and, for a

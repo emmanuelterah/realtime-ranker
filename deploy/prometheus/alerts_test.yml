@@ -45,6 +45,30 @@ tests:
         alertname: FeatureEventsStale
         exp_alerts: []
 
+  # A store near its limit warns after 15 minutes; one with no limit never does.
+  - interval: 1m
+    input_series:
+      - series: 'ranker_feature_store_memory_bytes{instance="writer"}'
+        values: "800x5 900x30"
+      - series: 'ranker_feature_store_maxmemory_bytes{instance="writer"}'
+        values: "1000x35"
+      - series: 'ranker_feature_store_memory_bytes{instance="unbounded"}'
+        values: "900x35"
+      - series: 'ranker_feature_store_maxmemory_bytes{instance="unbounded"}'
+        values: "0x35"
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: FeatureStoreMemoryHigh
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: FeatureStoreMemoryHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "The online feature store is above 85% of its memory limit"
+              description: "At the limit Redis refuses writes and the feature writer stops. Raise maxmemory with the container limit, or shorten RANKER_FEATURES_DEDUPE_TTL_S."
+
   # A trending feature far over the threshold is ignored; a stable one fires at once.
   - interval: 1m
     input_series:
