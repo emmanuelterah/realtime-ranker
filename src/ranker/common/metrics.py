@@ -198,6 +198,24 @@ SYNC_SUCCESS = Gauge(
     ["kind"],
 )
 
+SHIP_FILES = Counter(
+    "ranker_ship_files_total",
+    "Finished files shipped to object storage by stream and result (uploaded, failed)",
+    ["stream", "result"],
+)
+
+SHIP_SUCCESS = Gauge(
+    "ranker_ship_success_timestamp_seconds",
+    "Wall time of the last shipping pass of a stream that uploaded every finished file",
+    ["stream"],
+)
+
+SHIP_PENDING = Gauge(
+    "ranker_ship_pending_files",
+    "Finished files of a stream not yet shipped after the last pass",
+    ["stream"],
+)
+
 MODEL_INFO = Gauge(
     "ranker_model_info",
     "1 for each component and version the serving pipeline uses",

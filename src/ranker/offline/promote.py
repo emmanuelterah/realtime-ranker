@@ -2,6 +2,8 @@
 
     python -m ranker.offline.promote --plan plans/ranker-7.json --serve-log logs/api.jsonl
     python -m ranker.offline.promote --plan plans/ranker-7.json --serve-log ... --apply
+    python -m ranker.offline.promote --plan /plans/plan.json --serve-log /work/serve \
+        --events '/work/offline/events/dt=*/*.parquet' --apply --log-to-bucket
 
 Meant to run on a schedule. It refuses to judge an experiment that is not running, or
 whose share or control share differs from the plan's. A ``promote`` decision promotes the
@@ -9,7 +11,9 @@ experiment and ``stop`` stops it, both only with ``--apply``; without it the job
 what it would do. An experiment that sets parameters is never promoted by the job; it
 reports the settings to change instead. ``waiting`` and
 ``invalid`` change nothing. Every run appends one JSON line to the decision log,
-with the plan's SHA-256, the decision, its bounds and the action taken.
+with the plan's SHA-256, the decision, its bounds and the action taken; with
+``--log-to-bucket`` the same record is also stored in the bucket. A ``--serve-log``
+directory stands for every ``.jsonl`` file under it.
 """
 
 from __future__ import annotations
@@ -69,6 +73,19 @@ def record(path: Path, entry: dict[str, Any]) -> None:
         handle.write(json.dumps(entry, sort_keys=True) + "\n")
 
 
+def decision_key(bucket: Bucket, entry: dict[str, Any]) -> str:
+    """Where ``entry`` is stored in the bucket: one object per run, by experiment and time."""
+    return f"{bucket.prefix}logs/decisions/{entry['experiment']}/{entry['at']}.json"
+
+
+def serve_logs(paths: list[Path]) -> list[Path]:
+    """``paths`` with each directory replaced by the ``.jsonl`` files under it, in order."""
+    files: list[Path] = []
+    for path in paths:
+        files += sorted(path.rglob("*.jsonl")) if path.is_dir() else [path]
+    return files
+
+
 def run(
     plan: Plan,
     plan_sha: str,
@@ -111,20 +128,24 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--local", action="store_true", help="the canary on local disk")
     parser.add_argument("--apply", action="store_true", help="promote or stop for real")
     parser.add_argument("--log", type=Path, default=Path("logs/decisions.jsonl"))
+    parser.add_argument("--log-to-bucket", action="store_true", help="also store the record")
     args = parser.parse_args(argv)
+    if args.local and args.log_to_bucket:
+        parser.error("--log-to-bucket needs the bucket, not --local")
     plan, sha = load_plan(args.plan)
-    target: Target = (
-        LocalTarget(cfg) if args.local else BucketTarget(Bucket.from_settings(SyncSettings()))
-    )
+    bucket = None if args.local else Bucket.from_settings(SyncSettings())
+    target: Target = LocalTarget(cfg) if bucket is None else BucketTarget(bucket)
     windows = Windows(args.click_window, args.conversion_window)
     entry = run(
         plan,
         sha,
         target,
-        lambda p: analyse(args.events, read_serve_log(args.serve_log), p, windows),
+        lambda p: analyse(args.events, read_serve_log(serve_logs(args.serve_log)), p, windows),
         args.apply,
     )
     record(args.log, entry)
+    if args.log_to_bucket and bucket is not None:
+        bucket.put(decision_key(bucket, entry), json.dumps(entry, sort_keys=True).encode())
     print(f"{entry['experiment']}: {entry['decision']} ({entry['reason']}); {entry['action']}")
     if entry["decision"] == "refused":
         sys.exit(2)

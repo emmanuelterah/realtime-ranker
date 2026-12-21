@@ -59,6 +59,15 @@ groups:
           summary: "The {{ $labels.kind }} artifact has not been pulled from object storage for over 10 minutes"
           description: "Servers keep the last version they pulled; new publishes are not reaching them. See the 'artifact pull failed' log line of the sync sidecar."
 
+      - alert: ShippingFailing
+        expr: time() - min by (stream) (ranker_ship_success_timestamp_seconds > 0) > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Files of {{ $labels.stream }} have not all reached object storage for over 15 minutes"
+          description: "Unshipped files wait on the pod's volume and are retried every pass; the promotion job judges experiments without them. See the 'ship failed' log line of the shipper."
+
       - alert: ArtifactDataOld
         expr: time() - max by (artifact) (ranker_artifact_data_timestamp_seconds) > 7 * 86400
         for: 1h

@@ -165,6 +165,26 @@ tests:
               summary: "The ranker artifact has not been pulled from object storage for over 10 minutes"
               description: "Servers keep the last version they pulled; new publishes are not reaching them. See the 'artifact pull failed' log line of the sync sidecar."
 
+  # Serve-log shipping stops succeeding at 5 minutes: the last success is over 15 minutes
+  # old from minute 21, and the alert fires 5 minutes later.
+  - interval: 1m
+    input_series:
+      - series: 'ranker_ship_success_timestamp_seconds{instance="api-1",stream="logs_serve"}'
+        values: "0+60x5 300x25"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: ShippingFailing
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: ShippingFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              stream: logs_serve
+            exp_annotations:
+              summary: "Files of logs_serve have not all reached object storage for over 15 minutes"
+              description: "Unshipped files wait on the pod's volume and are retried every pass; the promotion job judges experiments without them. See the 'ship failed' log line of the shipper."
+
   # Impressions stop at 10 minutes while events and requests continue: the 15-minute
   # rate is 0 from minute 24, and the alert fires 15 minutes later.
   - interval: 1m

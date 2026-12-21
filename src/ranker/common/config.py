@@ -115,6 +115,12 @@ class Settings(BaseSettings):
     request_timeout_ms: int = 50
     # Concurrent /v1/recommend requests before new ones get a 429.
     max_inflight: int = 256
+    # Directory for request-log segments (recommend records only), shipped to object storage
+    # for the promotion job; empty writes none.
+    serve_log_dir: str = ""
+    # A segment is finished after this many seconds or bytes.
+    serve_log_segment_s: float = 300.0
+    serve_log_segment_bytes: int = 64 * 1024 * 1024
     # Salt for hashing user ids in request logs.
     log_user_salt: str = "ranker"
 

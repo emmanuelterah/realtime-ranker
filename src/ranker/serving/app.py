@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import socket
 import time
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request, Response
@@ -16,7 +18,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from ranker import __version__
 from ranker.common.canary import CanarySpec
 from ranker.common.config import Settings
-from ranker.common.logging import configure_logging, get_logger
+from ranker.common.logging import SegmentHandler, configure_logging, flush_logging, get_logger
 from ranker.common.metrics import (
     ARTIFACT_DATA_TIME,
     CACHE_EVENTS,
@@ -295,8 +297,8 @@ def install_canary(application: FastAPI, canary: Canary | None) -> None:
 
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-    """Load the artifacts and cache, start feature refresh and hot reload; stop them and
-    close the cache on shutdown."""
+    """Load the artifacts and cache, start feature refresh and hot reload; stop them, close
+    the cache and finish the open request-log segment on shutdown."""
     cfg: Settings = application.state.settings
     cache = build_cache(cfg)
     application.state.online = None
@@ -358,6 +360,10 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         await cache.close()
         if online is not None:
             await online.close()
+        segments = application.state.segments
+        if segments is not None:
+            flush_logging()
+            segments.close()
 
 
 def load_ranker(
@@ -390,9 +396,20 @@ def load_ranker(
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the FastAPI application."""
     cfg = settings or Settings()
-    configure_logging(cfg.log_level)
+    segments = (
+        SegmentHandler(
+            Path(cfg.serve_log_dir),
+            socket.gethostname(),
+            max_age_s=cfg.serve_log_segment_s,
+            max_bytes=cfg.serve_log_segment_bytes,
+        )
+        if cfg.serve_log_dir
+        else None
+    )
+    configure_logging(cfg.log_level, segments)
     application = FastAPI(title="realtime-ranker", version=__version__, lifespan=lifespan)
     application.state.settings = cfg
+    application.state.segments = segments
     application.add_middleware(
         ObserveMiddleware, max_inflight=cfg.max_inflight, shed_paths=(RECOMMEND_PATH,)
     )

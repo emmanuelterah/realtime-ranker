@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -116,6 +117,25 @@ class Bucket:
                 return False
             raise
         return True
+
+    def listing(self, sub: str) -> dict[str, tuple[int, datetime]]:
+        """Every object under ``prefix + sub``: key -> (size, last modified)."""
+        found: dict[str, tuple[int, datetime]] = {}
+        pages = self.client.get_paginator("list_objects_v2").paginate(
+            Bucket=self.name, Prefix=f"{self.prefix}{sub}"
+        )
+        for page in pages:
+            for obj in page.get("Contents", []):
+                found[obj["Key"]] = (obj["Size"], obj["LastModified"])
+        return found
+
+    def upload_to(self, path: Path, key: str) -> None:
+        """Store the file at ``path`` under ``key``."""
+        self.client.upload_file(str(path), self.name, key)
+
+    def download_from(self, key: str, dest: Path) -> None:
+        """Write the object at ``key`` to ``dest``."""
+        self.client.download_file(self.name, key, os.fspath(dest))
 
     def upload(self, path: Path, sha: str) -> None:
         """Store the file at ``path`` as the blob ``sha``."""
