@@ -135,13 +135,21 @@ On its first start the writer finds the store empty and replays the topic from
 its oldest retained event; after that it resumes from its consumer group's
 offsets. If the volume is lost, the next start replays again. The writer
 reports Redis memory at each heartbeat, and `FeatureStoreMemoryHigh` warns at
-85% of `maxmemory`. Nearly all of the memory is one dedupe marker per event in
-the last `RANKER_FEATURES_DEDUPE_TTL_S` seconds (seven days by default), about
-129 bytes each, so size `maxmemory` from the event rate. Keep it at most half
+85% of `maxmemory`. Nearly all of the memory is dedupe markers for the events
+in the last `RANKER_FEATURES_DEDUPE_TTL_S` seconds (seven days by default),
+about 157 bytes per event on RetailRocket, so size `maxmemory` from the event
+rate. Keep it at most half
 the container limit: an append-only file rewrite forks Redis and can copy
 every page. The writer has no liveness probe: a restart cannot fix a Kafka
 or Redis outage, and `FeatureWriterDown` pages when its heartbeat stops. Its
 metrics are on port 9101, covered by its `prometheus.io` annotations.
+
+When one Redis is not enough, point the store at a Redis Cluster, such as a
+managed one with cluster mode on: put a node's URL in `ranker-features` as
+`RANKER_FEATURES_REDIS_URL`, and set `RANKER_FEATURES_REDIS_CLUSTER: "true"`
+in `feature-writer-config` and `ranker-config`. The store's keys are laid out
+for it ([Redis Cluster](../../docs/features.md#redis-cluster)). The
+StatefulSet and its NetworkPolicy are then not needed.
 
 ## Scheduled promotion
 
@@ -227,8 +235,9 @@ PodMonitor or a second scrape job.
   the API before exposing the service outside the cluster.
 - **The cache Redis and Kafka.** The manifests expect the cache at
   `redis.ranker.svc.cluster.local` and Kafka at the address in
-  `online-features/writer-config.yaml` and `promotion/ingester-config.yaml`. In production, use managed, highly
-  available services. The feature store's single Redis pod could be swapped
-  for one by changing the URL in the `ranker-features` secret.
+  `online-features/writer-config.yaml` and `promotion/ingester-config.yaml`.
+  In production, use managed, highly available services. The feature
+  store's single Redis pod can be swapped for one, standalone or a cluster,
+  as described under [Online features](#online-features).
 - **Load-tested resource limits.** The requests and limits are a starting
   point; set them from a load test on your nodes.

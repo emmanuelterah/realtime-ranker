@@ -53,6 +53,8 @@ rebuild. The ranker also needs item popularity that changes during the day.
 - No quality gain is measurable on synthetic data, whose users and items do
   not change over time.
 - Counters must be rebuilt within about 900 days of the reference instant.
-- The store needs one Redis instance (no Cluster) and a writer process. Both
-  run in Docker Compose, and in Kubernetes since
-  [ADR 0031](0031-online-features-in-kubernetes.md).
+- The store needed one Redis instance and a writer process. Both run in
+  Docker Compose, and in Kubernetes since
+  [ADR 0031](0031-online-features-in-kubernetes.md). Since
+  [ADR 0033](0033-redis-cluster-layout.md) the store also runs on a Redis
+  Cluster.

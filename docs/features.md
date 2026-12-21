@@ -72,29 +72,39 @@ the wrong answer when events arrive out of order.
 ## The Redis layout
 
 ```
-feat:ref                    reference instant
-feat:t:<table>              hash, item -> referenced counter (9 tables)
-feat:first_seen             hash, item -> first event time
-feat:newest                 time of the newest event applied
-feat:heartbeat              wall time of the writer's last poll, every 10 s
-feat:u:<user>:h             sorted set of the last 20 positives, score = event time
-feat:u:<user>               hash: total, last
-feat:seen:<event_id>        dedupe marker, 7-day TTL
+feat:ref                         reference instant
+feat:shards                      number of item shards (256), fixed when the store is made
+feat:heartbeat                   wall time of the writer's last poll, every 10 s
+feat:{i<k>}:t:<table>            hash, item -> referenced counter (9 tables per shard)
+feat:{i<k>}:first_seen           hash, item -> first event time
+feat:{i<k>}:newest               time of the newest event applied to shard k
+feat:{i<k>}:seen:<event_id>      dedupe marker of the item update, 7-day TTL
+feat:{u:<user>}:h                sorted set of the last 20 positives, score = event time
+feat:{u:<user>}:a                hash: total, last
+feat:{u:<user>}:seen:<event_id>  dedupe marker of the user update, 7-day TTL
 ```
 
-One Lua script applies an event atomically. It sets the dedupe marker (or
-returns if it already exists), lowers `first_seen` and raises `newest` if
-needed, adds the
-positive to the user's sorted set and trims it to 20, updates `total` and
-`last`, and adds each counter delta. Python computes the deltas, so the script
-does no floating-point work beyond the additions.
+An item lives in shard `crc32(item) % 256`. The part in braces is a Redis
+Cluster hash tag: keys with the same tag hash to the same slot, so they live
+on the same node. Every key one script touches shares a tag, which is what
+lets the store run on a Redis Cluster as well as on one instance
+([below](#redis-cluster)).
+
+An event is applied as two Lua scripts, each atomic. The item update sets its
+dedupe marker (or returns if it already exists), lowers `first_seen` and
+raises `newest` if needed, and adds each counter delta. For a positive event
+the user update sets its own marker, adds the positive to the user's sorted
+set and trims it to 20, and updates `total` and `last`. Each has its own
+marker, so each is idempotent on its own: a writer that dies between the two
+applies only the missing one when the event is redelivered. Python computes
+the deltas, so the scripts do no floating-point work beyond the additions.
 
 History is a sorted set scored by event time, not a list. A late event lands
 in the right place instead of at the head. Members are `event_id␟item_id`, so
 ties at the same timestamp order by event id, matching the offline query's
 `ORDER BY ts DESC, event_id DESC`.
 
-Because increments commute and redeliveries are dropped by the marker, the
+Because increments commute and redeliveries are dropped by the markers, the
 writer can run with at-least-once delivery, and two writers can share a
 topic. A redelivery older than the 7-day marker TTL would be counted twice;
 that is the window within which the stream must not replay.
@@ -104,8 +114,8 @@ that is the window within which the stream must not replay.
 The serving process already talks to Redis for the result cache, through the
 same async client, timeout and circuit breaker. A user read is two commands in
 one pipeline: about 0.3 ms at p50 locally. Item aggregates are read in bulk
-off the request path; for the 400-item synthetic catalog a full read takes
-about 21 ms.
+off the request path; for the 400-item synthetic catalog a full read took
+about 21 ms with the earlier single-instance layout.
 
 I considered three alternatives:
 
@@ -292,26 +302,29 @@ I have not run the writer against a Kafka cluster in Kubernetes.
 
 ### Sizing
 
-I loaded the whole RetailRocket snapshot (1,683,829 events, 17,370 users,
-4,174 items) into an empty Redis 7.0 with the writer's `--bootstrap` and read
-`INFO memory`, then deleted every dedupe marker and read it again:
+I loaded the whole RetailRocket snapshot (1,683,829 events, of which 185,455
+positive, for 17,370 users and 4,174 items) into an empty Redis 7.0 with the
+writer's `--bootstrap` and read `INFO memory`, then deleted the user markers,
+then the item markers, reading it after each:
 
 | | Memory |
 |---|---:|
-| Everything | 234.7 MB |
-| Dedupe markers, one per event | 217.0 MB, 128.9 bytes each |
-| User histories and totals, item tables | 17.7 MB |
+| Everything | 280.0 MB |
+| Item dedupe markers, one per event | 244.0 MB, 144.9 bytes each |
+| User dedupe markers, one per positive event | about 20 MB |
+| User histories and totals, item tables | about 15 MB |
 
 Nearly all of the store is dedupe markers, so memory follows the number of
-events in the dedupe window, not the number of users or items. At about
-129 bytes per event, a 1 GiB `maxmemory` holds a seven-day window of about
-8 million events with this many users, roughly 13 events per second
-sustained. A busier stream needs either more memory or a shorter
+events in the dedupe window, not the number of users or items. With this mix
+of events, about 157 bytes per event, a 1 GiB `maxmemory` holds a seven-day
+window of about 6.7 million events, roughly 11 events per second sustained. A
+busier stream needs more memory, a Redis Cluster, or a shorter
 `RANKER_FEATURES_DEDUPE_TTL_S`. The window has to cover the longest
 redelivery: one uncommitted batch after a writer restart, or the overlap
-between a snapshot and the stream when bootstrapping. A day is enough for
-the first. The append-only file was 131 MB on disk, and the writer process
-peaked at 422 MB resident during the 69-second load.
+between a snapshot and the stream when bootstrapping. A day is enough for the
+first. With the earlier single-instance layout (one marker per event,
+128.9 bytes, 234.7 MB in all), the append-only file was 131 MB on disk and the
+writer process peaked at 422 MB resident during a 69-second load.
 
 `maxmemory` is half the container's memory limit. An append-only file
 rewrite forks Redis, and every page written during the rewrite is copied, so
@@ -321,8 +334,8 @@ change sets `maxmemory` above half the limit.
 ### When the store is full or restarts
 
 Under `noeviction`, Redis refuses writes once `maxmemory` is reached. Each
-event is one Lua script, and Redis refuses a script at its first write, so
-an event is applied whole or not at all. The writer raises on the refused
+update of an event is one Lua script, and Redis refuses a script at its first
+write, so an update is applied whole or not at all. The writer raises on the refused
 batch without committing its offsets and exits; Kubernetes restarts it, and
 it fails again until memory is raised. Features stop moving but serving is
 unaffected, exactly as when the writer is down. An integration test fills a
@@ -333,8 +346,8 @@ that features and histories equal a clean write's. The writer reports
 warns at 85%, before the writer stops
 ([Monitoring](monitoring.md#alert-rules)).
 
-To check recovery from a killed Redis pod, I loaded the snapshot into two
-stores. One loaded cleanly. For the other, I sent `SIGKILL` to Redis 35
+To check recovery from a killed Redis pod, with the earlier single-instance
+layout, I loaded the snapshot into two stores. One loaded cleanly. For the other, I sent `SIGKILL` to Redis 35
 seconds into the load, restarted it from its append-only file (0.93 s; 810,447
 events had survived), and ran the load again: it applied the remaining
 873,382 events and skipped the rest as duplicates. A fingerprint over every
@@ -361,15 +374,111 @@ this machine's local disk. I kept `everysec`: the store is derived data, the
 loss needs a node crash and is a second of events, and on network volumes,
 which I have not measured, `always` would cost more.
 
+## Redis Cluster
+
+One Redis holds everything, and memory follows the event rate. Past what one
+instance holds, the store has to spread over several. Redis Cluster does that
+by hashing each key to one of 16,384 slots owned by different nodes, with
+one rule that mattered here: a Lua script may only touch keys in one slot.
+The original script touched the event's marker, the user's keys and nine
+global item tables, which hash to slots all over the cluster.
+
+**The layout.** User keys carry the user as a hash tag, `{u:<user>}`, so a
+user's history, totals and markers share a slot. Item tables are split into
+shards by `crc32(item)`, each shard a tag of its own, `{i<k>}`, holding that
+shard's nine tables, `first_seen`, `newest` and markers. An event became two
+scripts, one per slot, each with its own marker, as described in
+[the layout](#the-redis-layout). The same layout runs on one instance, so
+there is one code path; `RANKER_FEATURES_REDIS_CLUSTER=true` only picks the
+cluster client, which routes each command to the node that owns its slot.
+The shard count is written to the store when it is made, and readers take it
+from there, so a reader cannot use a different count from the writer.
+
+Scripts are loaded on every node with `SCRIPT LOAD` and run with `EVALSHA`,
+because the cluster client's pipeline does not load them; I found that by
+running against a real cluster. A node that restarts forgets its scripts, so
+a write that gets `NOSCRIPT` loads them again and retries once.
+`memory_use` reports the primary closest to its limit, so
+`FeatureStoreMemoryHigh` warns before any node fills.
+
+**How many shards.** Each shard is one slot, so the shard count decides how
+evenly item data and markers spread over the nodes. Demand is skewed: a few
+items carry many events. I computed each node's share of RetailRocket events
+for equal slot ranges, as `redis-cli --cluster create` assigns them, and then
+measured on a three-node cluster:
+
+| Shards | 3 nodes: largest share against the mean | 6 nodes | Measured on 3 nodes (MB per node) |
+|---:|---:|---:|---|
+| 16 | 1.30 | 1.95 (one node empty) | 123.5, 135.4, 66.4 |
+| 64 | 1.18 | 1.68 | |
+| 256 | 1.12 | 1.15 | 120.6, 103.0, 110.3 |
+
+The measured split matches the computed one. I chose 256: the cost is a
+bulk item read of 2,560 hashes instead of 9, which adds 25 to 45 ms to a
+read that runs every 30 seconds, off the request path.
+
+**Measured** on the RetailRocket snapshot, loaded with `--bootstrap` into
+Redis 7.0 without persistence, with the three cluster nodes on the same
+two-core machine:
+
+| Store | Memory | Load | Bulk item read, p50 | User read, p50 / p99 |
+|---|---:|---:|---:|---:|
+| Earlier layout, one instance | 234.6 MB | 60.6 s | 213 ms | 0.12 / 0.19 ms |
+| Sharded, 16 shards, one instance | 279.7 MB | 62.8 s | 212 ms | 0.13 / 0.26 ms |
+| Sharded, 256 shards, one instance | 280.0 MB | 56.2 s | 237 ms | 0.12 / 0.19 ms |
+| Sharded, 16 shards, 3-node cluster | 318.5 MB | 64.8 s | 206 ms | 0.15 / 0.24 ms |
+| Sharded, 256 shards, 3-node cluster | 327.2 MB | 63.6 s | 251 ms | 0.17 / 0.34 ms |
+
+User reads are over 2,000 users with history, bulk reads over 15 reads.
+The sharded layout costs 19% more memory on one instance: 20 MB of markers
+for the user updates of the 185,455 positive events, and longer item marker
+keys (144.9 bytes each against 128.9). A cluster adds 39 to 47 MB more,
+most likely the per-key slot bookkeeping of cluster mode; I did not break it
+down. Load time is set by the single Python
+writer, so it barely moves; with all nodes on one machine these numbers show
+that the cluster works and what the layout costs, not how far it scales.
+
+Integration tests run the same checks against a single Redis and a
+three-node cluster: shuffled writes give exactly the features and histories
+of in-order writes to the memory store, redeliveries apply nothing, the
+reference is set once, scripts lost by the servers are reloaded, every
+primary holds item shards, and a store of the earlier layout is refused.
+
+**Upgrading.** A store written by the earlier layout has a reference but no
+shard count. Readers and the writer refuse it with `StoreLayoutError`, and
+serving falls back to artifact features. To move, set a new
+`RANKER_FEATURES_PREFIX` on the writer and the API: the writer finds an empty
+store and replays the topic, or bootstraps from a snapshot, then delete the
+old prefix's keys.
+
+**Alternatives I rejected.**
+
+- **Client-side sharding over independent instances.** The client would
+  choose the instance, which works without Redis Cluster, but every client
+  needs the same instance list, and moving data when an instance is added
+  is mine to write. Cluster does both.
+- **A proxy (twemproxy, Envoy).** Proxies route single-key commands but do
+  not run multi-key Lua scripts.
+- **One key per item instead of shard hashes.** It spreads perfectly, but
+  the bulk read would fetch tens of thousands of keys, and finding them needs
+  a scan.
+- **No user marker, making the user update idempotent instead.** Adding to
+  the sorted set and raising `last` are idempotent; incrementing `total` is
+  not.
+
+**Not covered.** I ran no replicas, so failover is untested, and I did not
+move slots between nodes while writing. During a slot migration Redis
+answers with redirections that the client follows for single commands; how
+its pipeline handles them for scripts is untested.
+
 ## Limitations
 
 - **Item aggregates can be 30 seconds old.** That is the refresh interval;
   user aggregates are read per request.
 - **The result cache still holds results for 5 minutes.** Lower
   `RANKER_CACHE_TTL_S` if freshness matters more than cache hits.
-- **Single Redis instance.** The Lua script touches keys in several hash
-  slots, so the store does not run on Redis Cluster as written. Hash tags per
-  user would fix the user keys; the item tables would need sharding by item.
+- **Redis Cluster without failover or resharding tests.** See
+  [Redis Cluster](#redis-cluster).
 - **One Redis pod in Kubernetes.** A node failure takes the store away until
   the pod is rescheduled and its volume reattached; serving falls back to
   artifact features meanwhile. A replica with Sentinel, or a managed Redis,

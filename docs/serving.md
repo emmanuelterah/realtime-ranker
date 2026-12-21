@@ -687,6 +687,8 @@ The fix is more workers or replicas; the HPA in `deploy/k8s` scales on CPU.
 | `RANKER_SERVE_LOG_SEGMENT_S` | `300` | A segment is finished after this many seconds |
 | `RANKER_SERVE_LOG_SEGMENT_BYTES` | `67108864` | A segment is finished after this many bytes |
 | `RANKER_FEATURES_REDIS_URL` | empty | Online feature store; empty means artifact features only |
+| `RANKER_FEATURES_REDIS_CLUSTER` | `false` | The feature store URL names a node of a Redis Cluster |
+| `RANKER_FEATURES_ITEM_SHARDS` | `256` | Feature writer: item shards of a new store, the unit spread over cluster nodes ([Redis Cluster](features.md#redis-cluster)) |
 | `RANKER_FEATURES_PREFIX` | `feat` | Key prefix in the feature store |
 | `RANKER_FEATURES_TIMEOUT_MS` | `5` | Timeout for the per-request user read |
 | `RANKER_FEATURES_REFRESH_S` | `30` | Seconds between reads of all item aggregates |

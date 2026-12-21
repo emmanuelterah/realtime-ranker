@@ -248,6 +248,7 @@ the consequences.
 | Position-weighted, item-space history in the user tower | [ADR 0030](adr/0030-user-tower-options.md) |
 | The online feature store in Kubernetes: one persistent Redis, one writer, replay into an empty store | [ADR 0031](adr/0031-online-features-in-kubernetes.md) |
 | Scheduled promotion: request-log segments and event files shipped to the bucket, judged by a CronJob | [ADR 0032](adr/0032-scheduled-promotion.md) |
+| A feature-store layout for Redis Cluster: hash-tagged users, item shards, two scripts per event | [ADR 0033](adr/0033-redis-cluster-layout.md) |
 
 ## 8. Testing
 
@@ -281,5 +282,4 @@ evaluation harness were shaped so each can be added without changing the API.
 
 | Piece | Purpose |
 |---|---|
-| Redis Cluster support | Hash-tagged user keys and item tables sharded by item, so the feature store can outgrow one instance |
 | A stronger two-tower model | Item features beyond id and category, and an attention-based sequence model; with position-weighted, item-space history it is level with ALS on RetailRocket Recall@100, short of the 10% lead the gate asks for |
