@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
+from typing import Any
 
 import numpy as np
 
@@ -36,7 +37,12 @@ class Vocab:
 
 @dataclass(frozen=True)
 class UserTowerWeights:
-    """Weights of the user tower, as exported from training."""
+    """Weights of the user tower, as exported from training.
+
+    The last three are optional: ``position_logits`` pools history with learned weights
+    per position, ``history_vectors`` pools the item tower's vectors instead of the
+    id embedding, and ``residual`` adds the pooled history to the output.
+    """
 
     item_emb: np.ndarray
     surface_emb: np.ndarray
@@ -46,6 +52,19 @@ class UserTowerWeights:
     b1: np.ndarray
     w2: np.ndarray
     b2: np.ndarray
+    position_logits: np.ndarray | None = None
+    history_vectors: np.ndarray | None = None
+    residual: np.ndarray | None = None
+
+    def arrays(self) -> dict[str, Any]:
+        """The weights to save, by name; optional ones only if set."""
+        out = {f.name: getattr(self, f.name) for f in fields(self)}
+        return {k: v for k, v in out.items() if v is not None}
+
+    @classmethod
+    def from_arrays(cls, arrays: dict[str, np.ndarray]) -> UserTowerWeights:
+        """Weights from saved arrays; optional ones missing from older artifacts are None."""
+        return cls(**{f.name: arrays[f.name] for f in fields(cls) if f.name in arrays})
 
 
 def l2_normalize(x: np.ndarray) -> np.ndarray:
@@ -79,13 +98,22 @@ class UserTower:
     def forward(
         self, history: Sequence[int], surface: str | None, locale: str | None, device: str | None
     ) -> np.ndarray:
-        """User vector for item-index ``history`` and context."""
+        """User vector for item-index ``history`` (most recent first) and context."""
         w = self.w
+        table = w.history_vectors if w.history_vectors is not None else w.item_emb
+        if w.position_logits is not None:
+            history = history[: len(w.position_logits)]
         if history:
-            pooled = w.item_emb[np.asarray(history, dtype=np.int64)].mean(axis=0)
+            vectors = table[np.asarray(history, dtype=np.int64)]
+            if w.position_logits is not None:
+                logits = w.position_logits[: len(history)].astype(np.float64)
+                weights = np.exp(logits - logits.max())
+                pooled = (weights / weights.sum()).astype(np.float32) @ vectors
+            else:
+                pooled = vectors.mean(axis=0)
             has_history = 1.0
         else:
-            pooled = np.zeros(w.item_emb.shape[1], dtype=np.float32)
+            pooled = np.zeros(table.shape[1], dtype=np.float32)
             has_history = 0.0
         x = np.concatenate(
             [
@@ -97,4 +125,7 @@ class UserTower:
             ]
         ).astype(np.float32)
         h = np.maximum(x @ w.w1 + w.b1, 0.0)
-        return l2_normalize(h @ w.w2 + w.b2)
+        out = h @ w.w2 + w.b2
+        if w.residual is not None:
+            out = out + w.residual[0] * pooled
+        return l2_normalize(out)

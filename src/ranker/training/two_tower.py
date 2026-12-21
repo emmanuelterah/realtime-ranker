@@ -1,7 +1,11 @@
 """Two-tower retrieval model: training in PyTorch, inference through ``ranker.retrieval``.
 
 Loss: sampled softmax over in-batch items with logQ correction (Yi et al., 2019),
-plus one ANN-mined hard negative per example from ``hard_negative_start_epoch``.
+plus one ANN-mined hard negative per example from ``hard_negative_start_epoch``; or,
+with ``softmax: full``, softmax over every item. The user tower pools history by mean
+or by learned position weights, over item-id embeddings or over the item tower's own
+vectors, optionally added back to its output (``pooling``, ``history_space``,
+``residual``).
 """
 
 from __future__ import annotations
@@ -45,9 +49,12 @@ class Examples:
 class TwoTowerNet(nn.Module):
     """User and item towers sharing the item-id embedding."""
 
-    def __init__(self, cfg: TwoTowerConfig, vocabs: Vocabs) -> None:
-        """Create embeddings and MLPs sized from the vocabularies."""
+    def __init__(self, cfg: TwoTowerConfig, vocabs: Vocabs, token_categories: torch.Tensor) -> None:
+        """Create embeddings and MLPs sized from the vocabularies; ``token_categories`` is
+        the category index of each item token, for item-space history."""
         super().__init__()
+        self.cfg = cfg
+        self.token_categories: torch.Tensor = token_categories
         self.item_emb = nn.Embedding(len(vocabs.items), cfg.id_dim, padding_idx=UNKNOWN)
         self.category_emb = nn.Embedding(len(vocabs.categories), cfg.id_dim)
         self.surface_emb = nn.Embedding(len(vocabs.surfaces), cfg.context_dim)
@@ -56,8 +63,13 @@ class TwoTowerNet(nn.Module):
         self.item_mlp = nn.Sequential(
             nn.Linear(2 * cfg.id_dim, cfg.hidden), nn.ReLU(), nn.Linear(cfg.hidden, cfg.dim)
         )
-        self.user_l1 = nn.Linear(cfg.id_dim + 3 * cfg.context_dim + 1, cfg.hidden)
+        pooled_dim = cfg.dim if cfg.history_space == "item" else cfg.id_dim
+        self.user_l1 = nn.Linear(pooled_dim + 3 * cfg.context_dim + 1, cfg.hidden)
         self.user_l2 = nn.Linear(cfg.hidden, cfg.dim)
+        self.position_logits = (
+            nn.Parameter(torch.zeros(cfg.history_len)) if cfg.pooling == "position" else None
+        )
+        self.residual = nn.Parameter(torch.ones(1)) if cfg.residual else None
 
     def forward(
         self,
@@ -81,10 +93,19 @@ class TwoTowerNet(nn.Module):
         locale: torch.Tensor,
         device: torch.Tensor,
     ) -> torch.Tensor:
-        """Unit user vectors from padded history and context."""
+        """Unit user vectors from padded history (most recent first) and context."""
         mask = (history != UNKNOWN).float()
         count = mask.sum(dim=1, keepdim=True)
-        pooled = (self.item_emb(history) * mask.unsqueeze(-1)).sum(dim=1) / count.clamp(min=1.0)
+        if self.cfg.history_space == "item":
+            vectors = self.history_table()[history]
+        else:
+            vectors = self.item_emb(history)
+        if self.position_logits is not None:
+            logits = self.position_logits[: history.shape[1]].unsqueeze(0).expand_as(mask)
+            weights = torch.softmax(logits.masked_fill(mask == 0, -1e9), dim=1) * mask
+        else:
+            weights = mask / count.clamp(min=1.0)
+        pooled = (vectors * weights.unsqueeze(-1)).sum(dim=1)
         x = torch.cat(
             [
                 pooled,
@@ -95,7 +116,16 @@ class TwoTowerNet(nn.Module):
             ],
             dim=-1,
         )
-        return F.normalize(self.user_l2(F.relu(self.user_l1(x))), dim=-1)
+        out = self.user_l2(F.relu(self.user_l1(x)))
+        if self.residual is not None:
+            out = out + self.residual * pooled
+        return F.normalize(out, dim=-1)
+
+    def history_table(self) -> torch.Tensor:
+        """The item tower's unit vector for every item token (row 0, unknown, is zero)."""
+        tokens = torch.arange(len(self.token_categories))
+        table = self.items(tokens, self.token_categories)
+        return table * (tokens != UNKNOWN).float().unsqueeze(-1)
 
     def export_user_tower(self) -> UserTowerWeights:
         """User-tower weights as float32 NumPy arrays (Linear weights transposed)."""
@@ -113,6 +143,9 @@ class TwoTowerNet(nn.Module):
             b1=a(self.user_l1.bias),
             w2=a(self.user_l2.weight.T),
             b2=a(self.user_l2.bias),
+            position_logits=None if self.position_logits is None else a(self.position_logits),
+            history_vectors=(a(self.history_table()) if self.cfg.history_space == "item" else None),
+            residual=None if self.residual is None else a(self.residual),
         )
 
 
@@ -214,6 +247,12 @@ def _item_inputs(
     return tokens, cats
 
 
+def _token_categories(vocabs: Vocabs, categories: dict[str, str]) -> torch.Tensor:
+    """The category index of every item token, 0 for the reserved row."""
+    cats = [UNKNOWN] + [vocabs.categories.index(categories.get(t)) for t in vocabs.items.tokens]
+    return torch.tensor(cats, dtype=torch.int64)
+
+
 def _mine_hard_negatives(
     net: TwoTowerNet, ex: Examples, items: ItemInputs, cfg: TwoTowerConfig, rng: random.Random
 ) -> np.ndarray:
@@ -274,10 +313,13 @@ class _Trainer:
         ]
 
     def batch_loss(self, idx: torch.Tensor, hard: torch.Tensor | None) -> torch.Tensor:
-        """Sampled-softmax loss for the examples at ``idx``."""
+        """Sampled-softmax (or full-softmax) loss for the examples at ``idx``."""
         cfg, tokens, cats = self.cfg, self.items.tokens, self.items.categories
         history, surface, locale, device, target = (c[idx] for c in self.columns)
         users = self.net.users(history, surface, locale, device)
+        if cfg.softmax == "full":
+            every = self.net.items(tokens, cats)
+            return F.cross_entropy(users @ every.T / cfg.temperature, target)
         positives = self.net.items(tokens[target], cats[target])
         logits = users @ positives.T / cfg.temperature - self.log_q[target].unsqueeze(0)
         same = (target.unsqueeze(0) == target.unsqueeze(1)) & ~torch.eye(
@@ -324,7 +366,8 @@ def train(
     with _deterministic(cfg.threads):
         torch.manual_seed(cfg.seed)
         rng = random.Random(cfg.seed)
-        trainer = _Trainer(TwoTowerNet(cfg, vocabs), ex, items, cfg)
+        net = TwoTowerNet(cfg, vocabs, _token_categories(vocabs, categories))
+        trainer = _Trainer(net, ex, items, cfg)
         gen = torch.Generator().manual_seed(cfg.seed)
         losses: list[float] = []
         for epoch in range(cfg.epochs):

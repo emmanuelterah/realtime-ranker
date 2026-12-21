@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import shutil
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -122,7 +122,7 @@ class RetrievalArtifact:
         )
         np.save(tmp / "item_vectors.npy", self.item_vectors.astype(np.float32))
         faiss.write_index(self.index, str(tmp / "index.faiss"))
-        np.savez(tmp / "user_tower.npz", **{f.name: getattr(t.w, f.name) for f in fields(t.w)})
+        np.savez(tmp / "user_tower.npz", **t.w.arrays())
         self.histories.save(tmp / "histories.npz")
         self.manifest = publish(
             tmp,
@@ -165,7 +165,7 @@ def load(directory: Path, ef_search: int = 128) -> RetrievalArtifact:
 
     vocab = json.loads((directory / "vocab.json").read_text(encoding="utf-8"))
     with np.load(directory / "user_tower.npz") as z:
-        weights = UserTowerWeights(**{f.name: z[f.name] for f in fields(UserTowerWeights)})
+        weights = UserTowerWeights.from_arrays({name: z[name] for name in z.files})
     histories = Histories.load(directory / "histories.npz")
     index = faiss.read_index(str(directory / "index.faiss"))
     faiss.ParameterSpace().set_index_parameter(index, "efSearch", ef_search)

@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+from ranker.retrieval.artifact import load
+from ranker.retrieval.tower import UserTowerWeights
 from ranker.training.build_retrieval import check_parity
 from ranker.training.config import TwoTowerConfig
 from ranker.training.dataset import EvalRequest
@@ -87,6 +91,51 @@ def test_numpy_tower_matches_torch() -> None:
     """The exported NumPy user tower reproduces the torch user tower."""
     result = train(_events(), _catalog(), {}, CFG)
     assert check_parity(result, to_artifact(result, CFG, "v", {})) < 1e-5
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"pooling": "position"},
+        {"history_space": "item"},
+        {"history_space": "item", "residual": True},
+        {"pooling": "position", "history_space": "item", "residual": True, "softmax": "full"},
+    ],
+)
+def test_numpy_tower_matches_torch_for_every_tower_option(
+    options: dict[str, object], tmp_path: Path
+) -> None:
+    """Each pooling, history-space and residual option exports a NumPy tower that matches
+    torch, and survives a save and load."""
+    cfg = replace(CFG, **options)  # type: ignore[arg-type]
+    result = train(_events(), _catalog(), {}, cfg)
+    artifact = to_artifact(result, cfg, "v", {})
+    assert check_parity(result, artifact) < 1e-5
+    loaded = load(artifact.save(tmp_path))
+    vector = loaded.tower.forward([1, 2, 3], "home_feed", "en-US", "mobile")
+    assert np.allclose(vector, artifact.tower.forward([1, 2, 3], "home_feed", "en-US", "mobile"))
+    longer = [1, 2, 3] * 10
+    assert artifact.tower.forward(longer, "home_feed", "en-US", "mobile").shape == vector.shape
+
+
+def test_tower_options_are_validated() -> None:
+    """Unknown options, and a residual over id embeddings, are refused."""
+    for options in (
+        {"pooling": "max"},
+        {"history_space": "x"},
+        {"softmax": "x"},
+        {"residual": True},
+    ):
+        with pytest.raises(ValueError):
+            replace(CFG, **options)  # type: ignore[arg-type]
+
+
+def test_artifacts_without_the_optional_weights_still_load() -> None:
+    """Weights saved before the options existed load with the options off."""
+    weights = to_artifact(train(_events(), _catalog(), {}, CFG), CFG, "v", {}).tower.w
+    arrays = weights.arrays()
+    assert "position_logits" not in arrays and "residual" not in arrays
+    assert UserTowerWeights.from_arrays(arrays).history_vectors is None
 
 
 @pytest.mark.slow

@@ -110,7 +110,7 @@ class AlsConfig:
 
 
 @dataclass(frozen=True)
-class TwoTowerConfig:
+class TwoTowerConfig:  # pylint: disable=too-many-instance-attributes
     """Two-tower retrieval model and its training."""
 
     dim: int = 64
@@ -130,7 +130,36 @@ class TwoTowerConfig:
     hnsw_ef_search: int = 128
     threads: int = 1
     seed: int = 11
+    # How the user tower pools history: "mean", or "position" (learned weights per
+    # position, most recent first).
+    pooling: str = "mean"
+    # What it pools: "id" (the item-id embedding) or "item" (the item tower's output
+    # vectors, the space candidates are searched in).
+    history_space: str = "id"
+    # Add the pooled history, scaled by a learned weight, to the user vector ("item" only).
+    residual: bool = False
+    # "sampled": in-batch negatives with logQ correction; "full": softmax over every item.
+    softmax: str = "sampled"
 
+    def __post_init__(self) -> None:
+        """Reject unknown pooling, history space or softmax, and a residual over ids."""
+        if self.pooling not in ("mean", "position"):
+            raise ValueError("pooling must be mean or position")
+        if self.history_space not in ("id", "item"):
+            raise ValueError("history_space must be id or item")
+        if self.softmax not in ("sampled", "full"):
+            raise ValueError("softmax must be sampled or full")
+        if self.residual and self.history_space != "item":
+            raise ValueError("a residual needs history_space: item")
+
+
+# Two-tower fields added after configs were hashed in reports, with their defaults.
+TWO_TOWER_ADDED: dict[str, object] = {
+    "pooling": "mean",
+    "history_space": "id",
+    "residual": False,
+    "softmax": "sampled",
+}
 
 FEATURE_MODES = ("frozen", "point_in_time")
 
@@ -260,7 +289,14 @@ class EvalConfig:
     @property
     def hash(self) -> str:
         """First 16 hex chars of the SHA-256 of the canonical JSON form, absent sections
-        left out."""
+        and later-added fields at their defaults left out, so earlier configs keep their
+        hashes."""
         present = {k: v for k, v in asdict(self).items() if v is not None}
+        if "two_tower" in present:
+            present["two_tower"] = {
+                k: v
+                for k, v in present["two_tower"].items()
+                if TWO_TOWER_ADDED.get(k, object()) != v
+            }
         canonical = json.dumps(present, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
