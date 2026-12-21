@@ -312,10 +312,21 @@ CronJob:       pull logs/serve/ and logs/events/ -> promote --apply --log-to-buc
   last pass on SIGTERM. Both shippers are native sidecars (init containers
   with `restartPolicy: Always`, Kubernetes 1.29 or later), which Kubernetes
   stops only after the main container has exited, so the API's last segment
-  exists before the final pass. The API's shipper deletes what it has
-  shipped; the ingester's keeps its files, which are the ingester's own copy.
-  A failed upload is kept and retried, and `ShippingFailing` warns when a
-  stream has not shipped everything for 15 minutes.
+  exists before the final pass. The API's shipper gzips each segment as it
+  uploads it (`--gzip`, key `….jsonl.gz`) and deletes what it has shipped;
+  the job reads `.jsonl` and `.jsonl.gz` alike. The ingester's shipper keeps
+  its files, which are the ingester's own copy, and does not gzip them:
+  Parquet is already compressed. A failed upload is kept and retried, and
+  `ShippingFailing` warns when a stream has not shipped everything for 15
+  minutes.
+- **Expiry.** `python -m ranker.sync.lifecycle` sets a lifecycle rule per
+  prefix on the bucket, replacing the rules it wrote before and keeping any
+  other rule. `make expire-logs` expires request logs after 90 days, three
+  times the job's 30-day pull. Event files are the offline store's copy that
+  training and snapshots read, at 13.3 bytes per event, so they do not expire
+  by default; `--expire logs/events/=DAYS` adds a rule. Decision records do
+  not expire either: they are the audit trail of what the job did, under 500
+  bytes a run.
 - **The CronJob.** Init containers pull the last 30 days of both prefixes
   (`ship pull`, by upload time) into an `emptyDir`. The job then runs with
   `--apply`, and `--log-to-bucket` stores each decision record as
@@ -346,10 +357,30 @@ The CronJob's steps then pulled both prefixes and ran the job.
   sample-ratio p 0.63). The record was in the bucket.
 - **Cost.** Writing a segment line takes 10.3 µs on the logging thread, off
   the request path; at the 330 requests per second one worker handles, that
-  is 0.3% of a core. A line is about 725 bytes, so a replica at 200 requests
-  per second ships about 520 MB an hour, uncompressed. Event files were 13.3
-  bytes per event. Latency during the run was 6.4 ms at p99 for 20 requests per
+  is 0.3% of a core. A line is about 725 bytes, 66 gzipped, so a replica at
+  200 requests per second ships about 47 MB an hour instead of 520. Event
+  files were 13.3 bytes per event. Latency during the run was 6.4 ms at p99 for 20 requests per
   second per replica on a two-core machine.
+
+**Compressing the request log.** I gzipped the 16 segments of that run (3.6
+MB, 4,900 records) at three levels, each segment on its own as the shipper
+does:
+
+| gzip level | Smaller by | Bytes per record | Speed |
+|---:|---:|---:|---:|
+| 1 | 8.4× | 87.5 | 489 MB/s |
+| 6 | 11.2× | 66.0 | 236 MB/s |
+| 9 | 10.8× | 68.5 | 123 MB/s |
+
+Level 6 compresses best here and twice as fast as 9, so the shipper uses it;
+at 200 requests per second a replica produces 145 KB of log a second, which
+level 6 compresses in under a millisecond. Records repeat most field names
+and many item ids, which is why the ratio is high. The gzip header's time is
+set to zero, so the same segment always uploads the same bytes. I then reran
+the whole local check with `--gzip`: the 16 uploaded segments were 321 KB
+against 3.6 MB, all 4,900 records arrived once each, and the job's decision
+from the pulled files again equalled its decision from the local files,
+field for field apart from the time.
 
 ## Measured
 
@@ -561,11 +592,10 @@ simulated clicks over the same served lists.
 - **Each combination of candidate arms is a pipeline.** Memory grows with the
   number of combinations; 16 is the cap. Artifacts are shared across one
   spec's variants but not with the control pipeline.
-- **Shipped logs grow without bound.** Segments are uncompressed, and nothing
-  expires old objects under `logs/`; a bucket lifecycle rule should. The
-  CronJob pulls 30 days of both prefixes on every run, so an experiment
-  longer than that needs a larger `--max-age-days`, and a busy service a
-  narrower pull.
+- **Every run pulls 30 days.** The CronJob downloads both prefixes again on
+  each run, so an experiment longer than that needs a larger
+  `--max-age-days`, and a busy service a narrower pull. Lifecycle expiry
+  must stay longer than the pull, or the job judges with data missing.
 - **Ages are upload times.** `--max-age-days` filters by when a file reached
   the bucket, not by the events in it.
 - **A sequential plan's maximum is about twice a fixed plan's size.** It

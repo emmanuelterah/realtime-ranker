@@ -49,7 +49,8 @@ only on a developer's disk.
   segment, and the job's decision from the pulled data equalled its decision
   from the local files, field for field apart from the time.
 - Writing a segment line costs 10.3 µs on the logging thread. A line is about
-  725 bytes, uncompressed, and nothing expires the shipped logs yet.
+  725 bytes. Segments are uploaded gzipped at level 6, 66 bytes a line, and
+  `ranker.sync.lifecycle` sets the bucket's expiry rules for `logs/`.
 - Native sidecars need Kubernetes 1.29 or later.
 - The jobs image now includes boto3, which the promotion job needs to read and
   change the experiments in the bucket.

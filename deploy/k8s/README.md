@@ -160,7 +160,7 @@ It needs the bucket, so it goes on top of the object-storage overlay:
 
 | Resource | Purpose |
 |---|---|
-| API patch | `RANKER_SERVE_LOG_DIR` on an `emptyDir`, and a native sidecar shipping finished segments to `logs/serve/` and deleting them (metrics on 9104) |
+| API patch | `RANKER_SERVE_LOG_DIR` on an `emptyDir`, and a native sidecar shipping finished segments, gzipped, to `logs/serve/` and deleting them (metrics on 9104) |
 | `Deployment` `ingester` | One ingester from the `jobs` image writing the offline store to a volume, with a native sidecar shipping event files to `logs/events/` (metrics on 9105) |
 | `PersistentVolumeClaim` `ingester-offline` | 20 GiB for the offline store |
 | `ConfigMap` `ingester-config` | Kafka address and topic, the store's path, metrics port 9102 |
@@ -181,8 +181,17 @@ A run that finds the experiment does not match the plan exits 2 and fails its
 Job, and changes nothing. Replace the ConfigMap for the next experiment's plan.
 The ingester runs with `--no-catalog`, so it does not dead-letter events for
 unknown items. The shippers' metrics, like the artifact sidecar's, need a
-PodMonitor or a second scrape job; `ShippingFailing` depends on them. Nothing
-expires the shipped logs: set a lifecycle rule on `logs/` in the bucket.
+PodMonitor or a second scrape job; `ShippingFailing` depends on them.
+
+Request-log segments are uploaded gzipped. To expire old logs, set lifecycle
+rules on the bucket once, from anywhere with its credentials:
+
+```bash
+make expire-logs                  # request logs after 90 days
+python -m ranker.sync.lifecycle --expire logs/serve/=60 --expire logs/events/=730 --dry-run
+```
+
+Keep the request-log expiry longer than the CronJob's 30-day pull.
 
 ## Configuration
 
