@@ -1,0 +1,31 @@
+# The writer downloads the files into /tmp only when the store is empty, loads them oldest
+# first, deletes them and then replays the topic; a store with data skips all of it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: feature-writer
+  namespace: ranker
+spec:
+  template:
+    spec:
+      containers:
+        - name: writer
+          command:
+            - python
+            - -m
+            - ranker.ingestion.features
+            - --bootstrap-bucket
+            - logs/events/
+            - kafka
+          envFrom:
+            - configMapRef:
+                name: ranker-config
+            - configMapRef:
+                name: feature-writer-config
+            - secretRef:
+                name: ranker-sync
+                optional: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 10Gi

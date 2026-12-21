@@ -220,3 +220,23 @@ def test_the_example_plan_is_a_valid_plan() -> None:
     """The plan in the example ConfigMap loads as a ``Plan``."""
     data = _one(K8S / "promotion" / "plan.example.yaml")["data"]["plan.json"]
     assert Plan(**json.loads(data)).experiment == "r7"
+
+
+def test_the_writer_fills_from_where_the_ingester_ships() -> None:
+    """The writer's bootstrap prefix is the ingester shipper's destination, its own settings
+    override the shared ones, and the full overlay adds the patch after the components it
+    patches."""
+    writer = _container(_pod(_one(K8S / "features-from-bucket" / "writer-patch.yaml")), "writer")
+    events_ship = _container(
+        _pod(_one(K8S / "promotion" / "ingester-deployment.yaml")), "ship-events"
+    )
+    assert _flag(writer, "--bootstrap-bucket") == _flag(events_ship, "--to")
+    assert writer["command"][-1] == "kafka"
+    maps = [e["configMapRef"]["name"] for e in writer["envFrom"] if "configMapRef" in e]
+    assert maps == ["ranker-config", "feature-writer-config"]
+    full = _one(K8S / "full" / "kustomization.yaml")
+    assert full["components"] == [
+        "../online-features",
+        "../promotion",
+        "../features-from-bucket",
+    ]

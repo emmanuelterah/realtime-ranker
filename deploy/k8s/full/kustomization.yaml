@@ -1,0 +1,10 @@
+# Everything: artifacts from object storage, the online feature store filled from the
+# bucket, and scheduled promotion: kubectl apply -k deploy/k8s/full
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../object-storage
+components:
+  - ../online-features
+  - ../promotion
+  - ../features-from-bucket
