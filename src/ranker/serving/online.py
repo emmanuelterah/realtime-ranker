@@ -8,8 +8,6 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-import redis.asyncio as aioredis
-
 from ranker.common.breaker import CircuitBreaker
 from ranker.common.config import Settings
 from ranker.common.logging import get_logger
@@ -20,7 +18,7 @@ from ranker.common.metrics import (
     FEATURE_STATE_AGE,
     FEATURE_WRITER_HEARTBEAT,
 )
-from ranker.online.redis_store import RedisFeatureStore
+from ranker.online.redis_store import RedisFeatureStore, connect
 from ranker.online.store import UserFeatures
 from ranker.serving.pipeline import RankingPipeline
 
@@ -129,7 +127,7 @@ def build_online_features(cfg: Settings, pipeline: RankingPipeline) -> OnlineFea
     """Online features if a store URL is set and retrieval is loaded; ``None`` otherwise."""
     if not cfg.features_redis_url or pipeline.retriever is None:
         return None
-    client = aioredis.from_url(cfg.features_redis_url)
+    client = connect(cfg.features_redis_url, cluster=cfg.features_redis_cluster)
     store = RedisFeatureStore(
         client,
         prefix=cfg.features_prefix,

@@ -1,4 +1,5 @@
-"""Redis online store against a real server. Requires ``RANKER_REDIS_IT`` set to a Redis URL."""
+"""Redis online store against real servers: ``RANKER_REDIS_IT`` names a single Redis and
+``RANKER_REDIS_CLUSTER_IT`` a node of a Redis Cluster; tests for an unset one are skipped."""
 
 from __future__ import annotations
 
@@ -6,20 +7,18 @@ import os
 import random
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import numpy as np
 import pytest
 import redis.asyncio as aioredis
 import redis.exceptions
 
-from ranker.online.redis_store import RedisFeatureStore
+from ranker.online.redis_store import RedisFeatureStore, StoreLayoutError, connect
 from ranker.online.store import MemoryFeatureStore
 from ranker.ranking.features import Codes, RequestFeatures, feature_matrix
 
-pytestmark = pytest.mark.skipif(
-    not os.environ.get("RANKER_REDIS_IT"),
-    reason="set RANKER_REDIS_IT=redis://host:port/db with Redis running",
-)
+TARGETS = {"single": "RANKER_REDIS_IT", "cluster": "RANKER_REDIS_CLUSTER_IT"}
 
 T0 = datetime(2026, 5, 1, tzinfo=UTC)
 AS_OF = T0 + timedelta(days=11)
@@ -44,10 +43,25 @@ def _events() -> list[dict]:
     return sorted(events, key=lambda e: (e["ts"], e["event_id"]))
 
 
-async def _store() -> RedisFeatureStore:
-    """A store under a fresh prefix with its reference set to ``T0``."""
-    client = aioredis.from_url(os.environ["RANKER_REDIS_IT"])
-    store = RedisFeatureStore(client, prefix=f"test-{uuid.uuid4().hex[:8]}", timeout_s=1.0)
+@pytest.fixture(name="target", params=sorted(TARGETS))
+def fixture_target(request: pytest.FixtureRequest) -> str:
+    """``single`` or ``cluster``, skipped unless its environment variable names a server."""
+    if not os.environ.get(TARGETS[request.param]):
+        pytest.skip(f"set {TARGETS[request.param]}=redis://host:port/db with Redis running")
+    return str(request.param)
+
+
+def _client(target: str) -> Any:
+    """A client for ``target``."""
+    return connect(os.environ[TARGETS[target]], cluster=target == "cluster")
+
+
+async def _store(target: str = "single", prefix: str = "") -> RedisFeatureStore:
+    """A store on ``target`` under ``prefix`` (default: a fresh one) with its reference set
+    to ``T0``."""
+    store = RedisFeatureStore(
+        _client(target), prefix=prefix or f"test-{uuid.uuid4().hex[:8]}", timeout_s=1.0
+    )
     await store.init_ref(T0)
     return store
 
@@ -59,12 +73,12 @@ def _rows(view, history: tuple[str, ...]) -> np.ndarray:  # type: ignore[no-unty
 
 
 @pytest.mark.asyncio
-async def test_redis_matches_memory_whatever_the_order() -> None:
+async def test_redis_matches_memory_whatever_the_order(target: str) -> None:
     """Shuffled writes to Redis give the features and histories of in-order memory writes."""
     events = _events()
     memory = MemoryFeatureStore(T0)
     memory.apply_all(events)
-    store = await _store()
+    store = await _store(target)
     shuffled = list(events)
     random.Random(7).shuffle(shuffled)
     try:
@@ -85,9 +99,9 @@ async def test_redis_matches_memory_whatever_the_order() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reference_is_set_once() -> None:
+async def test_reference_is_set_once(target: str) -> None:
     """A second writer keeps the first writer's reference instant."""
-    store = await _store()
+    store = await _store(target)
     try:
         assert await store.init_ref(T0 + timedelta(days=5)) == T0.timestamp()
     finally:
@@ -95,9 +109,11 @@ async def test_reference_is_set_once() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_full_store_refuses_writes_and_a_replay_converges() -> None:
+async def test_a_full_store_refuses_writes_and_a_replay_converges(target: str) -> None:
     """Under noeviction a full Redis refuses writes; replaying everything once memory is
     raised applies only the refused events and yields the features of a clean write."""
+    if target == "cluster":
+        pytest.skip("sets maxmemory on one server")
     events = _events()
     memory = MemoryFeatureStore(T0)
     memory.apply_all(events)
@@ -124,4 +140,54 @@ async def test_a_full_store_refuses_writes_and_a_replay_converges() -> None:
         await admin.config_set("maxmemory", saved["maxmemory"])
         await admin.config_set("maxmemory-policy", saved["maxmemory-policy"])
         await admin.aclose()
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_lost_scripts_are_reloaded(target: str) -> None:
+    """After the servers forget their scripts, as on a restart, a write loads them again."""
+    events = _events()
+    store = await _store(target)
+    try:
+        assert await store.apply_many(events[:50]) == 50
+        admin = _client(target)
+        await admin.script_flush()
+        await admin.aclose()
+        assert await store.apply_many(events) == len(events) - 50
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_a_store_of_the_older_layout_is_refused(target: str) -> None:
+    """A store with a reference instant but no shard count cannot be read or written."""
+    client = _client(target)
+    prefix = f"test-{uuid.uuid4().hex[:8]}"
+    await client.set(f"{prefix}:ref", "0.0")
+    store = RedisFeatureStore(client, prefix=prefix, timeout_s=1.0)
+    try:
+        with pytest.raises(StoreLayoutError):
+            await store.load_ref()
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_item_shards_spread_over_the_cluster() -> None:
+    """With the default item shards, every primary of a three-node cluster holds item keys."""
+    if not os.environ.get(TARGETS["cluster"]):
+        pytest.skip("set RANKER_REDIS_CLUSTER_IT=redis://host:port/0 with a cluster running")
+    prefix = f"test-{uuid.uuid4().hex[:8]}"
+    store = await _store("cluster", prefix)
+    client = _client("cluster")
+    try:
+        await store.apply_many(_events())
+        await client.initialize()
+        holders = []
+        for node in client.get_primaries():
+            keys = await client.keys(f"{prefix}:{{i*", target_nodes=node)
+            holders.append(len(keys))
+        assert len(holders) >= 3 and all(holders), holders
+    finally:
+        await client.aclose()
         await store.close()

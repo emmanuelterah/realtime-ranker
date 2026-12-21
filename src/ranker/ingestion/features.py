@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
-import redis.asyncio as aioredis
 from prometheus_client import start_http_server
 
 from ranker.common.config import Settings
@@ -31,7 +30,7 @@ from ranker.ingestion.outcome_tracker import OutcomeTracker
 from ranker.ingestion.sources import FileSource, KafkaSource, Source
 from ranker.ingestion.validate import Rejection, Validator
 from ranker.offline.snapshot import resolve_snapshot, verify_snapshot
-from ranker.online.redis_store import RedisFeatureStore
+from ranker.online.redis_store import RedisFeatureStore, connect
 
 BATCH = 2_000
 
@@ -185,6 +184,8 @@ def build_parser(cfg: Settings) -> argparse.ArgumentParser:
     parser.add_argument("--prefix", default=cfg.features_prefix)
     parser.add_argument("--history-len", type=int, default=cfg.retrieval_history_len)
     parser.add_argument("--dedupe-ttl", type=int, default=cfg.features_dedupe_ttl_s)
+    parser.add_argument("--cluster", action="store_true", default=cfg.features_redis_cluster)
+    parser.add_argument("--item-shards", type=int, default=cfg.features_item_shards)
     parser.add_argument("--bootstrap", action="store_true", help="load the latest snapshot first")
     parser.add_argument("--root", type=Path, default=cfg.offline_root)
     parser.add_argument("--snapshot", default=None)
@@ -214,9 +215,13 @@ def kafka_start(*, from_beginning: bool, store_empty: bool, bootstrapped: bool) 
 
 async def run(args: argparse.Namespace) -> WriterStats:
     """Bootstrap if asked, then write the stream."""
-    client = aioredis.from_url(args.redis_url)
+    client = connect(args.redis_url, cluster=args.cluster)
     store = RedisFeatureStore(
-        client, prefix=args.prefix, history_len=args.history_len, dedupe_ttl_s=args.dedupe_ttl
+        client,
+        prefix=args.prefix,
+        history_len=args.history_len,
+        dedupe_ttl_s=args.dedupe_ttl,
+        item_shards=args.item_shards,
     )
     try:
         store_empty = await store.load_ref() is None

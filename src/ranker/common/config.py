@@ -93,6 +93,10 @@ class Settings(BaseSettings):
 
     # Online feature store. Empty means features and history come from the artifacts.
     features_redis_url: str = ""
+    # The URL names one node of a Redis Cluster rather than a single instance.
+    features_redis_cluster: bool = False
+    # Item shards of a new store; spread over a cluster's nodes by their hash tags.
+    features_item_shards: int = 256
     features_prefix: str = "feat"
     features_timeout_ms: int = 5
     # Seconds between reads of every item aggregate from the store.
