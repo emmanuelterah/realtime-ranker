@@ -13,7 +13,7 @@ reports the settings to change instead. ``waiting`` and
 ``invalid`` change nothing. Every run appends one JSON line to the decision log,
 with the plan's SHA-256, the decision, its bounds and the action taken; with
 ``--log-to-bucket`` the same record is also stored in the bucket. A ``--serve-log``
-directory stands for every ``.jsonl`` file under it.
+directory stands for every ``.jsonl`` and ``.jsonl.gz`` file under it.
 """
 
 from __future__ import annotations
@@ -79,10 +79,14 @@ def decision_key(bucket: Bucket, entry: dict[str, Any]) -> str:
 
 
 def serve_logs(paths: list[Path]) -> list[Path]:
-    """``paths`` with each directory replaced by the ``.jsonl`` files under it, in order."""
+    """``paths`` with each directory replaced by the ``.jsonl`` and ``.jsonl.gz`` files under
+    it, in order."""
     files: list[Path] = []
     for path in paths:
-        files += sorted(path.rglob("*.jsonl")) if path.is_dir() else [path]
+        if path.is_dir():
+            files += sorted(p for p in path.rglob("*") if p.name.endswith((".jsonl", ".jsonl.gz")))
+        else:
+            files.append(path)
     return files
 
 

@@ -208,6 +208,7 @@ def test_scheduled_promotion_reads_what_is_shipped() -> None:
         ]
         assert mounts[0] & mounts[1] - {("tmp", "/tmp")}, (a, b)
     assert {serve_ship["restartPolicy"], events_ship["restartPolicy"]} == {"Always"}
+    assert "--gzip" in serve_ship["command"] and "--gzip" not in events_ship["command"]
     ports = [9100, *(int(_flag(c, "--metrics-port")) for c in (serve_ship, events_ship))]
     assert len(set(ports)) == len(ports)
     assert cron_doc["spec"]["suspend"] is True

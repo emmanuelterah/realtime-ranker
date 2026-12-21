@@ -25,6 +25,7 @@ from ranker.offline.outcomes import recommend_records
 from ranker.offline.promote import serve_logs
 from ranker.serving.app import create_app
 from ranker.sync.bucket import Bucket
+from ranker.sync.lifecycle import apply, current, rule
 from ranker.sync.ship import Shipper, finished, pull, run_push
 
 
@@ -213,3 +214,55 @@ def test_the_api_finishes_its_last_segment_on_shutdown(settings: Settings, tmp_p
         configure_logging("INFO")
     assert not list(serve_dir.glob("*.part"))
     assert [r["request_id"] for r in recommend_records(sorted(serve_dir.glob("*.jsonl")))] == sent
+
+
+def test_gzipped_shipping_round_trips_into_the_job(bucket: Bucket, tmp_path: Path) -> None:
+    """With compression, keys end in .gz, the bytes are the same for the same file, and the
+    pulled files read back as the original records."""
+    local = tmp_path / "serve"
+    lines = "".join(f'{{"msg":"recommend","request_id":"r{n}"}}\n' for n in range(50))
+    _write(local / "api-0-a.jsonl", lines)
+    shipper = Shipper(bucket, local, "logs/serve/", "*.jsonl", delete=False, compress=True)
+    assert shipper.push().uploaded == 1
+    assert set(bucket.listing("logs/serve/")) == {"ranker/logs/serve/api-0-a.jsonl.gz"}
+    first = bucket.get("ranker/logs/serve/api-0-a.jsonl.gz")
+    assert first is not None and len(first) < len(lines)
+    again = Shipper(
+        bucket, tmp_path / "copy", "logs/again/", "*.jsonl", delete=False, compress=True
+    )
+    _write(tmp_path / "copy" / "api-0-a.jsonl", lines)
+    again.push()
+    assert bucket.get("ranker/logs/again/api-0-a.jsonl.gz") == first
+    assert not list(tmp_path.rglob(".*.gz"))
+    pull(bucket, "logs/serve/", tmp_path / "work")
+    files = serve_logs([tmp_path / "work"])
+    assert [p.name for p in files] == ["api-0-a.jsonl.gz"]
+    assert [r["request_id"] for r in recommend_records(files)] == [f"r{n}" for n in range(50)]
+
+
+def test_lifecycle_rules_replace_their_own_and_keep_others(bucket: Bucket) -> None:
+    """Expiry rules are written per prefix, rewritten on the next run, removed when none are
+    asked for, and never touch a rule someone else set."""
+    other = {"ID": "keep-me", "Filter": {"Prefix": "tmp/"}, "Status": "Enabled"}
+    other["Expiration"] = {"Days": 1}
+    bucket.client.put_bucket_lifecycle_configuration(
+        Bucket=bucket.name, LifecycleConfiguration={"Rules": [other]}
+    )
+    apply(bucket, {"logs/serve/": 90, "logs/events/": 400})
+    rules = {r["ID"]: r for r in current(bucket)}
+    assert set(rules) == {"keep-me", "ranker-expire-logs-serve", "ranker-expire-logs-events"}
+    assert rules["ranker-expire-logs-serve"]["Filter"] == {"Prefix": "ranker/logs/serve/"}
+    assert rules["ranker-expire-logs-serve"]["Expiration"] == {"Days": 90}
+    planned = apply(bucket, {"logs/serve/": 30}, dry_run=True)
+    assert [r["ID"] for r in planned] == ["keep-me", "ranker-expire-logs-serve"]
+    assert len(current(bucket)) == 3
+    apply(bucket, {"logs/serve/": 30})
+    assert {r["ID"]: r["Expiration"]["Days"] for r in current(bucket)} == {
+        "keep-me": 1,
+        "ranker-expire-logs-serve": 30,
+    }
+    bucket.client.delete_bucket_lifecycle(Bucket=bucket.name)
+    apply(bucket, {"logs/serve/": 30})
+    assert apply(bucket, {}) == [] and current(bucket) == []
+    with pytest.raises(ValueError):
+        rule(bucket, "logs/serve/", 0)

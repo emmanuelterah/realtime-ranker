@@ -1,23 +1,27 @@
 """Ship finished files to object storage, and fetch them back for a job.
 
-    python -m ranker.sync.ship push --dir /var/log/ranker --to logs/serve/ --delete
+    python -m ranker.sync.ship push --dir /var/log/ranker --to logs/serve/ --delete --gzip
     python -m ranker.sync.ship push --dir /srv/events --to logs/events/ --pattern '*.parquet'
     python -m ranker.sync.ship pull --from logs/serve/ --dir /work/serve --max-age-days 30
 
 ``push`` uploads every finished file under ``--dir`` (files whose names start with a dot
 or end in ``.part`` are still being written) that is not yet in the bucket, keyed by its
-path relative to ``--dir``. With ``--delete`` it removes each file once it is in the
-bucket. Without ``--once`` it repeats every ``RANKER_SYNC_INTERVAL_S`` seconds and, on
-SIGTERM, makes a last pass before exiting. ``pull`` downloads every object under the
+path relative to ``--dir``; with ``--gzip`` it uploads each file gzipped, its key ending
+in ``.gz``. With ``--delete`` it removes each file once it is in the bucket. Without
+``--once`` it repeats every ``RANKER_SYNC_INTERVAL_S`` seconds and, on SIGTERM, makes a
+last pass before exiting. ``pull`` downloads every object under the
 prefix that is missing locally or differs in size.
 """
 
 from __future__ import annotations
 
 import argparse
+import gzip
 import os
+import shutil
 import signal
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -56,11 +60,22 @@ class Shipper:
     """Uploads the finished files of one directory under one bucket prefix."""
 
     def __init__(
-        self, bucket: Bucket, directory: Path, to: str, pattern: str, *, delete: bool
+        self,
+        bucket: Bucket,
+        directory: Path,
+        to: str,
+        pattern: str,
+        *,
+        delete: bool,
+        compress: bool = False,
+        scratch: Path | None = None,
     ) -> None:
         """Ship ``directory``'s files matching ``pattern`` to ``to`` under the bucket
-        prefix, deleting them after upload if ``delete``."""
+        prefix, gzipped into ``scratch`` (default: the temp directory) if ``compress``,
+        deleting them after upload if ``delete``."""
         self._bucket = bucket
+        self._compress = compress
+        self._scratch = scratch or Path(tempfile.gettempdir())
         self._dir = directory
         self._to = to
         self._pattern = pattern
@@ -70,7 +85,25 @@ class Shipper:
 
     def key(self, path: Path) -> str:
         """The bucket key of the local file ``path``."""
-        return f"{self._bucket.prefix}{self._to}{path.relative_to(self._dir).as_posix()}"
+        suffix = ".gz" if self._compress else ""
+        return f"{self._bucket.prefix}{self._to}{path.relative_to(self._dir).as_posix()}{suffix}"
+
+    def _upload(self, path: Path, key: str) -> None:
+        """Upload ``path`` at ``key``, gzipped first if compressing."""
+        if not self._compress:
+            self._bucket.upload_to(path, key)
+            return
+        packed = self._scratch / f".{path.name}.gz"
+        try:
+            with (
+                path.open("rb") as source,
+                packed.open("wb") as raw,
+                gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=6, mtime=0) as target,
+            ):
+                shutil.copyfileobj(source, target)
+            self._bucket.upload_to(packed, key)
+        finally:
+            packed.unlink(missing_ok=True)
 
     def push(self) -> Shipped:
         """Upload every finished file not yet shipped; a failed upload is retried on the
@@ -82,7 +115,7 @@ class Shipper:
             key = self.key(path)
             if key not in self._shipped:
                 try:
-                    self._bucket.upload_to(path, key)
+                    self._upload(path, key)
                 except Exception:  # pylint: disable=broad-exception-caught
                     result.failed += 1
                     get_logger().exception("ship failed", extra={"fields": {"key": key}})
@@ -143,6 +176,7 @@ def main(argv: list[str] | None = None) -> None:
     push_args.add_argument("--to", required=True, help="key prefix under the bucket prefix")
     push_args.add_argument("--pattern", default="*.jsonl")
     push_args.add_argument("--delete", action="store_true", help="delete files once shipped")
+    push_args.add_argument("--gzip", action="store_true", help="upload files gzipped")
     push_args.add_argument("--once", action="store_true")
     push_args.add_argument("--metrics-port", type=int, default=0)
     pull_args = sub.add_parser("pull", help="download objects under a prefix")
@@ -160,7 +194,9 @@ def main(argv: list[str] | None = None) -> None:
         count = pull(bucket, args.source, args.dir, since)
         print(f"pulled {count} files from {args.source}")
         return
-    shipper = Shipper(bucket, args.dir, args.to, args.pattern, delete=args.delete)
+    shipper = Shipper(
+        bucket, args.dir, args.to, args.pattern, delete=args.delete, compress=args.gzip
+    )
     if args.once:
         result = shipper.push()
         print(f"shipped {result.uploaded}, failed {result.failed}, deleted {result.deleted}")

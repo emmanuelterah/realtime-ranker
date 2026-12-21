@@ -1,6 +1,6 @@
 # Each API pod writes its recommend records to segment files on an emptyDir, and a native
-# sidecar (an init container that keeps running) ships each finished segment and deletes
-# it. Kubernetes stops the sidecar only after the API has exited, so the API's last
+# sidecar (an init container that keeps running) ships each finished segment, gzipped,
+# and deletes it. Kubernetes stops the sidecar only after the API has exited, so the API's last
 # segment is finished first and shipped in the sidecar's final pass.
 apiVersion: apps/v1
 kind: Deployment
@@ -24,6 +24,7 @@ spec:
             - --to
             - logs/serve/
             - --delete
+            - --gzip
             - --metrics-port
             - "9104"
           ports:

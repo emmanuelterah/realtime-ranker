@@ -19,13 +19,14 @@ R = sum(y) / sum(x) over users u, the delta-method variance is
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import math
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import duckdb
 import numpy as np
@@ -119,10 +120,18 @@ def _round(value: float | None) -> float | None:
     return None if value is None else round(value, 6)
 
 
+def _open_text(path: Path) -> TextIO:
+    """``path`` opened for reading text, through gzip if it is named ``*.gz``."""
+    if path.suffix == ".gz":
+        return gzip.open(path, "rt", encoding="utf-8")
+    return path.open(encoding="utf-8")
+
+
 def recommend_records(paths: Iterable[Path]) -> Iterator[dict[str, Any]]:
-    """``recommend`` records of the API's JSON logs, in file order; other lines are skipped."""
+    """``recommend`` records of the API's JSON logs, gzipped if named ``*.gz``, in file
+    order; other lines are skipped."""
     for path in paths:
-        with path.open(encoding="utf-8") as handle:
+        with _open_text(path) as handle:
             for line in handle:
                 try:
                     record = json.loads(line)

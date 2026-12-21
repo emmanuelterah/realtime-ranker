@@ -1,7 +1,7 @@
 .PHONY: help setup data popularity serve test test-fast lint type alerts dashboards loadtest docker-up \
 	docker-down deploy publish-artifacts \
 	ingest snapshot contracts evaluate pipeline kafka-produce kafka-ingest test-kafka \
-	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis redis-cluster test-redis-cluster outcomes abtest promote \
+	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis redis-cluster test-redis-cluster expire-logs outcomes abtest promote \
 	als ranker-als \
 	retailrocket-fetch retailrocket-data retailrocket-ingest retailrocket-evaluate retailrocket \
 	retailrocket-tune retailrocket-seeds retailrocket-als retailrocket-diverse retailrocket-drift
@@ -43,6 +43,7 @@ help:
 	@echo "features    - load the latest snapshot and events.jsonl into the online store (Redis on :6380)"
 	@echo "test-redis  - online store integration test (needs: docker compose up -d features-redis)"
 	@echo "redis-cluster / test-redis-cluster - a local three-node Redis Cluster, and the store tests on it"
+	@echo "expire-logs - a lifecycle rule on the bucket: request logs expire after 90 days"
 	@echo "outcomes    - click-through and conversion per model version from the offline store and SERVE_LOG"
 	@echo "abtest      - judge a canary against its plan: PLAN=plans/x.json, events and SERVE_LOG as for outcomes"
 	@echo "promote     - the promotion job, as a dry run: judge the running canary by PLAN and say what it would do"
@@ -185,6 +186,10 @@ redis-cluster:
 	for i in $$(seq 1 30); do \
 		docker exec ranker-redis-cluster redis-cli -p 7001 cluster info 2>/dev/null \
 			| grep -q cluster_state:ok && exit 0; sleep 1; done; exit 1
+
+# A lifecycle rule on the artifact bucket: request logs expire after 90 days.
+expire-logs:
+	uv run python -m ranker.sync.lifecycle --expire logs/serve/=90
 
 test-redis-cluster:
 	RANKER_REDIS_CLUSTER_IT=redis://127.0.0.1:7001/0 uv run pytest tests/integration/test_redis_features.py
