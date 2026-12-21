@@ -1,0 +1,13 @@
+# Template only, not applied by the component. Write the plan before the experiment
+# starts (python -m ranker.offline.abtest plan ...), then:
+#   kubectl create configmap promotion-plan -n ranker --from-file=plan.json=plans/r7.json
+#   kubectl patch cronjob promotion -n ranker -p '{"spec":{"suspend":false}}'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: promotion-plan
+  namespace: ranker
+data:
+  plan.json: |
+    {"experiment": "r7", "share": 0.1, "metric": "list_click_rate", "margin": 0.02,
+     "min_lists": 11143, "method": "sequential", "max_lists": 22286, "rho": 0.5}

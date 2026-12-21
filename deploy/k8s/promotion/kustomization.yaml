@@ -1,0 +1,19 @@
+# Scheduled promotion: the API writes its request log to segments that a sidecar ships to
+# the bucket, the ingester writes the offline store and ships its event files, and a
+# CronJob pulls both and runs the promotion job. Needs the object-storage overlay's bucket
+# settings and ranker-sync secret: add `components: [../promotion]` to that overlay, or
+# apply deploy/k8s/with-promotion. The CronJob starts suspended; see plan.example.yaml.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - ingester-config.yaml
+  - ingester-pvc.yaml
+  - ingester-deployment.yaml
+  - promotion-cronjob.yaml
+patches:
+  - path: api-patch.yaml
+images:
+  - name: ghcr.io/yourorg/realtime-ranker-jobs
+    newTag: 0.1.0
+  - name: ghcr.io/yourorg/realtime-ranker-sync
+    newTag: 0.1.0

@@ -1,0 +1,66 @@
+# Each API pod writes its recommend records to segment files on an emptyDir, and a native
+# sidecar (an init container that keeps running) ships each finished segment and deletes
+# it. Kubernetes stops the sidecar only after the API has exited, so the API's last
+# segment is finished first and shipped in the sidecar's final pass.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ranker-api
+  namespace: ranker
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: ship-serve-log
+          image: ghcr.io/yourorg/realtime-ranker-sync:0.1.0
+          restartPolicy: Always
+          command:
+            - python
+            - -m
+            - ranker.sync.ship
+            - push
+            - --dir
+            - /var/log/ranker/serve
+            - --to
+            - logs/serve/
+            - --delete
+            - --metrics-port
+            - "9104"
+          ports:
+            - name: ship-metrics
+              containerPort: 9104
+          envFrom:
+            - configMapRef:
+                name: ranker-config
+            - secretRef:
+                name: ranker-sync
+                optional: true
+          resources:
+            requests:
+              cpu: 20m
+              memory: 96Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: serve-log
+              mountPath: /var/log/ranker/serve
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: api
+          env:
+            - name: RANKER_SERVE_LOG_DIR
+              value: /var/log/ranker/serve
+          volumeMounts:
+            - name: serve-log
+              mountPath: /var/log/ranker/serve
+      volumes:
+        - name: serve-log
+          emptyDir:
+            sizeLimit: 1Gi

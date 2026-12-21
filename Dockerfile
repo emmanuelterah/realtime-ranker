@@ -18,7 +18,8 @@ COPY artifacts ./artifacts
 RUN uv sync --frozen --no-default-groups
 
 
-# Stream jobs (the feature writer): core plus the offline group, no training libraries.
+# Jobs (the feature writer, the ingester, the promotion job): core plus the offline and
+# sync groups, no training libraries.
 # Build with --target jobs; the default target is the serving image below.
 FROM python:3.12-slim AS jobs
 
@@ -29,10 +30,10 @@ ENV UV_COMPILE_BYTECODE=1 \
 
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-default-groups --group offline --no-install-project
+RUN uv sync --frozen --no-default-groups --group offline --group sync --no-install-project
 COPY README.md ./
 COPY src ./src
-RUN uv sync --frozen --no-default-groups --group offline \
+RUN uv sync --frozen --no-default-groups --group offline --group sync \
     && useradd --create-home --uid 10001 app
 
 ENV PATH="/app/.venv/bin:$PATH" \

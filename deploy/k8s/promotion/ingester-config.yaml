@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ingester-config
+  namespace: ranker
+data:
+  RANKER_KAFKA_BOOTSTRAP: kafka.ranker.svc.cluster.local:9092
+  RANKER_KAFKA_TOPIC: ranker.events.v2
+  RANKER_OFFLINE_ROOT: /srv/offline
+  RANKER_INGEST_METRICS_PORT: "9102"
+  RANKER_LOG_LEVEL: INFO

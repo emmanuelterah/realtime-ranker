@@ -1,0 +1,8 @@
+# Artifacts from object storage plus scheduled promotion:
+#   kubectl apply -k deploy/k8s/with-promotion
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../object-storage
+components:
+  - ../promotion

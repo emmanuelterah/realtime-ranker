@@ -3,6 +3,7 @@ feature-store settings and the wiring between its clients."""
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -11,11 +12,13 @@ import pytest
 import yaml
 
 from ranker.common.config import Settings
+from ranker.offline.abtest import Plan
 from ranker.sync.bucket import SyncSettings
 
 K8S = Path(__file__).parents[2] / "deploy" / "k8s"
 FEATURES = K8S / "online-features"
 KUSTOMIZATIONS = sorted(K8S.rglob("kustomization.yaml"))
+WORKLOADS = {"Deployment", "StatefulSet", "CronJob"}
 UNITS = {"": 1, "k": 1000, "m": 1000**2, "g": 1000**3, "kb": 1024, "mb": 1024**2, "gb": 1024**3}
 QUANTITIES = {"Ki": 1024, "Mi": 1024**2, "Gi": 1024**3, "K": 1000, "M": 1000**2, "G": 1000**3}
 
@@ -42,9 +45,24 @@ def _one(path: Path) -> dict[str, Any]:
 
 
 def _pod(workload: dict[str, Any]) -> dict[str, Any]:
-    """The pod spec of a Deployment or StatefulSet."""
-    spec: dict[str, Any] = workload["spec"]["template"]["spec"]
-    return spec
+    """The pod spec of a Deployment, StatefulSet or CronJob."""
+    spec = workload["spec"]
+    if workload["kind"] == "CronJob":
+        spec = spec["jobTemplate"]["spec"]
+    pod: dict[str, Any] = spec["template"]["spec"]
+    return pod
+
+
+def _container(pod: dict[str, Any], name: str) -> dict[str, Any]:
+    """The container or init container ``name`` of ``pod``."""
+    (found,) = [c for c in pod.get("initContainers", []) + pod["containers"] if c["name"] == name]
+    return found
+
+
+def _flag(container: dict[str, Any], flag: str) -> str:
+    """The value after ``flag`` in the container's command."""
+    command: list[str] = container["command"]
+    return command[command.index(flag) + 1]
 
 
 def _redis_bytes(text: str) -> int:
@@ -83,8 +101,12 @@ def test_every_manifest_is_listed_in_its_kustomization(kustomization: Path) -> N
 
 def test_every_container_is_locked_down_and_bounded() -> None:
     """Containers run as non-root with a read-only root, no privileges and resource limits."""
-    workloads = [m for m in _manifests() if m["kind"] in {"Deployment", "StatefulSet"}]
-    bases = {w["metadata"]["name"]: _pod(w) for w in workloads if "selector" in w["spec"]}
+    workloads = [m for m in _manifests() if m["kind"] in WORKLOADS]
+    bases = {
+        w["metadata"]["name"]: _pod(w)
+        for w in workloads
+        if "selector" in w["spec"] or w["kind"] == "CronJob"
+    }
     checked = 0
     for workload in workloads:
         pod = _pod(workload)
@@ -148,8 +170,52 @@ def test_settings_in_manifests_exist() -> None:
     for manifest in _manifests():
         if manifest["kind"] == "ConfigMap":
             names |= {k for k in manifest.get("data", {}) if k.startswith("RANKER_")}
-        if manifest["kind"] in {"Deployment", "StatefulSet"}:
+        if manifest["kind"] in WORKLOADS:
             for container in _pod(manifest)["containers"]:
                 names |= {e["name"] for e in container.get("env", [])}
     names = {n for n in names if n.startswith("RANKER_")}
     assert names and names <= known, names - known
+
+
+def test_scheduled_promotion_reads_what_is_shipped() -> None:
+    """The shippers' destinations are the CronJob's sources, every path the containers share
+    is one volume, and sidecars outlive their pods' main containers."""
+    promotion = K8S / "promotion"
+    api = _pod(_one(promotion / "api-patch.yaml"))
+    ingester_doc = _one(promotion / "ingester-deployment.yaml")
+    ingester = _pod(ingester_doc)
+    cron_doc = _one(promotion / "promotion-cronjob.yaml")
+    cron = _pod(cron_doc)
+    serve_ship, events_ship = _container(api, "ship-serve-log"), _container(ingester, "ship-events")
+    api_env = {e["name"]: e["value"] for e in _container(api, "api")["env"]}
+    assert api_env["RANKER_SERVE_LOG_DIR"] == _flag(serve_ship, "--dir")
+    root = _one(promotion / "ingester-config.yaml")["data"]["RANKER_OFFLINE_ROOT"]
+    assert _flag(events_ship, "--dir") == f"{root}/events"
+    assert _flag(_container(cron, "pull-serve-log"), "--from") == _flag(serve_ship, "--to")
+    pull_events = _container(cron, "pull-events")
+    assert _flag(pull_events, "--from") == _flag(events_ship, "--to")
+    promote = _container(cron, "promote")
+    assert _flag(promote, "--serve-log") == _flag(_container(cron, "pull-serve-log"), "--dir")
+    assert _flag(promote, "--events") == f"{_flag(pull_events, '--dir')}/dt=*/*.parquet"
+    for pod, a, b in (
+        (api, "api", "ship-serve-log"),
+        (ingester, "ingester", "ship-events"),
+        (cron, "promote", "pull-events"),
+    ):
+        mounts = [
+            {(m["name"], m["mountPath"]) for m in _container(pod, n)["volumeMounts"]}
+            for n in (a, b)
+        ]
+        assert mounts[0] & mounts[1] - {("tmp", "/tmp")}, (a, b)
+    assert {serve_ship["restartPolicy"], events_ship["restartPolicy"]} == {"Always"}
+    ports = [9100, *(int(_flag(c, "--metrics-port")) for c in (serve_ship, events_ship))]
+    assert len(set(ports)) == len(ports)
+    assert cron_doc["spec"]["suspend"] is True
+    assert cron_doc["spec"]["concurrencyPolicy"] == "Forbid"
+    assert ingester_doc["spec"]["strategy"]["type"] == "Recreate"
+
+
+def test_the_example_plan_is_a_valid_plan() -> None:
+    """The plan in the example ConfigMap loads as a ``Plan``."""
+    data = _one(K8S / "promotion" / "plan.example.yaml")["data"]["plan.json"]
+    assert Plan(**json.loads(data)).experiment == "r7"

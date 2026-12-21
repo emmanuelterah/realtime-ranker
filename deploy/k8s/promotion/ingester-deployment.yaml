@@ -1,0 +1,109 @@
+# One ingester writing the offline store to a volume, so files written but not yet shipped
+# survive a restart. A native sidecar ships each event file once it is renamed into place;
+# files stay on the volume as the ingester's own copy.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ingester
+  namespace: ranker
+  labels:
+    app: ingester
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ingester
+  template:
+    metadata:
+      labels:
+        app: ingester
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9102"
+        prometheus.io/path: /metrics
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      initContainers:
+        - name: ship-events
+          image: ghcr.io/yourorg/realtime-ranker-sync:0.1.0
+          restartPolicy: Always
+          command:
+            - python
+            - -m
+            - ranker.sync.ship
+            - push
+            - --dir
+            - /srv/offline/events
+            - --to
+            - logs/events/
+            - --pattern
+            - "*.parquet"
+            - --metrics-port
+            - "9105"
+          ports:
+            - name: ship-metrics
+              containerPort: 9105
+          envFrom:
+            - configMapRef:
+                name: ranker-config
+            - secretRef:
+                name: ranker-sync
+                optional: true
+          resources:
+            requests:
+              cpu: 20m
+              memory: 96Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: offline
+              mountPath: /srv/offline
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: ingester
+          image: ghcr.io/yourorg/realtime-ranker-jobs:0.1.0
+          command: ["python", "-m", "ranker.ingestion", "kafka", "--no-catalog"]
+          ports:
+            - name: metrics
+              containerPort: 9102
+          envFrom:
+            - configMapRef:
+                name: ingester-config
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: offline
+              mountPath: /srv/offline
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: offline
+          persistentVolumeClaim:
+            claimName: ingester-offline
+        - name: tmp
+          emptyDir: {}
+      terminationGracePeriodSeconds: 30
