@@ -40,3 +40,20 @@ variants:
   - {name: tt_lr02, model: two_tower, set: {two_tower: {learning_rate: 0.02}}}
   - {name: tt_lr01_ep16, model: two_tower, set: {two_tower: {learning_rate: 0.01, epochs: 16}}}
   - {name: tt_lr01_id64, model: two_tower, set: {two_tower: {learning_rate: 0.01, id_dim: 64}}}
+
+  # Round 3: the user-tower and loss options, one at a time on the round-2 choice
+  # (learning rate 0.01, temperature 0.1, no hard negatives).
+  - {name: tt_r3_position, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: position}}}
+  - {name: tt_r3_item, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, history_space: item}}}
+  - {name: tt_r3_item_residual, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, history_space: item, residual: true}}}
+  - {name: tt_r3_full, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, softmax: full}}}
+  - {name: tt_r3_full_temp005, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.05, hard_negative_start_epoch: 99, softmax: full}}}
+
+  # Round 4: combinations of the round-3 improvements, then the settings they change the
+  # best value of (longer histories once recent items weigh more, epochs, width).
+  - {name: tt_r4_pos_res, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: position, history_space: item, residual: true}}}
+  - {name: tt_r4_pos_res_h50, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: position, history_space: item, residual: true, history_len: 50}}}
+  - {name: tt_r4_pos_h50, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: position, history_len: 50}}}
+  - {name: tt_r4_pos_res_ep16, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: position, history_space: item, residual: true, epochs: 16}}}
+  - {name: tt_r4_pos_res_dim128, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: position, history_space: item, residual: true, dim: 128, id_dim: 64, hidden: 256}}}
+  - {name: tt_r4_pos_res_temp005, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.05, hard_negative_start_epoch: 99, pooling: position, history_space: item, residual: true}}}

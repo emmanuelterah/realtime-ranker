@@ -34,5 +34,16 @@
 | tt_lr02 | two_tower | `{"two_tower":{"learning_rate":0.02}}` | 0.6326 | 0.3418 | 0.2006 [0.1955, 0.2046] | 0.1684 | 0.9274 | 29.4 |
 | tt_lr01_ep16 | two_tower | `{"two_tower":{"learning_rate":0.01,"epochs":16}}` | 0.6284 | 0.3586 | 0.2157 [0.2110, 0.2207] | 0.1816 | 0.9598 | 69.1 |
 | tt_lr01_id64 | two_tower | `{"two_tower":{"learning_rate":0.01,"id_dim":64}}` | 0.6384 | 0.3530 | 0.2107 [0.2065, 0.2150] | 0.1777 | 0.9550 | 38.8 |
+| tt_r3_position | two_tower | `{"two_tower":{"learning_rate":0.01,"temperature":0.1,"hard_negative_start_epoch":99,"pooling":"position"}}` | 0.6773 | 0.3828 | 0.2226 [0.2175, 0.2267] | 0.1851 | 0.9636 | 23.3 |
+| tt_r3_item | two_tower | `{"two_tower":{"learning_rate":0.01,"temperature":0.1,"hard_negative_start_epoch":99,"history_space":"item"}}` | 0.6594 | 0.3475 | 0.1991 [0.1940, 0.2033] | 0.1662 | 0.9121 | 83.8 |
+| tt_r3_item_residual | two_tower | `{"two_tower":{"learning_rate":0.01,"temperature":0.1,"hard_negative_start_epoch":99,"history_space":"item","residual":true}}` | 0.6806 | 0.3934 | 0.2358 [0.2310, 0.2402] | 0.1984 | 0.9645 | 72.1 |
+| tt_r3_full | two_tower | `{"two_tower":{"learning_rate":0.01,"temperature":0.1,"hard_negative_start_epoch":99,"softmax":"full"}}` | 0.6470 | 0.3670 | 0.2181 [0.2128, 0.2226] | 0.1831 | 0.9588 | 82.5 |
+| tt_r3_full_temp005 | two_tower | `{"two_tower":{"learning_rate":0.01,"temperature":0.05,"hard_negative_start_epoch":99,"softmax":"full"}}` | 0.6406 | 0.3625 | 0.2175 [0.2129, 0.2220] | 0.1835 | 0.9641 | 88.1 |
+| tt_r4_pos_res | two_tower | `{"two_tower":{"learning_rate":0.01,"temperature":0.1,"hard_negative_start_epoch":99,"pooling":"position","history_space":"item","residual":true}}` | 0.7092 | 0.4171 | 0.2413 [0.2364, 0.2464] | 0.1984 | 0.9739 | 78.5 |
+| tt_r4_pos_res_h50 | two_tower | `{"two_tower":{"learning_rate":0.01,"temperature":0.1,"hard_negative_start_epoch":99,"pooling":"position","history_space":"item","residual":true,"history_len":50}}` | 0.7071 | 0.4205 | 0.2404 [0.2360, 0.2455] | 0.1961 | 0.9756 | 89.9 |
+| tt_r4_pos_h50 | two_tower | `{"two_tower":{"learning_rate":0.01,"temperature":0.1,"hard_negative_start_epoch":99,"pooling":"position","history_len":50}}` | 0.6774 | 0.3827 | 0.2221 [0.2174, 0.2264] | 0.1845 | 0.9624 | 24.1 |
+| tt_r4_pos_res_ep16 | two_tower | `{"two_tower":{"learning_rate":0.01,"temperature":0.1,"hard_negative_start_epoch":99,"pooling":"position","history_space":"item","residual":true,"epochs":16}}` | 0.7088 | 0.4197 | 0.2437 [0.2383, 0.2483] | 0.2008 | 0.9775 | 167.9 |
+| tt_r4_pos_res_dim128 | two_tower | `{"two_tower":{"learning_rate":0.01,"temperature":0.1,"hard_negative_start_epoch":99,"pooling":"position","history_space":"item","residual":true,"dim":128,"id_dim":64,"hidden":256}}` | 0.7110 | 0.4147 | 0.2398 [0.2346, 0.2443] | 0.1976 | 0.9760 | 214.2 |
+| tt_r4_pos_res_temp005 | two_tower | `{"two_tower":{"learning_rate":0.01,"temperature":0.05,"hard_negative_start_epoch":99,"pooling":"position","history_space":"item","residual":true}}` | 0.7041 | 0.4150 | 0.2387 [0.2341, 0.2432] | 0.1956 | 0.9729 | 66.5 |
 
 Fit times are wall-clock seconds on one run and vary between machines.

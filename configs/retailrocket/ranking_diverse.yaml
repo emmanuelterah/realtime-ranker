@@ -43,6 +43,11 @@ two_tower:
   temperature: 0.1
   # No hard negatives: equal Recall@100 at half the training time.
   hard_negative_start_epoch: 99
+  # Tuning round 4: learned weights per history position, history pooled as item-tower
+  # vectors and added to the user vector. Validation Recall@100 0.647 -> 0.709.
+  pooling: position
+  history_space: item
+  residual: true
   hard_negative_pool: 20
   hnsw_m: 32
   hnsw_ef_construction: 200
