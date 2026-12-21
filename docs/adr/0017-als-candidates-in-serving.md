@@ -79,6 +79,10 @@ Serving has constraints the evaluation does not:
   4.21–4.36 ms for two-tower, and the p99 ranges overlap (13.6–15.5 ms against
   10.2–17.4 ms, three runs each). No request fell back in any run.
 
+- Keeping the source a deployment setting paid off: with the two-tower model
+  of [ADR 0030](0030-user-tower-options.md), the ranker scores 2.9% higher
+  over two-tower candidates, so RetailRocket deployments go back to the
+  default with no code change.
 - Two rankers have to be built for a deployment that wants both the ALS
   path and the two-tower fallback ranked. Without the second ranker, the
   fallback serves two-tower retrieval order.

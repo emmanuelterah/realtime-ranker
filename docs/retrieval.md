@@ -95,6 +95,57 @@ Training is deterministic: fixed seeds, `torch.use_deterministic_algorithms`,
 one thread, and a single-threaded index build. The test suite checks that two
 runs produce identical item vectors.
 
+### User-tower options
+
+Three options change how the user tower reads history, and one changes the
+loss. Each is a config field whose default is the model above, so existing
+configs, artifacts and report hashes are unchanged:
+
+| Field | Values | What it does |
+|---|---|---|
+| `pooling` | `mean`, `position` | `position` learns one weight per history position (most recent first) and pools with their softmax, so recent items can count more than old ones |
+| `history_space` | `id`, `item` | `item` pools the item tower's output vectors, the space candidates are searched in, instead of the raw id embedding |
+| `residual` | `false`, `true` | adds the pooled history, times a learned scale, to the user tower's output before normalising (needs `item`) |
+| `softmax` | `sampled`, `full` | `full` scores every item in the catalog instead of in-batch negatives |
+
+They came from a diagnosis on the RetailRocket validation split. A third of
+the positives (32.6%) are items already in the user's history. ALS found 95.5%
+of those in its top 100, the two-tower model 88.7%. The gap also grew with
+history length: 2.6 points of Recall@100 for users with one prior item, 7.6
+points for users with 20 or more. Mean pooling dilutes long histories, and an
+id-embedding average sits in a different space from the items it is matched
+against.
+
+Recency weighting answers the first, and pooling item vectors with a residual
+answers the second: with the residual, a user whose history is a few items
+starts out near those items and the MLP learns how far to move away. On that
+validation split ([tuning](retailrocket.md#tuning)), recency weighting alone
+lifted Recall@100 from 0.647 to 0.677, the item-space residual alone to 0.681,
+and both together to 0.709. Full softmax over the 4,174 items changed nothing
+(0.647).
+
+The same diagnosis on the new model shows where the gain came from:
+
+| Validation | ALS | Two-tower, mean of ids | Two-tower, new tower |
+|---|---:|---:|---:|
+| Repeat positives found in the top 100 | 95.5% | 88.7% | 93.9% |
+| New positives found in the top 100 | 56.5% | 53.1% | 59.8% |
+| Recall@100, 1 prior item (1,517 requests) | 0.751 | 0.725 | 0.784 |
+| Recall@100, 2–4 prior items (4,893) | 0.817 | 0.789 | 0.838 |
+| Recall@100, 5–19 prior items (5,838) | 0.800 | 0.738 | 0.806 |
+| Recall@100, 20 or more (2,897) | 0.526 | 0.451 | 0.558 |
+
+It now finds more new items than ALS and leads it in every history band. It
+still finds slightly fewer repeats.
+
+The RetailRocket configs use `position`, `item` and the residual; the
+synthetic configs keep the defaults.
+
+Serving mirrors each option in NumPy: the artifact stores the position
+weights, the item-tower vector of every history token and the residual scale,
+and loads older artifacts without them. A history longer than the position
+weights is cut to their length. The parity check covers every combination.
+
 ### Why PyTorch for training and NumPy for serving
 
 Autograd, embedding layers and an optimiser make the training loop short and
@@ -186,9 +237,17 @@ retrieved candidates would use.
 
 - The synthetic data has a strong category structure that any personalised
   model can exploit. On RetailRocket, with both models tuned on the
-  validation split, ALS leads on Recall@100 (0.712 against 0.657) and the two
-  are level on NDCG@10; see [Real-data evaluation](retailrocket.md).
-- The user tower sees only the last 20 items and three context fields. Item
+  validation split, the two-tower model is level with ALS on Recall@100
+  (0.717 against 0.712, +0.6% [+0.0%, +1.1%]) and ahead on NDCG@10 (0.264
+  against 0.237), far from the 10% lead the gate asks for; see
+  [Real-data evaluation](retailrocket.md).
+- The user tower sees only the last 20 items and three context fields, and
+  weights history by position only, not by which items appear together. An
+  attention-based sequence model is not built.
+- Pooling history in item space runs the item tower over the whole
+  vocabulary in every training batch, so a fit takes 79 s on RetailRocket
+  against 15 s with id pooling. With a much larger catalog this would need
+  sampling. Item
   features beyond category, and user features such as tenure or price
   sensitivity, are not used yet.
 - Histories are static between builds, as described above.

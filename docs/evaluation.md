@@ -216,7 +216,7 @@ them from the online store. The report also includes `ranker_frozen`, the same
 model on frozen features, without a gate.
 
 On RetailRocket, with settings tuned on its validation split, the same gates
-pass except one: two-tower Recall@100 is 7.8% [−8.5%, −7.2%] *below* ALS,
+pass except one: two-tower Recall@100 is level with ALS, +0.6% [+0.0%, +1.1%],
 where 10% above is required. See [Real-data evaluation](retailrocket.md#results).
 
 ## Reproducibility

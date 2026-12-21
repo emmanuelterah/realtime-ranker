@@ -58,23 +58,29 @@ and what it costs. Test split, 16,564 requests (27 August to 17 September
 |---|---:|---:|---|
 | Popularity | 0.149 | 0.038 | 0.020 [0.018, 0.022] |
 | ALS | 0.712 | 0.408 | 0.237 [0.230, 0.241] |
-| Two-tower | 0.657 | 0.381 | 0.230 [0.224, 0.236] |
-| Two-tower + LambdaMART ranker | 0.657 | 0.458 | 0.311 [0.305, 0.318] |
+| Two-tower | 0.717 | 0.441 | 0.264 [0.258, 0.269] |
+| Two-tower + LambdaMART ranker | 0.717 | 0.500 | 0.336 [0.329, 0.343] |
 | ALS + LambdaMART ranker | 0.712 | 0.485 | 0.326 [0.320, 0.332] |
 
-The ranker lifts NDCG@10 over two-tower order by 35.1% [+33.1%, +37.0%],
-against 11% on synthetic data. Its strongest feature is whether the item is
-already in the user's history: real shoppers return to products, and the
-synthetic generator does not model that. Tuned ALS beats the two-tower model
-on Recall@100 by 7.8%, so the gate requiring two-tower to lead ALS by 10%
-fails. I kept the gate and report the failure. Re-ordering ALS candidates
-instead lifts the ranker by a further 4.6% [+3.9%, +5.6%], chosen by a rule
-fixed before the run. Serving can use either source
-(`RANKER_CANDIDATE_SOURCE=als`), at a cost of about 0.3 ms per request. An
+The ranker lifts NDCG@10 over two-tower order by 27.1% [+25.9%, +28.8%],
+against 11% on synthetic data: real shoppers return to products they viewed
+earlier, and the synthetic generator does not model that. Tuning settings
+alone left the two-tower model 7.8% behind ALS on Recall@100. A diagnosis
+showed it missed items already in the user's history and lost more as
+histories grew, so the user tower now learns a weight per history position
+and pools history as item-tower vectors with a residual
+([ADR 0030](docs/adr/0030-user-tower-options.md)). It is now level with ALS
+on Recall@100 (+0.6% [+0.0%, +1.1%]) and ahead on NDCG@10, but the gate
+requiring a 10% lead over ALS still fails. I kept the gate and report the
+failure. With the earlier model the ranker scored 4.6% higher over ALS
+candidates; with this one it scores 2.9% higher over two-tower candidates,
+by the same rule fixed before the run. Serving can use either source
+(`RANKER_CANDIDATE_SOURCE`), and ALS costs about 0.3 ms more per request. An
 optional re-ranking pass trades a little NDCG for category variety: at the
-decay chosen on validation it raises top-10 category diversity by 28–39% for
-0.5–0.6% NDCG@10 ([ADR 0018](docs/adr/0018-category-diversity.md)). The
-subset covers engaged visitors and the most-viewed 1.8% of items only.
+decay chosen on validation it raised top-10 category diversity by 28–39% for
+0.5–0.6% NDCG@10 with the earlier model
+([ADR 0018](docs/adr/0018-category-diversity.md)). The subset covers engaged
+visitors and the most-viewed 1.8% of items only.
 
 ### Synthetic data
 

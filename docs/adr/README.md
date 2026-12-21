@@ -22,7 +22,7 @@ things change, so the reasoning stays visible.
 | [0013](0013-online-feature-store.md) | An online feature store in Redis with reference-time counters | Accepted |
 | [0014](0014-retailrocket-subset-and-synthetic-slates.md) | Real-data evaluation on a filtered RetailRocket subset with synthesized slates | Accepted |
 | [0015](0015-tuning-on-the-retailrocket-validation-split.md) | Tuning on the RetailRocket validation split with a selection rule fixed in advance | Accepted |
-| [0016](0016-ranker-over-als-candidates.md) | The ranker re-orders ALS candidates on RetailRocket | Accepted |
+| [0016](0016-ranker-over-als-candidates.md) | The ranker re-orders ALS candidates on RetailRocket | Superseded by [0030](0030-user-tower-options.md) |
 | [0017](0017-als-candidates-in-serving.md) | ALS candidates in serving, chosen per deployment with a load-time fallback | Accepted |
 | [0018](0018-category-diversity.md) | Category diversity as a greedy decay on calibrated probabilities | Accepted |
 | [0019](0019-freshness-and-drift-monitoring.md) | Freshness timestamps and in-process PSI drift with alert rules | Accepted |
@@ -36,3 +36,4 @@ things change, so the reasoning stays visible.
 | [0027](0027-click-attribution-by-list.md) | Outcomes credited to the list a click names, last-touch otherwise | Accepted |
 | [0028](0028-sequential-plans-and-promotion-job.md) | Sequential plans with a confidence sequence, and a promotion job | Accepted |
 | [0029](0029-experiment-layers.md) | Concurrent experiments in layers, with serving parameters | Accepted |
+| [0030](0030-user-tower-options.md) | Position-weighted, item-space history in the user tower | Accepted |

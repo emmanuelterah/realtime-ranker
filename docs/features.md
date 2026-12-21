@@ -269,5 +269,5 @@ Redis would run on its own host.
   Docker Compose only.
 - **No established quality gain.** On synthetic data the gain cannot appear,
   for the reasons above. On RetailRocket the point-in-time ranker scores
-  0.311 NDCG@10 against 0.303 frozen, and leads in every split and segment,
+  0.336 NDCG@10 against 0.325 frozen, and leads in every split and segment,
   but each pair of intervals overlaps; see [Real-data evaluation](retailrocket.md).

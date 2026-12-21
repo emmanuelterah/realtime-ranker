@@ -1,6 +1,8 @@
 # 0016. The ranker re-orders ALS candidates on RetailRocket
 
-**Status:** Accepted. Serving supports ALS candidates since
+**Status:** Superseded by [ADR 0030](0030-user-tower-options.md) on
+RetailRocket: with that two-tower model the same rule keeps two-tower
+candidates. Serving supports both sources since
 [ADR 0017](0017-als-candidates-in-serving.md).
 
 ## Context
@@ -70,3 +72,8 @@ and whether the answer carries through the ranker, not only retrieval.
   reports and the tuned validation metrics reproduce exactly.
 - Serving took ALS candidates in [ADR 0017](0017-als-candidates-in-serving.md),
   selected per deployment with `RANKER_CANDIDATE_SOURCE=als`.
+- With the two-tower model of [ADR 0030](0030-user-tower-options.md), the
+  same rule reverses the choice: the ALS-fed ranker scores 0.299 on
+  validation against 0.310, −3.5% [−4.3%, −2.8%], and 0.326 on test against
+  0.336, −2.9% [−3.5%, −2.2%]. Two-tower candidates are again the better
+  source on RetailRocket.

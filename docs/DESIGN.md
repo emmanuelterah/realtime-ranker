@@ -231,7 +231,7 @@ the consequences.
 | An online feature store in Redis with reference-time counters | [ADR 0013](adr/0013-online-feature-store.md) |
 | Real-data evaluation on a filtered RetailRocket subset with synthesized slates | [ADR 0014](adr/0014-retailrocket-subset-and-synthetic-slates.md) |
 | Tuning on the RetailRocket validation split with a selection rule fixed in advance | [ADR 0015](adr/0015-tuning-on-the-retailrocket-validation-split.md) |
-| The ranker re-orders ALS candidates on RetailRocket | [ADR 0016](adr/0016-ranker-over-als-candidates.md) |
+| The ranker re-orders ALS candidates on RetailRocket, until the stronger two-tower model reversed it | [ADR 0016](adr/0016-ranker-over-als-candidates.md) |
 | ALS candidates in serving, chosen per deployment with a load-time fallback | [ADR 0017](adr/0017-als-candidates-in-serving.md) |
 | Category diversity as a greedy decay on calibrated probabilities | [ADR 0018](adr/0018-category-diversity.md) |
 | Freshness timestamps and in-process PSI drift with alert rules | [ADR 0019](adr/0019-freshness-and-drift-monitoring.md) |
@@ -245,6 +245,7 @@ the consequences.
 | Outcomes credited to the list a click names, last-touch otherwise | [ADR 0027](adr/0027-click-attribution-by-list.md) |
 | Sequential plans with a confidence sequence, and a promotion job | [ADR 0028](adr/0028-sequential-plans-and-promotion-job.md) |
 | Concurrent experiments in layers, with serving parameters | [ADR 0029](adr/0029-experiment-layers.md) |
+| Position-weighted, item-space history in the user tower | [ADR 0030](adr/0030-user-tower-options.md) |
 
 ## 8. Testing
 
@@ -281,4 +282,4 @@ evaluation harness were shaped so each can be added without changing the API.
 | Online features in Kubernetes | Manifests for the feature writer and a persistent, non-evicting Redis; today they run in Docker Compose only |
 | Redis Cluster support | Hash-tagged user keys and item tables sharded by item, so the feature store can outgrow one instance |
 | Scheduled promotion in Kubernetes | Shipping the API's request log to where the promotion job can read it, and a CronJob that runs the job |
-| A stronger two-tower model | Item features beyond id and category, a sequence-aware user tower, and a wider search than 29 variants; tuning moved it by 2% on RetailRocket |
+| A stronger two-tower model | Item features beyond id and category, and an attention-based sequence model; with position-weighted, item-space history it is level with ALS on RetailRocket Recall@100, short of the 10% lead the gate asks for |

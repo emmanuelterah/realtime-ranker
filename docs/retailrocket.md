@@ -139,16 +139,20 @@ cheaper or simpler one. The test split was read only by the final
 evaluation. ALS got the same search effort as the two-tower model, because
 the gate compares them.
 
-**Retrieval.** 29 variants in two rounds: one parameter at a time around the
-synthetic settings, then combinations of what helped. All of them, including
-the ones that lost, are in
+**Retrieval.** 40 variants in four rounds. The first two rounds changed one
+parameter at a time around the synthetic settings, then combined what helped.
+The last two tested new user-tower options, after the first two rounds had
+left the two-tower model behind ALS: one at a time, then combined. All of
+them, including the ones that lost, are in
 [`tuning_retrieval.md`](../reports/retailrocket/tuning_retrieval.md).
 
 | Validation Recall@100 | ALS | Two-tower |
 |---|---:|---:|
 | Synthetic settings | 0.602 | 0.628 |
-| Best single change | 0.681 (128 factors) | 0.641 (learning rate 0.01) |
-| Chosen combination | 0.692 | 0.647 |
+| Best single change, rounds 1–2 | 0.681 (128 factors) | 0.641 (learning rate 0.01) |
+| Chosen combination, rounds 1–2 | 0.692 | 0.647 |
+| Best single change, round 3 | – | 0.681 (item-space residual) |
+| Chosen combination, round 4 | – | 0.709 |
 
 - ALS gains most from capacity and confidence weighting. 64 factors reach
   0.663 and 128 reach 0.681. Alpha 40 alone reaches 0.643, and alpha 1 drops
@@ -158,11 +162,24 @@ the ones that lost, are in
   factors ran out of memory at 6.2 GB during the search. That limit came
   from how the ALS solver chunked its work, which I have since fixed (see
   Cost), so 192 factors is untested rather than infeasible.
-- The two-tower model barely moves. A learning rate of 0.01, temperature 0.1
-  and switching off hard negatives each add up to 0.013. Fewer or more epochs,
-  wider towers, a longer history and larger batches all score at or below the
-  baseline. The chosen combination drops hard-negative mining, which also
-  halves training time (15 s against 31 s).
+- In rounds 1 and 2 the two-tower model barely moved. A learning rate of
+  0.01, temperature 0.1 and switching off hard negatives each add up to
+  0.013. Fewer or more epochs, wider towers, a longer history and larger
+  batches all score at or below the baseline. The chosen combination drops
+  hard-negative mining, which also halves training time (15 s against 31 s).
+- Rounds 3 and 4 changed the model instead of its settings, after a
+  diagnosis of where ALS won: on items already in the user's history and on
+  long histories ([Retrieval](retrieval.md#user-tower-options)). Learned
+  weights per history position lifted Recall@100 to 0.677. Pooling history as
+  item-tower vectors with a residual connection lifted it to 0.681, though
+  pooling those vectors without the residual reached only 0.659. Together
+  they reach 0.709. Full softmax over all items instead of in-batch negatives
+  changed nothing (0.647, and 0.641 at temperature 0.05). Around the
+  combination, 50 items of history (0.707), 16 epochs (0.709) and a lower
+  temperature (0.704) did not help. Twice the width scored 0.711, within
+  0.002, so the narrower model is kept. Training takes 79 s against 15 s,
+  because every batch now runs the item tower over the whole item vocabulary
+  to pool history.
 
 **Ranker.** `scripts/ranker_rounds.py` over the tuned two-tower candidates.
 Held-out NDCG@10 is within 0.001 of its smoothed maximum (226 trees) from 117
@@ -197,9 +214,9 @@ Full reports:
 | Random | 0.024 | 0.002 | 0.001 | 0.001 | 1.000 |
 | Popularity | 0.149 | 0.038 | 0.020 [0.018, 0.022] | 0.019 | 0.002 |
 | ALS | 0.712 | 0.408 | 0.237 [0.230, 0.241] | 0.196 | 0.899 |
-| Two-tower | 0.657 | 0.381 | 0.230 [0.224, 0.236] | 0.194 | 0.936 |
-| Ranker, frozen features | 0.657 | 0.445 | 0.303 [0.296, 0.309] | 0.267 | 0.931 |
-| Ranker, point-in-time features | 0.657 | 0.458 | 0.311 [0.305, 0.318] | 0.274 | 0.894 |
+| Two-tower | 0.717 | 0.441 | 0.264 [0.258, 0.269] | 0.220 | 0.958 |
+| Ranker, frozen features | 0.717 | 0.483 | 0.325 [0.319, 0.332] | 0.286 | 0.945 |
+| Ranker, point-in-time features | 0.717 | 0.500 | 0.336 [0.329, 0.343] | 0.294 | 0.911 |
 
 Global and context popularity are identical here, because every RetailRocket
 event has the same surface and locale. The rankers re-order the two-tower
@@ -210,23 +227,31 @@ model's 100 candidates, so they share its Recall@100.
 | Model | Recall@100 | NDCG@10 |
 |---|---|---|
 | ALS | 0.610 → 0.712 | 0.140 → 0.237 |
-| Two-tower | 0.645 → 0.657 | 0.233 → 0.230 |
-| Ranker, point-in-time features | 0.645 → 0.657 | 0.307 → 0.311 |
+| Two-tower, rounds 1–2 | 0.645 → 0.657 | 0.233 → 0.230 |
+| Two-tower, rounds 3–4 | 0.657 → 0.717 | 0.230 → 0.264 |
+| Ranker, point-in-time features, rounds 1–2 | 0.645 → 0.657 | 0.307 → 0.311 |
+| Ranker, point-in-time features, rounds 3–4 | 0.657 → 0.717 | 0.311 → 0.336 |
 
 **Gates**, test split, with 95% paired bootstrap intervals on the lift:
 
 | Gate | Synthetic | RetailRocket, synthetic settings | RetailRocket, tuned | Result |
 |---|---:|---:|---:|---|
 | ALS Recall@100 above popularity | +2.0% | +309.9% | +378.9% [+363.0%, +398.2%] | pass |
-| Two-tower Recall@100 at least 10% above popularity | +13.6% | +333.6% | +341.5% [+326.4%, +358.9%] | pass |
-| Two-tower Recall@100 at least 10% above ALS | +11.3% | +5.8% | −7.8% [−8.5%, −7.2%] | **fail** |
-| Ranker NDCG@10 at least 5% above two-tower order | +11.4% | +32.0% | +35.1% [+33.1%, +37.0%] | pass |
+| Two-tower Recall@100 at least 10% above popularity | +13.6% | +333.6% | +381.5% [+366.9%, +399.7%] | pass |
+| Two-tower Recall@100 at least 10% above ALS | +11.3% | +5.8% | +0.6% [+0.0%, +1.1%] | **fail** |
+| Ranker NDCG@10 at least 5% above two-tower order | +11.4% | +32.0% | +27.1% [+25.9%, +28.8%] | pass |
 | Ranker ECE at most 0.05 | 0.0012 | 0.0002 | 0.0003 | pass |
 
-The ranker's validation lift is +37.2% (0.287 against 0.209), so the test
-result is not specific to one period.
+The tuned column uses the round 4 two-tower model. With the rounds 1–2 model
+the two-tower gate against ALS stood at −7.8% [−8.5%, −7.2%] and the ranker's
+lift at +35.1% [+33.1%, +37.0%]; the lift is smaller now because the order it
+improves on is better. The ranker's validation lift is +28.5% (0.310 against
+0.241), so the test result is not specific to one period.
 
 ### Seeds
+
+The first table uses the rounds 1–2 two-tower model; the round 4 model's
+retrieval seeds follow it.
 
 `make retailrocket-seeds` repeats the tuned retrieval and ranking evaluations
 with every model seed set to 1, then to 2 (`--set als.seed=N --set
@@ -246,6 +271,18 @@ point-in-time ranker beats the frozen-feature one by 0.007 to 0.008. The
 seed-to-seed spread of the ranker's NDCG@10 (0.003) is smaller than its
 bootstrap interval. Reports: [`seeds/`](../reports/retailrocket/seeds/).
 
+I reran the retrieval evaluation with the round 4 model at seeds 1 and 2,
+once each; the ranking seed reports are still from the rounds 1–2 model.
+
+| Seeds | ALS Recall@100 | Two-tower Recall@100 | Two-tower vs ALS (95% CI) | Two-tower NDCG@10 | ALS NDCG@10 |
+|---|---:|---:|---|---:|---:|
+| Configured | 0.712 | 0.717 | +0.6% [+0.0%, +1.1%] | 0.264 | 0.237 |
+| 1 | 0.711 | 0.721 | +1.4% [+0.8%, +2.0%] | 0.261 | 0.238 |
+| 2 | 0.710 | 0.719 | +1.2% [+0.5%, +1.8%] | 0.256 | 0.237 |
+
+The round 4 model is level with or slightly ahead of ALS on Recall@100 at
+every seed, far short of the 10% gate, and ahead on NDCG@10 at every seed.
+
 ## What the real data changed
 
 **Popularity is close to useless.** On synthetic data popularity reaches 0.80
@@ -255,25 +292,35 @@ over 4,174 items is much flatter at the top. Popularity remains the right
 fallback for visitors with no history, because nothing else can serve them,
 but it should not be read as a strong baseline.
 
-**Tuned ALS is the better retrieval model here.** With synthetic settings the
-two-tower model led ALS on Recall@100 by 5.8%. Tuning lifted ALS by 17% and
-the two-tower model by 2%, so ALS now leads by 7.8%: 0.712 against 0.657.
-The two are level on NDCG@10 (0.237 against 0.230, with overlapping
-intervals). The two-tower model still covers more of the catalog in its top
-10s (94% against 90%) and is better on the 791 cold-start requests by
-NDCG@10 (0.272 against 0.256), but those intervals are wide. My working
-explanation, which I have not tested: ALS factorises every user's full
-co-occurrence with confidence weighting, while this two-tower model learns
-from next-item prediction with in-batch negatives and has only an item id
-and a category to describe each item. RetailRocket's other item properties
-are hashed, so there is little content for an item tower to use.
+**The two retrieval models end level on recall.** With
+synthetic settings the two-tower model led ALS on Recall@100 by 5.8%. Tuning
+settings alone lifted ALS by 17% and the two-tower model by 2%, so ALS led by
+7.8%: 0.712 against 0.657. A diagnosis showed where: ALS found 95.5% of the
+validation positives the user had already seen and the two-tower model
+88.7%, and ALS's lead grew with history length, because a mean of id
+embeddings loses both order and the item tower's view of each item. Two
+changes to the user tower close the gap
+([Retrieval](retrieval.md#user-tower-options),
+[ADR 0030](adr/0030-user-tower-options.md)). The two-tower model now reaches
+0.717 against ALS's 0.712, a lift of +0.6% [+0.0%, +1.1%], which is level
+and far from the 10% gate. On NDCG@10 it leads, 0.264 [0.258, 0.269] against
+0.237 [0.230, 0.241], with intervals that do not overlap; on the 791
+cold-start requests it leads by NDCG@10 (0.283 against 0.256) and trails by
+Recall@100 (0.754 against 0.766), both within wide intervals. It still covers
+more of the catalog in its top 10s (96% against 90%), but its top 10s are now
+narrower by category (0.85 bits against 0.99), because ordered history pulls
+recommendations towards the categories just viewed. RetailRocket's other item
+properties are hashed, so the item tower still has only an id and a category
+to work with.
 
-This matters beyond the gate. The ranker re-orders the two-tower model's 100
-candidates, so it can never recover a target outside them. On average the
-two-tower top 100 misses 34% of a test request's positives, against 29% for
-ALS. Choosing the candidate source (two-tower, ALS or a merge of both) is an
+This matters beyond the gate. The ranker re-orders the retriever's 100
+candidates, so it can never recover a target outside them. With the rounds
+1–2 model the two-tower top 100 missed 34% of a test request's positives on
+average, against 29% for ALS; with the round 4 model both miss about 28%.
+Choosing the candidate source (two-tower, ALS or a merge of both) is an
 architecture decision with serving consequences, so I measured it before
-building anything. `scripts/candidate_union.py` fits both tuned models before
+building anything. The union measurement below used the rounds 1–2
+two-tower model and has not been rerun. `scripts/candidate_union.py` fits both tuned models before
 the validation split and compares their union with each model alone at the
 same number of candidates, because a larger set finds more by size alone
 ([`candidate_union.md`](../reports/retailrocket/candidate_union.md)):
@@ -294,57 +341,62 @@ candidates it is slightly worse. A merge would add a second retrieval path,
 per-source ranker features and 45% more candidates to score, for almost no
 recall. Feeding the ranker from ALS alone captures nearly all of the gain.
 
-**The ranker is better over ALS candidates.** I then evaluated the same
-ranker re-ordering ALS's top 100 instead of the two-tower model's
+**The ranker over ALS candidates won, then lost.** With the rounds 1–2
+two-tower model I evaluated the same ranker re-ordering ALS's top 100 instead
+of the two-tower model's
 ([ADR 0016](adr/0016-ranker-over-als-candidates.md),
 [`ranking_als.md`](../reports/retailrocket/ranking_als.md)). Before running
 it I fixed the rule: switch only if the ALS-fed ranker beats the
 two-tower-fed ranker on validation NDCG@10 with the paired 95% interval of
 the lift above zero. Both rankers use the same 150 trees, which lies inside
 the near-maximum range of the validation tree-count curve for either source
-([`tuning_ranker.md`](../reports/retailrocket/tuning_ranker.md)).
+([`tuning_ranker.md`](../reports/retailrocket/tuning_ranker.md)). I reran the
+comparison with the round 4 model under the same rule:
 
 | NDCG@10 (95% CI) | Validation | Test |
 |---|---|---|
-| Ranker over two-tower candidates | 0.287 [0.282, 0.293] | 0.311 [0.305, 0.318] |
+| Ranker over two-tower candidates, rounds 1–2 model | 0.287 [0.282, 0.293] | 0.311 [0.305, 0.318] |
+| Ranker over two-tower candidates, round 4 model | 0.310 [0.305, 0.316] | 0.336 [0.329, 0.343] |
 | Ranker over ALS candidates | 0.299 [0.294, 0.305] | 0.326 [0.320, 0.332] |
-| Lift, paired 95% CI | +4.3% [+3.3%, +5.1%] | +4.6% [+3.9%, +5.6%] |
+| ALS-fed lift over the rounds 1–2 two-tower-fed ranker | +4.3% [+3.3%, +5.1%] | +4.6% [+3.9%, +5.6%] |
+| ALS-fed lift over the round 4 two-tower-fed ranker | −3.5% [−4.3%, −2.8%] | −2.9% [−3.5%, −2.2%] |
 
-The rule is met on validation, and test agrees. Against plain two-tower order
-the ALS-fed ranker lifts NDCG@10 by 41.4% [+39.3%, +43.9%], and its ECE is
-0.0003. Category diversity in the top 10 rises from 0.94 to 1.03 bits, so the
-better candidates also partly undo the narrowing described below. On the 791
-cold-start requests the two rankers are level (0.340 against 0.334, with
-intervals of about ±0.025).
+Against the earlier model the rule was met on validation, test agreed, and
+the result held for every seed: validation lifts of +4.6% and +4.4% and test
+lifts of +5.2% and +5.5% with seeds 1 and 2. Against the round 4 model the
+interval lies wholly below zero, so the rule now keeps two-tower candidates.
+Recall@100 is level (0.717 against 0.712); the difference is in the order and
+scores the ranker receives, since `retrieval_score` and `retrieval_rank` are
+two of its three strongest features. On the 791 cold-start requests the two
+are level (0.354 against 0.340, with intervals of about ±0.03). ALS
+candidates still give more varied top 10s after re-ranking, 1.03 bits against
+0.92. I ran the round 4 comparison once, with the configured seeds; the seed
+reports for it are from the earlier model.
 
-The result holds for every seed (`make retailrocket-als` repeats it with all
-model seeds set to 1, then 2):
-
-| Seeds | Validation lift (95% CI) | Test NDCG@10, ALS-fed against two-tower-fed | Test lift (95% CI) |
-|---|---|---|---|
-| Configured | +4.3% [+3.3%, +5.1%] | 0.326 against 0.311 | +4.6% [+3.9%, +5.6%] |
-| 1 | +4.6% [+3.8%, +5.4%] | 0.325 against 0.309 | +5.2% [+4.2%, +6.0%] |
-| 2 | +4.4% [+3.5%, +5.5%] | 0.325 against 0.308 | +5.5% [+4.6%, +6.4%] |
-
-Serving can now use ALS candidates
-([ADR 0017](adr/0017-als-candidates-in-serving.md)). On these artifacts an ALS
-retrieval costs about 0.27 ms more than a two-tower one, and end to end at
-200 requests per second the ALS path's p50 is 4.6 ms against 4.3 ms; the
+Serving supports both sources
+([ADR 0017](adr/0017-als-candidates-in-serving.md)), with two-tower as the
+default, and that default is now also the better choice on RetailRocket. On
+these artifacts an ALS retrieval costs about 0.27 ms more than a two-tower
+one, and end to end at 200 requests per second the ALS path's p50 is 4.6 ms
+against 4.3 ms; the
 [serving guide](serving.md#latency-measurements) has the method.
 
 **The ranker matters far more.** The ranker's lift over two-tower order is
-35% on real data, against 11% on synthetic. Its most important features by
-gain are `item_in_history`, `user_category_share` and `retrieval_score`.
-Revisiting a product seen earlier, but not immediately before, is common in
-real shopping, and the synthetic generator does not model it. The two-tower
-model ranks by similarity and has no notion of "seen before", so the ranker
-adds exactly the signal it lacks. With the two-tower order at NDCG@10 0.230,
-the ranker's 0.311 is also well above ALS alone (0.237).
+27% on real data, against 11% on synthetic. Revisiting a product seen
+earlier, but not immediately before, is common in real shopping, and the
+synthetic generator does not model it. Over the rounds 1–2 model the
+ranker's most important feature by gain was `item_in_history`, the signal the
+two-tower model lacked, and its lift was 35%. The round 4 model pools history
+as item vectors and so already favours seen items; `retrieval_score` is now
+first by gain and `item_in_history` second, and the lift is smaller. The
+ranker's NDCG@10 still rose, from 0.311 to 0.336, well above ALS alone
+(0.237).
 
 **Fresh features help a little, consistently.** The point-in-time ranker
-beats the frozen-feature ranker in every split, segment and seed: 0.311 against
-0.303 on test, 0.287 against 0.281 on validation, 0.310 against 0.302 on warm
-users and 0.334 against 0.326 on cold-start users. Each pair of intervals
+beats the frozen-feature ranker in every split, segment and seed: 0.336 against
+0.325 on test, 0.310 against 0.301 on validation, 0.335 against 0.325 on warm
+users and 0.354 against 0.333 on cold-start users. With the rounds 1–2 model
+it did too, by 0.006 to 0.008. Each pair of intervals
 overlaps, and I have not computed a paired interval for this comparison, so
 I treat it as a consistent small gain rather than an established one. On
 synthetic data there was no difference at all, for the reasons in
@@ -354,22 +406,24 @@ synthetic data there was no difference at all, for the reasons in
 training but keep their own history at request time; 91.5% of their test
 requests have some. Both retrieval models fold that history in at request
 time, so they serve these users at least as well as warm ones (two-tower
-NDCG@10 0.272 [0.245, 0.294] on 791 requests, against 0.228 on warm). The
+NDCG@10 0.283 [0.261, 0.307] on 791 requests, against 0.263 on warm). The
 segment measures users the model never trained on, not users without
 history.
 
-**The ranker narrows category diversity.** Category entropy in the top 10
-falls from 1.05 bits for two-tower to 0.94 for the ranker, an 11% drop. On
-synthetic data it falls by 6% (1.65 to 1.55). `user_category_share` is the second most important
-feature, so the ranker leans towards categories the user already browses.
-[Category diversity](#category-diversity) buys the variety back for about
-0.5% of NDCG@10.
+**The narrowing moved from the ranker to the retriever.** With the rounds
+1–2 model, category entropy in the top 10 fell from 1.05 bits for two-tower
+order to 0.94 for the ranker, an 11% drop; on synthetic data it falls by 6%
+(1.65 to 1.55). The round 4 model's own order is narrower, 0.85 bits, and the
+ranker now widens it to 0.92. Either way the ranker's top 10s are less varied
+than ALS order (0.99). [Category diversity](#category-diversity) buys the
+variety back for about 0.5% of NDCG@10; that sweep used the rounds 1–2
+model.
 
 **Calibration error is small partly because positives are rare.** The ranker
-predicts an average probability of 0.0073 against a positive rate of 0.0070
-over all 100 candidates, and ECE is 0.0003. With a 0.7% base rate, even a
+predicts an average probability of 0.0076 against a positive rate of 0.0077
+over all 100 candidates, and ECE is 0.0003. With a 0.8% base rate, even a
 badly calibrated model has small absolute errors. ECE over each top 10 is
-0.0024, where positives are denser. The 0.05 ceiling was set on synthetic
+0.0047, where positives are denser. The 0.05 ceiling was set on synthetic
 data and is loose here.
 
 ## Category diversity
@@ -379,6 +433,9 @@ discounted: every position takes the candidate with the highest calibrated
 probability × decay^n, where n counts items of its category already placed
 ([ADR 0018](adr/0018-category-diversity.md); method in the
 [ranking guide](ranking.md#category-diversity)).
+
+This section and [Drift](#drift) were measured with the rounds 1–2
+two-tower model and have not been rerun.
 
 **Choosing the decay.** `scripts/diversity_sweep.py` fits each ranker once
 before the validation split and re-orders its scores at ten decays from 1.0
@@ -458,6 +515,7 @@ Measured in the cloud workspace (two cores, no GPU):
 | Conversion | 46 s |
 | Ingestion | 59 s |
 | One retrieval tuning variant | 15 s to 5 min to fit, plus about 30 s to score |
+| Round 4 two-tower fit | 79 s, against 15 s for the rounds 1–2 model |
 | One ranker tree-count curve (5 blocks × 3 seeds) | 47 min |
 | `make retailrocket-evaluate` (all three, each run twice by `--check`) | 110 min |
 | `make retailrocket-seeds` (retrieval and ranking, two seeds, once each) | 110 min |
@@ -507,12 +565,16 @@ downloads it with `make retailrocket-fetch`.
 - **No context.** Every event has the same surface and locale. The context
   features in both towers and the ranker are constant.
 - **One validation period and a small search.** Every setting was chosen on
-  one 20-day validation period, from 29 retrieval variants and two ranker
-  curves. A wider search would probably find more, especially for the
-  two-tower model.
-- **The candidate source is a deployment choice.** The ranker scores 4.6%
-  higher over ALS candidates here, but the two-tower model remains the
-  default because it is the better retriever on synthetic data.
+  one 20-day validation period, from 40 retrieval variants and two ranker
+  curves. A wider search would probably find more.
+- **Some sections use the earlier two-tower model.** The candidate union,
+  diversity sweep and tests, drift thresholds, ranker tree-count curves and
+  ranking seed runs were measured with the rounds 1–2 model, each labelled
+  where it appears.
+- **The candidate source is a deployment choice.** The ranker scores 2.9%
+  higher over two-tower candidates than over ALS candidates here, and the
+  two-tower model is the better retriever on synthetic data, so two-tower is
+  the default. With the earlier two-tower model the order was reversed.
 
 ## Commands
 
