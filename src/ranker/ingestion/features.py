@@ -2,9 +2,14 @@
 
 python -m ranker.ingestion.features --redis-url redis://localhost:6379/0 --bootstrap file
 python -m ranker.ingestion.features --redis-url redis://localhost:6379/0 kafka
+python -m ranker.ingestion.features --bootstrap-bucket logs/events/ kafka
 
-``--bootstrap`` first loads every event in the latest snapshot. The stream then
-adds newer events; events seen in both are dropped by the store's dedupe.
+A store with no reference instant is empty. Only then does the writer fill it:
+``--bootstrap`` loads every event in the latest snapshot, ``--bootstrap-bucket`` every
+event file the ingester shipped under that bucket prefix, and on Kafka it then replays
+the topic from its oldest retained event, ignoring the group's offsets. Events seen in
+both are dropped by the store's dedupe. A store that is not empty is never filled
+again, because events whose markers have expired would be counted twice.
 With ``--metrics-port`` the writer serves Prometheus metrics, including outcome counts
 of the impressions it sees on the stream (``ranker.ingestion.outcome_tracker``).
 """
@@ -14,8 +19,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import math
+import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -31,6 +37,8 @@ from ranker.ingestion.sources import FileSource, KafkaSource, Source
 from ranker.ingestion.validate import Rejection, Validator
 from ranker.offline.snapshot import resolve_snapshot, verify_snapshot
 from ranker.online.redis_store import RedisFeatureStore, connect
+from ranker.sync.bucket import Bucket, SyncSettings
+from ranker.sync.ship import pull
 
 BATCH = 2_000
 
@@ -48,12 +56,19 @@ class WriterStats:
 def snapshot_events(snapshot_dir: Path, batch: int = BATCH) -> Iterator[list[dict[str, Any]]]:
     """Every event in a verified snapshot, oldest first, in batches."""
     verify_snapshot(snapshot_dir)
+    return parquet_events(str(snapshot_dir / "events.parquet"), batch)
+
+
+def parquet_events(source: str, batch: int = BATCH) -> Iterator[list[dict[str, Any]]]:
+    """Every distinct event in the Parquet files matching ``source``, a path or glob of
+    snapshot or offline-store files, oldest first, in batches."""
     con = duckdb.connect()
     con.execute("SET TimeZone = 'UTC'")
     cursor = con.execute(
         f"""
-        SELECT event_id, event_type, user_id, item_id, ts, surface, locale, device
-        FROM read_parquet('{snapshot_dir / "events.parquet"}')
+        SELECT DISTINCT ON (event_id)
+            event_id, event_type, user_id, item_id, ts, surface, locale, device
+        FROM read_parquet('{source}', union_by_name = true)
         ORDER BY ts, event_id
         """
     )
@@ -72,10 +87,13 @@ def snapshot_events(snapshot_dir: Path, batch: int = BATCH) -> Iterator[list[dic
         ]
 
 
-async def bootstrap(store: RedisFeatureStore, snapshot_dir: Path) -> WriterStats:
-    """Load a snapshot into the store, setting its reference instant from the first event."""
+async def bootstrap(
+    store: RedisFeatureStore, batches: Iterable[list[dict[str, Any]]]
+) -> WriterStats:
+    """Load event batches into the store, setting its reference instant from the first
+    event."""
     stats = WriterStats()
-    for events in snapshot_events(snapshot_dir):
+    for events in batches:
         if store.ref is None:
             await store.init_ref(events[0]["ts"])
         applied = await store.apply_many(events)
@@ -186,7 +204,16 @@ def build_parser(cfg: Settings) -> argparse.ArgumentParser:
     parser.add_argument("--dedupe-ttl", type=int, default=cfg.features_dedupe_ttl_s)
     parser.add_argument("--cluster", action="store_true", default=cfg.features_redis_cluster)
     parser.add_argument("--item-shards", type=int, default=cfg.features_item_shards)
-    parser.add_argument("--bootstrap", action="store_true", help="load the latest snapshot first")
+    filling = parser.add_mutually_exclusive_group()
+    filling.add_argument(
+        "--bootstrap", action="store_true", help="fill an empty store from the latest snapshot"
+    )
+    filling.add_argument(
+        "--bootstrap-bucket",
+        default=None,
+        metavar="PREFIX",
+        help="fill an empty store from the event files under this bucket prefix",
+    )
     parser.add_argument("--root", type=Path, default=cfg.offline_root)
     parser.add_argument("--snapshot", default=None)
     parser.add_argument("--metrics-port", type=int, default=cfg.features_metrics_port)
@@ -205,11 +232,38 @@ def build_parser(cfg: Settings) -> argparse.ArgumentParser:
     return parser
 
 
-def kafka_start(*, from_beginning: bool, store_empty: bool, bootstrapped: bool) -> str | None:
-    """``"beginning"`` when the topic must be replayed: asked for, or the store is empty and
-    no snapshot fills it; ``None`` to resume from the group's committed offsets."""
-    if from_beginning or (store_empty and not bootstrapped):
+def kafka_start(*, from_beginning: bool, store_empty: bool) -> str | None:
+    """``"beginning"`` when the topic must be replayed: asked for, or the store was empty,
+    whether or not a bootstrap filled it since; ``None`` to resume from the group's committed
+    offsets."""
+    if from_beginning or store_empty:
         return "beginning"
+    return None
+
+
+def bucket_events(bucket: Bucket, prefix: str, scratch: Path) -> Iterator[list[dict[str, Any]]]:
+    """Every event in the Parquet files under ``prefix`` in ``bucket``, downloaded to
+    ``scratch``, oldest first, in batches; none if there are no files."""
+    pulled = pull(bucket, prefix, scratch)
+    get_logger().info(
+        "event files pulled for bootstrap", extra={"fields": {"prefix": prefix, "files": pulled}}
+    )
+    if not any(scratch.rglob("*.parquet")):
+        return iter(())
+    return parquet_events(str(scratch / "**" / "*.parquet"))
+
+
+async def fill(store: RedisFeatureStore, args: argparse.Namespace) -> WriterStats | None:
+    """Bootstrap an empty store from the snapshot or the bucket, as asked; ``None`` if no
+    bootstrap was asked for."""
+    if args.bootstrap:
+        return await bootstrap(store, snapshot_events(resolve_snapshot(args.root, args.snapshot)))
+    if args.bootstrap_bucket:
+        with tempfile.TemporaryDirectory(prefix="bootstrap-") as scratch:
+            bucket = Bucket.from_settings(SyncSettings())
+            return await bootstrap(
+                store, bucket_events(bucket, args.bootstrap_bucket, Path(scratch))
+            )
     return None
 
 
@@ -225,18 +279,16 @@ async def run(args: argparse.Namespace) -> WriterStats:
     )
     try:
         store_empty = await store.load_ref() is None
-        if args.bootstrap:
-            loaded = await bootstrap(store, resolve_snapshot(args.root, args.snapshot))
+        loaded = await fill(store, args) if store_empty else None
+        if loaded is not None:
             print(f"bootstrap: {loaded.applied} applied, {loaded.duplicates} already present")
+        elif args.bootstrap or args.bootstrap_bucket:
+            print("bootstrap skipped: the store is not empty")
         source: Source
         if args.mode == "file":
             source = FileSource(args.input)
         else:
-            start = kafka_start(
-                from_beginning=args.from_beginning,
-                store_empty=store_empty,
-                bootstrapped=args.bootstrap,
-            )
+            start = kafka_start(from_beginning=args.from_beginning, store_empty=store_empty)
             if start and not args.from_beginning:
                 get_logger().info("feature store is empty; replaying the topic from the start")
             source = KafkaSource.connect(args.bootstrap_servers, args.topic, args.group, start)

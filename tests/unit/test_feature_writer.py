@@ -102,22 +102,14 @@ async def test_heartbeat_reports_the_store_memory(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("from_beginning", "store_empty", "bootstrapped", "expected"),
-    [
-        (False, False, False, None),
-        (False, True, False, "beginning"),
-        (False, True, True, None),
-        (True, False, False, "beginning"),
-    ],
+    ("from_beginning", "store_empty", "expected"),
+    [(False, False, None), (False, True, "beginning"), (True, False, "beginning")],
 )
 def test_kafka_start_replays_into_an_empty_store(
-    from_beginning: bool, store_empty: bool, bootstrapped: bool, expected: str | None
+    from_beginning: bool, store_empty: bool, expected: str | None
 ) -> None:
-    """The topic is replayed when asked, or when the store is empty and no snapshot fills it."""
-    got = kafka_start(
-        from_beginning=from_beginning, store_empty=store_empty, bootstrapped=bootstrapped
-    )
-    assert got == expected
+    """The topic is replayed when asked, or when the store was empty at start."""
+    assert kafka_start(from_beginning=from_beginning, store_empty=store_empty) == expected
 
 
 def test_snapshot_events_are_complete_and_ordered(tmp_path: Path) -> None:

@@ -9,19 +9,20 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import numpy as np
 import pytest
 import redis.asyncio as aioredis
 import redis.exceptions
 
+from helpers import assert_store_matches
 from ranker.online.redis_store import RedisFeatureStore, StoreLayoutError, connect
 from ranker.online.store import MemoryFeatureStore
-from ranker.ranking.features import Codes, RequestFeatures, feature_matrix
 
 TARGETS = {"single": "RANKER_REDIS_IT", "cluster": "RANKER_REDIS_CLUSTER_IT"}
 
 T0 = datetime(2026, 5, 1, tzinfo=UTC)
 AS_OF = T0 + timedelta(days=11)
+USERS = [f"u{n}" for n in range(5)]
+ITEMS = [f"i{n}" for n in range(13)]
 
 
 def _events() -> list[dict]:
@@ -66,12 +67,6 @@ async def _store(target: str = "single", prefix: str = "") -> RedisFeatureStore:
     return store
 
 
-def _rows(view, history: tuple[str, ...]) -> np.ndarray:  # type: ignore[no-untyped-def]
-    """Feature rows for every item, for user u1."""
-    request = RequestFeatures("u1", "home_feed", "en-US", "ios", AS_OF, history)
-    return feature_matrix(view, Codes(), {}, request, [(f"i{n}", 0.5, n + 1) for n in range(13)])
-
-
 @pytest.mark.asyncio
 async def test_redis_matches_memory_whatever_the_order(target: str) -> None:
     """Shuffled writes to Redis give the features and histories of in-order memory writes."""
@@ -87,13 +82,7 @@ async def test_redis_matches_memory_whatever_the_order(target: str) -> None:
         assert await store.freshness() == (memory.newest, None)
         await store.heartbeat(1_700_000_000.5)
         assert await store.freshness() == (memory.newest, 1_700_000_000.5)
-        state = await store.state(AS_OF)
-        for n in range(5):
-            assert await store.user(f"u{n}") == memory.user(f"u{n}")
-        history = memory.user("u1").history  # type: ignore[union-attr]
-        view = memory.state(AS_OF)
-        state.user_total, state.user_last = view.user_total, view.user_last
-        np.testing.assert_allclose(_rows(state, history), _rows(view, history), rtol=1e-9)
+        await assert_store_matches(store, memory, USERS, ITEMS, AS_OF)
     finally:
         await store.close()
 
@@ -130,12 +119,7 @@ async def test_a_full_store_refuses_writes_and_a_replay_converges(target: str) -
         assert (await store.memory_use())[1] == used - 1
         await admin.config_set("maxmemory", "0")
         assert await store.apply_many(events) == len(events) - 120
-        for n in range(5):
-            assert await store.user(f"u{n}") == memory.user(f"u{n}")
-        history = memory.user("u1").history  # type: ignore[union-attr]
-        state, view = await store.state(AS_OF), memory.state(AS_OF)
-        state.user_total, state.user_last = view.user_total, view.user_last
-        np.testing.assert_allclose(_rows(state, history), _rows(view, history), rtol=1e-9)
+        await assert_store_matches(store, memory, USERS, ITEMS, AS_OF)
     finally:
         await admin.config_set("maxmemory", saved["maxmemory"])
         await admin.config_set("maxmemory-policy", saved["maxmemory-policy"])
