@@ -201,6 +201,7 @@ ranking anyway; a test checks that the served order is unchanged.
 | `FeatureEventsStale` | newest event older than 1 h, for 30 min | warning |
 | `FeatureStoreMemoryHigh` | feature store Redis above 85% of `maxmemory`, for 15 min | warning |
 | `ArtifactSyncFailing` | a kind not pulled from object storage for 10 min, for 5 min | warning |
+| `ShippingFailing` | a stream's files not all shipped to object storage for 15 min, for 5 min | warning |
 | `ArtifactDataOld` | an artifact's data older than 7 days, for 1 h | warning |
 | `RankerFeatureDrift` | a stable feature's PSI above 0.6 in the last window | warning |
 | `RankerScoreDrift` | score PSI above 0.15 in the last window | warning |

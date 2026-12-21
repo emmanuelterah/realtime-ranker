@@ -375,7 +375,8 @@ which I have not measured, `always` would cost more.
   artifact features meanwhile. A replica with Sentinel, or a managed Redis,
   would shorten that.
 - **No snapshot bootstrap in Kubernetes.** A new store there starts from the
-  topic's retention, not from the offline store.
+  topic's retention. The ingester's offline store is on its own volume and in
+  the bucket, but nothing builds a snapshot from it for the writer.
 - **No established quality gain.** On synthetic data the gain cannot appear,
   for the reasons above. On RetailRocket the point-in-time ranker scores
   0.336 NDCG@10 against 0.325 frozen, and leads in every split and segment,

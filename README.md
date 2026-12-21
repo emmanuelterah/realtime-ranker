@@ -184,7 +184,10 @@ peeked at ten times ([Canaries and A/B tests](docs/experiments.md)). A
 sequential plan can be judged at every look instead: with 20 looks it promoted
 such a candidate 0.6% of the time, stopped one 8 points worse after a fifth of
 the fixed plan's lists, and a scheduled job promotes or stops the canary on
-its decision. Several experiments can run at once, in layers: experiments in a
+its decision. In Kubernetes that job is a CronJob fed by request-log segments
+and event files shipped to object storage; in a local run with two replicas,
+all 4,900 logged lists arrived once each and the decision matched the one from
+local files. Several experiments can run at once, in layers: experiments in a
 layer share one control and never meet in a user, and layers overlap at
 random. Experiments can vary serving settings as well as models.
 
@@ -270,7 +273,7 @@ configs/       evaluation and training configs, hashed into every report
 reports/       committed evaluation reports (synthetic at the top, RetailRocket in retailrocket/)
 tests/         unit, integration and point-in-time tests
 scripts/       load generator, code-rule checker, RetailRocket download, dashboard builder, outcome simulator
-deploy/        Kubernetes manifests (an object-storage overlay and an online-features component), Prometheus config and alert rules, Grafana dashboards
+deploy/        Kubernetes manifests (an object-storage overlay, online-features and promotion components), Prometheus config and alert rules, Grafana dashboards
 docs/          design, component guides, decision records
 ```
 

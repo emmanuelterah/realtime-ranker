@@ -192,6 +192,8 @@ function without a docstring and on any import that is not at module level.
 | A model that loads and answers but behaves differently (with shadow trials on) | Its shadow trial fails and the current models keep serving | `ModelReloadRefused`; `reload.last_error` names the measure that failed |
 | Object storage unreachable, or a blob that fails its checksum | The sidecar keeps the last pulled version and retries every interval; a pod that cannot pull at start stays in its init container | `ArtifactSyncFailing` after 10 minutes; sidecar log `artifact pull failed` |
 | A swapped-in model that errors, degrades or overloads the worker | Probation swaps the previous models back, within seconds for an overloaded worker | `ModelRolledBack`; `reload.last_error`; error log `models rolled back` |
+| Object storage unreachable for the shippers | Request-log segments and event files wait on the pods' volumes and are retried every 30 s; serving is unaffected; the promotion job judges without the unshipped files | `ShippingFailing` after 15 minutes; shipper log `ship failed`; `ranker_ship_pending_files` |
+| Promotion plan does not match the running experiment | The scheduled job refuses, changes nothing and fails its Job | Failed `promotion` Job; record with `"decision": "refused"` under `logs/decisions/` |
 | Little budget left after retrieval | Retrieval order, not cached | `fallback_reason=ranker_skipped` |
 | Ranking raises | Global popularity, not cached | `fallback_reason=pipeline_error` |
 | Process saturated | Requests over budget skip ranking; above 256 in flight get 429 | `deadline_exceeded`, `ranker_shed_total` |

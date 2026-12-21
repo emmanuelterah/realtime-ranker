@@ -287,6 +287,70 @@ sequence [+2.9, +18.6] points, promoted with `--apply`, and refused on the next
 run because the canary was gone. A fixed plan judged by the job acts only once
 the planned size is reached, so the job is safe to schedule for either kind.
 
+### Running it on a schedule in Kubernetes
+
+The promotion job needs two things that, in Kubernetes, live in other pods:
+every replica's request log and the events. The component in
+`deploy/k8s/promotion` brings both to the bucket the artifacts already use and
+runs the job hourly ([ADR 0032](adr/0032-scheduled-promotion.md)):
+
+```
+API pod:       recommend records -> segment files (emptyDir) -> ship sidecar -> logs/serve/
+ingester pod:  topic -> offline store (volume) -> ship sidecar -> logs/events/
+CronJob:       pull logs/serve/ and logs/events/ -> promote --apply --log-to-bucket
+```
+
+- **Request-log segments.** With `RANKER_SERVE_LOG_DIR` set, the API's logging
+  thread also writes each `recommend` record, the same JSON line it prints to
+  stdout, to `<pod>-<start>-<n>.jsonl.part`. A segment is finished, renamed to
+  `.jsonl`, after 5 minutes or 64 MiB when the next record arrives, and at
+  shutdown: the app's lifespan finishes it, because uvicorn exits on SIGTERM
+  by raising the signal again, which skips `atexit`. A segment left open by a
+  killed process is finished when the next process starts in that directory.
+- **Shipping.** `python -m ranker.sync.ship push` uploads finished files that
+  are not yet in the bucket every 30 seconds, keyed by their path, and makes a
+  last pass on SIGTERM. Both shippers are native sidecars (init containers
+  with `restartPolicy: Always`, Kubernetes 1.29 or later), which Kubernetes
+  stops only after the main container has exited, so the API's last segment
+  exists before the final pass. The API's shipper deletes what it has
+  shipped; the ingester's keeps its files, which are the ingester's own copy.
+  A failed upload is kept and retried, and `ShippingFailing` warns when a
+  stream has not shipped everything for 15 minutes.
+- **The CronJob.** Init containers pull the last 30 days of both prefixes
+  (`ship pull`, by upload time) into an `emptyDir`. The job then runs with
+  `--apply`, and `--log-to-bucket` stores each decision record as
+  `logs/decisions/<experiment>/<time>.json`, because the pod's own log file
+  disappears with it. `concurrencyPolicy: Forbid` keeps two runs from acting
+  at once, and a refused run fails its Job. The CronJob is created suspended,
+  because it has no plan until one is written for an experiment; the plan is
+  a ConfigMap. `--serve-log` now accepts a directory, meaning every `.jsonl`
+  file under it.
+
+**Checked end to end.** I ran the pipeline locally with moto as S3: the
+artifacts and a parameter experiment (`category_decay=0.8`, 20% share) in the
+bucket, two API replicas with 15-second segments, each with its own shipper,
+and 20 requests per second to each for 120 seconds. I stopped the replicas,
+then the shippers, as Kubernetes would. The client simulator turned the
+stdout logs into 51,476 events with the candidate's clicks planted 30% higher,
+the ingester wrote them to Parquet, and a shipper uploaded the 11 event files.
+The CronJob's steps then pulled both prefixes and ran the job.
+
+- **No record was lost or doubled.** The replicas printed 4,900 `recommend`
+  records to stdout; the 16 shipped segments held the same 4,900 request ids,
+  none twice. Each replica's open segment was finished at shutdown and
+  shipped by the final pass, and nothing was left on disk.
+- **The decision is the one from local files.** The job judged the pulled
+  data exactly as it judged the stdout logs and the local offline store: the
+  same record apart from its time (a sequential plan with a 10-point margin,
+  4,900 lists, a difference of +9.6 points, sequence [+4.4, +14.9], promote,
+  sample-ratio p 0.63). The record was in the bucket.
+- **Cost.** Writing a segment line takes 10.3 µs on the logging thread, off
+  the request path; at the 330 requests per second one worker handles, that
+  is 0.3% of a core. A line is about 725 bytes, so a replica at 200 requests
+  per second ships about 520 MB an hour, uncompressed. Event files were 13.3
+  bytes per event. Latency during the run was 6.4 ms at p99 for 20 requests per
+  second per replica on a two-core machine.
+
 ## Measured
 
 ### The decision rule on simulated traffic
@@ -497,10 +561,13 @@ simulated clicks over the same served lists.
 - **Each combination of candidate arms is a pipeline.** Memory grows with the
   number of combinations; 16 is the cap. Artifacts are shared across one
   spec's variants but not with the control pipeline.
-- **The promotion job needs the data where it runs.** It reads the request
-  log and the events from files or the offline store; in Kubernetes the API's
-  log goes to stdout, and shipping it somewhere the job can read is not
-  included, nor is a CronJob manifest for the job.
+- **Shipped logs grow without bound.** Segments are uncompressed, and nothing
+  expires old objects under `logs/`; a bucket lifecycle rule should. The
+  CronJob pulls 30 days of both prefixes on every run, so an experiment
+  longer than that needs a larger `--max-age-days`, and a busy service a
+  narrower pull.
+- **Ages are upload times.** `--max-age-days` filters by when a file reached
+  the bucket, not by the events in it.
 - **A sequential plan's maximum is about twice a fixed plan's size.** It
   pays off when the true difference is large, and costs time when it is close
   to the margin.

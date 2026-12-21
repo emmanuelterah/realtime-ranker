@@ -143,6 +143,39 @@ every page. The writer has no liveness probe: a restart cannot fix a Kafka
 or Redis outage, and `FeatureWriterDown` pages when its heartbeat stops. Its
 metrics are on port 9101, covered by its `prometheus.io` annotations.
 
+## Scheduled promotion
+
+`promotion/` is a Kustomize component that runs the promotion job hourly
+([how it works](../../docs/experiments.md#running-it-on-a-schedule-in-kubernetes)).
+It needs the bucket, so it goes on top of the object-storage overlay:
+`kubectl apply -k deploy/k8s/with-promotion`.
+
+| Resource | Purpose |
+|---|---|
+| API patch | `RANKER_SERVE_LOG_DIR` on an `emptyDir`, and a native sidecar shipping finished segments to `logs/serve/` and deleting them (metrics on 9104) |
+| `Deployment` `ingester` | One ingester from the `jobs` image writing the offline store to a volume, with a native sidecar shipping event files to `logs/events/` (metrics on 9105) |
+| `PersistentVolumeClaim` `ingester-offline` | 20 GiB for the offline store |
+| `ConfigMap` `ingester-config` | Kafka address and topic, the store's path, metrics port 9102 |
+| `CronJob` `promotion` | At minute 17 of every hour: pull 30 days of both prefixes, run the job with `--apply`, store the decision record under `logs/decisions/`; created suspended |
+
+Native sidecars need Kubernetes 1.29 or later. The `jobs` image must be built
+from this version of the Dockerfile, which adds boto3 to it. The CronJob starts
+suspended; once an experiment is running in the bucket and its plan is
+written:
+
+```bash
+kubectl create configmap promotion-plan -n ranker --from-file=plan.json=plans/r7.json
+kubectl patch cronjob promotion -n ranker -p '{"spec":{"suspend":false}}'
+kubectl get jobs -n ranker -l app=promotion
+```
+
+A run that finds the experiment does not match the plan exits 2 and fails its
+Job, and changes nothing. Replace the ConfigMap for the next experiment's plan.
+The ingester runs with `--no-catalog`, so it does not dead-letter events for
+unknown items. The shippers' metrics, like the artifact sidecar's, need a
+PodMonitor or a second scrape job; `ShippingFailing` depends on them. Nothing
+expires the shipped logs: set a lifecycle rule on `logs/` in the bucket.
+
 ## Configuration
 
 `configmap.yaml` sets the model version, log level, cache TTL, request budget
@@ -194,7 +227,7 @@ PodMonitor or a second scrape job.
   the API before exposing the service outside the cluster.
 - **The cache Redis and Kafka.** The manifests expect the cache at
   `redis.ranker.svc.cluster.local` and Kafka at the address in
-  `online-features/writer-config.yaml`. In production, use managed, highly
+  `online-features/writer-config.yaml` and `promotion/ingester-config.yaml`. In production, use managed, highly
   available services. The feature store's single Redis pod could be swapped
   for one by changing the URL in the `ranker-features` secret.
 - **Load-tested resource limits.** The requests and limits are a starting

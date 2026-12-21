@@ -186,6 +186,14 @@ this produces many small files; the synthetic dataset yields about 400 files
 for 63,000 events. That is fine at this scale. At real-data scale I would add
 a compaction step that rewrites each day as a single file.
 
+In Kubernetes the ingester writes the store to a persistent volume, and a
+sidecar copies each event file to the bucket under `logs/events/` once it is
+renamed into place, keyed by its path, for the scheduled promotion job
+([Canaries and A/B tests](experiments.md#running-it-on-a-schedule-in-kubernetes)).
+A file is written as a hidden temporary and renamed, so the sidecar never
+uploads half of one. Files are immutable once written, so shipping each once
+is enough.
+
 ## Snapshots
 
 Training never reads the live store. It reads a snapshot.

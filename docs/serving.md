@@ -683,6 +683,9 @@ The fix is more workers or replicas; the HPA in `deploy/k8s` scales on CPU.
 | `RANKER_DRIFT_WINDOW_S` | `86400` | Length of a drift window in seconds; 0 turns drift monitoring off |
 | `RANKER_DRIFT_MIN_REQUESTS` | `100` | A window with fewer sampled requests is dropped |
 | `RANKER_DRIFT_SAMPLE_EVERY` | `1` | Count one ranked request in this many |
+| `RANKER_SERVE_LOG_DIR` | empty | Directory for request-log segments, `recommend` records only, for shipping to the promotion job ([scheduled promotion](experiments.md#running-it-on-a-schedule-in-kubernetes)); empty writes none |
+| `RANKER_SERVE_LOG_SEGMENT_S` | `300` | A segment is finished after this many seconds |
+| `RANKER_SERVE_LOG_SEGMENT_BYTES` | `67108864` | A segment is finished after this many bytes |
 | `RANKER_FEATURES_REDIS_URL` | empty | Online feature store; empty means artifact features only |
 | `RANKER_FEATURES_PREFIX` | `feat` | Key prefix in the feature store |
 | `RANKER_FEATURES_TIMEOUT_MS` | `5` | Timeout for the per-request user read |
