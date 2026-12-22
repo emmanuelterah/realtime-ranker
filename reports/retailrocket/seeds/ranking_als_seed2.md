@@ -1,7 +1,7 @@
 # Evaluation report
 
 - Snapshot `875cd581f131b813` (1,683,829 events, 2015-05-03 to 2015-09-18)
-- Config `91fab2abcd8232c5`
+- Config `9ab77dbc16aacb75`
 - Label maturity 99.7%, attribution rate 97.6%, catalog 4,174 items, 909 cold-start users held out
 
 ## val / all
@@ -11,9 +11,9 @@
 | model | NDCG@10 (95% CI) | Recall@10 | Recall@100 | HitRate@10 | MRR | Rerank NDCG@10 | Coverage@10 | Diversity@10 | ANN Recall@100 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | logged_order | – | – | – | – | – | 0.4728 | – | – | – |
-| two_tower | 0.2100 [0.2057, 0.2150] | 0.3574 | 0.6422 | 0.3575 | 0.1758 | 0.8311 | 0.9391 | 0.9981 | 0.9969 |
+| two_tower | 0.2386 [0.2331, 0.2431] | 0.4138 | 0.7044 | 0.4138 | 0.1962 | 0.8606 | 0.9748 | 0.7905 | 0.9994 |
 | als | 0.2221 [0.2172, 0.2267] | 0.3895 | 0.6946 | 0.3895 | 0.1834 | 0.8388 | 0.9104 | 0.9368 | – |
-| ranker | 0.2876 [0.2817, 0.2930] | 0.4276 | 0.6422 | 0.4276 | 0.2533 | 0.8556 | 0.9200 | 0.8835 | – |
+| ranker | 0.3104 [0.3046, 0.3159] | 0.4694 | 0.7044 | 0.4694 | 0.2713 | 0.8644 | 0.9363 | 0.8429 | – |
 | ranker_als | 0.3004 [0.2951, 0.3052] | 0.4522 | 0.6946 | 0.4522 | 0.2637 | 0.8628 | 0.9169 | 0.9608 | – |
 
 ## test / all
@@ -23,9 +23,9 @@
 | model | NDCG@10 (95% CI) | Recall@10 | Recall@100 | HitRate@10 | MRR | Rerank NDCG@10 | Coverage@10 | Diversity@10 | ANN Recall@100 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | logged_order | – | – | – | – | – | 0.4748 | – | – | – |
-| two_tower | 0.2272 [0.2225, 0.2325] | 0.3795 | 0.6533 | 0.3796 | 0.1909 | 0.8434 | 0.9260 | 1.0298 | 0.9980 |
+| two_tower | 0.2564 [0.2511, 0.2618] | 0.4346 | 0.7189 | 0.4347 | 0.2124 | 0.8693 | 0.9617 | 0.8614 | 0.9994 |
 | als | 0.2367 [0.2306, 0.2417] | 0.4097 | 0.7102 | 0.4097 | 0.1958 | 0.8542 | 0.9027 | 0.9872 | – |
-| ranker | 0.3082 [0.3022, 0.3153] | 0.4540 | 0.6533 | 0.4541 | 0.2715 | 0.8668 | 0.8831 | 0.9444 | – |
+| ranker | 0.3335 [0.3282, 0.3402] | 0.4971 | 0.7189 | 0.4972 | 0.2924 | 0.8777 | 0.9102 | 0.9305 | – |
 | ranker_als | 0.3252 [0.3194, 0.3311] | 0.4844 | 0.7102 | 0.4845 | 0.2854 | 0.8769 | 0.9032 | 1.0218 | – |
 
 ## test / warm
@@ -35,9 +35,9 @@
 | model | NDCG@10 (95% CI) | Recall@10 | Recall@100 | HitRate@10 | MRR | Rerank NDCG@10 | Coverage@10 | Diversity@10 | ANN Recall@100 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | logged_order | – | – | – | – | – | 0.4749 | – | – | – |
-| two_tower | 0.2253 [0.2199, 0.2304] | 0.3765 | 0.6500 | 0.3766 | 0.1894 | 0.8419 | 0.9229 | 1.0372 | 0.9980 |
+| two_tower | 0.2556 [0.2503, 0.2604] | 0.4326 | 0.7168 | 0.4327 | 0.2119 | 0.8682 | 0.9588 | 0.8682 | 0.9994 |
 | als | 0.2354 [0.2294, 0.2401] | 0.4080 | 0.7076 | 0.4080 | 0.1947 | 0.8532 | 0.8987 | 0.9946 | – |
-| ranker | 0.3074 [0.3009, 0.3126] | 0.4519 | 0.6500 | 0.4520 | 0.2709 | 0.8660 | 0.8769 | 0.9520 | – |
+| ranker | 0.3328 [0.3265, 0.3385] | 0.4954 | 0.7168 | 0.4955 | 0.2919 | 0.8769 | 0.9068 | 0.9372 | – |
 | ranker_als | 0.3246 [0.3184, 0.3299] | 0.4832 | 0.7076 | 0.4833 | 0.2849 | 0.8761 | 0.8970 | 1.0307 | – |
 
 ## test / cold_user
@@ -47,37 +47,37 @@
 | model | NDCG@10 (95% CI) | Recall@10 | Recall@100 | HitRate@10 | MRR | Rerank NDCG@10 | Coverage@10 | Diversity@10 | ANN Recall@100 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | logged_order | – | – | – | – | – | 0.4723 | – | – | – |
-| two_tower | 0.2638 [0.2384, 0.2854] | 0.4387 | 0.7193 | 0.4387 | 0.2212 | 0.8727 | 0.2992 | 0.8825 | 0.9972 |
+| two_tower | 0.2729 [0.2487, 0.2931] | 0.4741 | 0.7598 | 0.4741 | 0.2228 | 0.8912 | 0.3687 | 0.7250 | 0.9993 |
 | als | 0.2610 [0.2337, 0.2809] | 0.4437 | 0.7623 | 0.4437 | 0.2173 | 0.8726 | 0.2837 | 0.8381 | – |
-| ranker | 0.3253 [0.2993, 0.3470] | 0.4949 | 0.7193 | 0.4956 | 0.2824 | 0.8820 | 0.2793 | 0.7912 | – |
+| ranker | 0.3479 [0.3215, 0.3717] | 0.5303 | 0.7598 | 0.5310 | 0.3012 | 0.8946 | 0.3186 | 0.7976 | – |
 | ranker_als | 0.3373 [0.3089, 0.3587] | 0.5076 | 0.7623 | 0.5082 | 0.2958 | 0.8927 | 0.2897 | 0.8453 | – |
 
 ## Gates
 
 | model | metric | split / segment | value | compared with | lift (95% CI) | required | result |
 |---|---|---|---:|---|---:|---:|---|
-| ranker_als | ndcg@10 | val / all | 0.3004 | ranker (0.2876) | +4.4% [+3.5%, +5.5%] | +0.0% | PASS |
-| ranker_als | ndcg@10 | test / all | 0.3252 | ranker (0.3082) | +5.5% [+4.6%, +6.4%] | +0.0% | PASS |
-| ranker_als | ndcg@10 | test / all | 0.3252 | two_tower (0.2272) | +43.2% [+40.9%, +45.4%] | +5.0% | PASS |
+| ranker_als | ndcg@10 | val / all | 0.3004 | ranker (0.3104) | -3.2% [-4.0%, -2.5%] | +0.0% | FAIL |
+| ranker_als | ndcg@10 | test / all | 0.3252 | ranker (0.3335) | -2.5% [-3.1%, -1.9%] | +0.0% | FAIL |
+| ranker_als | ndcg@10 | test / all | 0.3252 | two_tower (0.2564) | +26.8% [+25.3%, +28.4%] | +5.0% | PASS |
 | ranker_als | ece | test / all | 0.0003 | – | – | ≤ 0.0500 | PASS |
 
 ## ranker diagnostics (test fit)
 
-- 150 trees trained on 27,991 requests; calibrated on the next 6,878 (validation NDCG@10 0.6502).
-- Calibration: ECE 0.0002 over all candidates, 0.0028 over each top 10; mean predicted 0.0071 against a positive rate of 0.0070.
+- 150 trees trained on 27,991 requests; calibrated on the next 6,878 (validation NDCG@10 0.5911).
+- Calibration: ECE 0.0005 over all candidates, 0.0046 over each top 10; mean predicted 0.0073 against a positive rate of 0.0077.
 
 | feature | gain | mean abs SHAP |
 |---|---:|---:|
-| item_in_history | 740,530.1 | 0.1331 |
-| user_category_share | 213,187.2 | 0.6646 |
-| retrieval_score | 187,295.3 | 0.4310 |
-| item_history_position | 155,114.8 | 0.0479 |
-| item_category | 154,597.7 | 0.1953 |
-| retrieval_rank | 100,677.8 | 0.0551 |
-| item_pop_1d | 51,577.6 | 0.2382 |
-| user_item_count | 30,558.8 | 0.0107 |
-| user_history_len | 29,793.8 | 0.0280 |
-| item_view_rate_7d | 22,965.3 | 0.1066 |
+| retrieval_score | 524,659.8 | 0.6610 |
+| item_in_history | 419,561.3 | 0.1079 |
+| retrieval_rank | 343,683.1 | 0.0798 |
+| item_category | 157,464.1 | 0.1485 |
+| item_history_position | 119,697.7 | 0.0376 |
+| user_category_share | 96,554.7 | 0.3764 |
+| item_pop_1d | 55,039.1 | 0.2181 |
+| user_item_count | 35,959.7 | 0.0095 |
+| item_view_rate_7d | 29,528.3 | 0.1188 |
+| user_history_len | 26,031.3 | 0.0162 |
 
 ## ranker_als diagnostics (test fit)
 

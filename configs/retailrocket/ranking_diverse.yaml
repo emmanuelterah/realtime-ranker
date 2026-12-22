@@ -83,10 +83,11 @@ models:
   - ranker_als
   - ranker_als_diverse
 
-# Chosen on the validation split by scripts/diversity_sweep.py for both candidate
-# sources: the smallest decay with NDCG@10 within 1% of the undiversified ranker's.
+# Chosen on the validation split by scripts/diversity_sweep.py: the smallest decay with
+# NDCG@10 within 1% of the undiversified ranker's. That is 0.85 over two-tower candidates,
+# the serving default, and 0.8 over ALS candidates, which lose 0.2% at 0.85.
 diversity:
-  category_decay: 0.8
+  category_decay: 0.85
 
 # Fixed before any test-split result: diversification must raise category diversity
 # and cost at most 1% NDCG@10 against the same ranker undiversified.

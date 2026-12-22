@@ -7,6 +7,11 @@ blocks, each held out in turn, averaged over seeds 13, 1 and 2. Candidates
 come from the tuned two-tower settings in `configs/retailrocket/ranking.yaml`.
 `ranker.n_estimators` does not affect the curve; `--trees` sets its length.
 
+The two-tower curves were measured again with the round 4 two-tower model
+(`docs/adr/0030-user-tower-options.md`); NDCG@10 is lower than with the earlier
+model because the candidate sets differ, so only the shapes compare. The ALS
+curve does not depend on the two-tower model and was not rerun.
+
 ## 31 leaves (the configured value)
 
 ```
@@ -18,19 +23,19 @@ uv run python scripts/ranker_rounds.py --root data/retailrocket/offline \
 ```
 43,014 requests, 5 blocks, seeds [13, 1, 2]
 trees  NDCG@10
-    1  0.6270
-   10  0.6429
-   20  0.6438
-   40  0.6453
-   60  0.6461
-   80  0.6467
-  100  0.6477
-  120  0.6484
-  150  0.6488
-  200  0.6491
-  300  0.6491
-smoothed maximum 0.6493 at 226 trees
-within 0.001 of it: 117 to 395 trees
+    1  0.5567
+   10  0.5738
+   20  0.5754
+   40  0.5775
+   60  0.5782
+   80  0.5790
+  100  0.5800
+  120  0.5810
+  150  0.5817
+  200  0.5827
+  300  0.5829
+smoothed maximum 0.5831 at 268 trees
+within 0.001 of it: 164 to 395 trees
 ```
 
 ## 63 leaves
@@ -44,19 +49,19 @@ uv run python scripts/ranker_rounds.py --root data/retailrocket/offline \
 ```
 43,014 requests, 5 blocks, seeds [13, 1, 2]
 trees  NDCG@10
-    1  0.6306
-   10  0.6444
-   20  0.6452
-   40  0.6461
-   60  0.6470
-   80  0.6479
-  100  0.6483
-  120  0.6485
-  150  0.6486
-  200  0.6487
-  300  0.6483
-smoothed maximum 0.6487 at 210 trees
-within 0.001 of it: 73 to 295 trees
+    1  0.5566
+   10  0.5763
+   20  0.5778
+   40  0.5792
+   60  0.5800
+   80  0.5807
+  100  0.5812
+  120  0.5820
+  150  0.5824
+  200  0.5824
+  300  0.5820
+smoothed maximum 0.5825 at 160 trees
+within 0.001 of it: 108 to 295 trees
 ```
 
 ## ALS candidates, 31 leaves
