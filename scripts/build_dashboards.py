@@ -399,11 +399,11 @@ def features_and_drift() -> dict[str, Any]:
                 ),
                 timeseries(
                     "Score PSI",
-                    "RankerScoreDrift fires above 0.15.",
+                    "RankerScoreDrift fires above 0.05.",
                     Query("max(ranker_score_psi)", "score"),
                     width=6,
                     minimum=0,
-                    thresholds=[(0.15, "red")],
+                    thresholds=[(0.05, "red")],
                 ),
                 timeseries(
                     "Trending-feature PSI",

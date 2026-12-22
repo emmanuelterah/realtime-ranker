@@ -88,7 +88,7 @@ groups:
           description: "PSI over the last 24 h window is above 0.6, twice the highest value healthy RetailRocket traffic reached."
 
       - alert: RankerScoreDrift
-        expr: max(ranker_score_psi) > 0.15
+        expr: max(ranker_score_psi) > 0.05
         labels:
           severity: warning
         annotations:
