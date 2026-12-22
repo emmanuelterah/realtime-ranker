@@ -146,12 +146,20 @@ windows then count false alarms.
 | | Validation max | Threshold | Healthy test windows over it |
 |---|---:|---:|---:|
 | Any stable feature | 0.299 | 0.598 | 0 of 20 |
-| Score | 0.073 | 0.146 | 0 of 20 |
+| Score | 0.022 | 0.044 | 0 of 20 |
 
-The rules use 0.6 and 0.15. The highest stable feature over all 41 healthy
-windows is `item_impressions_7d` at 0.369, and the highest score PSI is 0.074.
-I chose a factor of two rather than a fixed 0.25, the usual rule of thumb,
-because the healthy maximum here is already above 0.25.
+The rules round these up, to 0.6 and 0.05. The highest stable feature over
+all 41 healthy windows is `user_total_positives` at 0.299. The highest score
+PSI is 0.049, in the window that straddles the split, which counts as
+neither; it is above the computed 0.044 and below the rule's 0.05, so the
+score threshold has little room. I chose a factor of two rather than a fixed
+0.25, the usual rule of thumb, because the healthy feature maximum is already
+above 0.25.
+
+These numbers use the round 4 two-tower model
+([ADR 0030](adr/0030-user-tower-options.md)). With the earlier model the
+score threshold was 0.146 (rule 0.15) and the healthy score maximum 0.074:
+the current ranker's scores move less from day to day.
 
 ### What a stopped writer looks like
 
@@ -160,18 +168,18 @@ the validation cutoff, 10 days after it, and 21 days after it (one day into the
 test split). User and item aggregates stop moving, histories stop growing, and
 time keeps passing.
 
-| Writer stopped | First alarm | Highest feature in it | Stable features over 0.598 | Score alone over 0.146 |
+| Writer stopped | First alarm | Highest feature in it | Stable features over 0.598 | Score alone over 0.05 |
 |---|---|---|---:|---|
-| at the cutoff | window ending 24.0 h later | `user_hours_since_last` 5.02 | 3 | after 96 h |
-| 10 days after | window ending 24.0 h later | `user_hours_since_last` 4.80 | 3 | after 48 h |
-| 21 days after | window ending 24.0 h later | `user_hours_since_last` 5.01 | 3 | after 96 h |
+| at the cutoff | window ending 24.0 h later | `user_hours_since_last` 5.02 | 3 | after 24 h |
+| 10 days after | window ending 24.0 h later | `user_hours_since_last` 4.79 | 3 | after 48 h |
+| 21 days after | window ending 24.0 h later | `user_hours_since_last` 5.01 | 3 | after 48 h |
 
 Every scenario raises the alarm in the first window after the stop, at about
-eight times the threshold. After a week, 5 to 6 stable features are over the
+eight times the threshold. After a week, 6 to 7 stable features are over the
 threshold; after a month, 11 to 12, with the popularity features at PSI 6 to 8.
-The score drifts more slowly (0.10 on day one, 0.3 to 0.6 after weeks),
-because the ranker leans on retrieval rank and history matches that do not go
-stale.
+The score drifts more slowly (0.04 to 0.06 on day one, 0.14 to 0.34 after two
+weeks), because the ranker leans on retrieval scores and history matches that
+do not go stale.
 
 A stopped writer is the failure the heartbeat already catches in minutes, so
 it is the easy case. It is also the only failure I can produce from the data
@@ -204,7 +212,7 @@ ranking anyway; a test checks that the served order is unchanged.
 | `ShippingFailing` | a stream's files not all shipped to object storage for 15 min, for 5 min | warning |
 | `ArtifactDataOld` | an artifact's data older than 7 days, for 1 h | warning |
 | `RankerFeatureDrift` | a stable feature's PSI above 0.6 in the last window | warning |
-| `RankerScoreDrift` | score PSI above 0.15 in the last window | warning |
+| `RankerScoreDrift` | score PSI above 0.05 in the last window | warning |
 | `RankerErrors` | any `ranker_error` fallback in 10 min | page |
 | `HighFallbackRate` | over 10% of recommendations from a fallback, for 10 min | warning |
 | `BreakerOpen` | a circuit breaker open for 5 min | warning |
@@ -600,9 +608,11 @@ removes the attribution error.
   the maximum across replicas.
 - **A replica that stops receiving ranked requests keeps its last PSI.** The
   window only closes on a request, so the gauges do not age.
-- **The thresholds come from one dataset.** 0.6 and 0.15 are measured on the
+- **The thresholds come from one dataset.** 0.6 and 0.05 are measured on the
   RetailRocket subset with the two-tower-fed ranker. A deployment on other
-  traffic should run the replay on its own data and set its own.
+  traffic should run the replay on its own data and set its own. The score
+  threshold also moved from 0.15 to 0.05 when the two-tower model changed,
+  so it should be re-derived after any retrieval change.
 - **On synthetic data `retrieval_score` drifts from day one** (PSI about 2.9).
   The ranker's training rows take their scores from a candidate model fitted
   at the start of the training window, and serving uses the final retriever,

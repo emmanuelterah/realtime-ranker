@@ -66,6 +66,11 @@ on it.
   −0.57% [−0.80%, −0.32%] and −0.51% [−0.75%, −0.32%] NDCG@10. Two more
   seeds give diversity lifts of 27–37% and NDCG losses of 0.4–0.7%, all four
   gates passing each time.
+- With the two-tower model of [ADR 0030](0030-user-tower-options.md) the rule
+  picks 0.85 for the two-tower-fed ranker and still 0.8 for the ALS-fed one;
+  one decay is configured, 0.85. On test it raises diversity by 26.7% and
+  19.8% at −0.4% and −0.3% NDCG@10, all four gates passing, and seeds 1 and
+  2 give 19–30% more diversity for 0.2–0.5% of NDCG@10.
 - In serving the pass costs about 0.1 ms per request for a top 10 (0.2 ms for
   a top 20), and nothing when the decay is 1.0.
 - Response scores are still each item's calibrated probability, so with

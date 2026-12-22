@@ -75,5 +75,6 @@ and whether the answer carries through the ranker, not only retrieval.
 - With the two-tower model of [ADR 0030](0030-user-tower-options.md), the
   same rule reverses the choice: the ALS-fed ranker scores 0.299 on
   validation against 0.310, −3.5% [−4.3%, −2.8%], and 0.326 on test against
-  0.336, −2.9% [−3.5%, −2.2%]. Two-tower candidates are again the better
-  source on RetailRocket.
+  0.336, −2.9% [−3.5%, −2.2%], and −3.2% on validation with seeds 1 and 2.
+  Two-tower candidates are again the better source on RetailRocket. The union of both top 100s beats the two-tower model's own
+  top 142 by 0.007 of validation recall, so there is still no merge.

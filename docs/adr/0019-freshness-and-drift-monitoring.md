@@ -34,7 +34,9 @@ writer showed "nothing in the service yet".
   RetailRocket through `DriftWindows` with request time as the clock, for a
   healthy store and for stores whose writer stopped.
 - **Thresholds measured, then checked.** Twice the highest healthy PSI before
-  the test split: 0.6 for stable features and 0.15 for the score.
+  the test split: 0.6 for stable features and 0.15 for the score. With the
+  two-tower model of [ADR 0030](0030-user-tower-options.md) the same rule
+  gives 0.05 for the score.
 - **Rules as code, with tests.** `deploy/prometheus/alerts.yml` holds freshness,
   drift and service-health rules. promtool unit tests run in CI, and a unit
   test checks that rules only name exported metrics.
