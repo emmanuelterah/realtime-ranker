@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import gc
 from pathlib import Path
 from typing import Any
 
@@ -98,6 +99,8 @@ def main(argv: list[str] | None = None) -> None:
     )
     train, valid = model.training_rows(dataset.fit_events(cutoff), cutoff)
     rows = train.concat(valid)
+    del train, valid, model, dataset
+    gc.collect()
 
     curves = [
         blocked_curve(rows, dataclasses.replace(cfg.ranker, seed=seed), args.folds, args.trees)
