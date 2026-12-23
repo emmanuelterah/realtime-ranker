@@ -83,14 +83,20 @@ class ReplayFeatures:
         """Replay ``events`` (oldest first, positives and impressions)."""
         self.events = events
         self._history_len = history_len
-        self._reset()
+        self.store = self._empty_store()
+        self._next = 0
+        self._at: datetime | None = None
+
+    def _empty_store(self) -> MemoryFeatureStore:
+        """A store with none of the events applied."""
+        ref = self.events[0]["ts"] if self.events else 0.0
+        return MemoryFeatureStore(ref, self._history_len)
 
     def _reset(self) -> None:
         """Start over with an empty store."""
-        ref = self.events[0]["ts"] if self.events else 0.0
-        self.store = MemoryFeatureStore(ref, self._history_len)
+        self.store = self._empty_store()
         self._next = 0
-        self._at: datetime | None = None
+        self._at = None
 
     def features(self, request: EvalRequest) -> tuple[FeatureView, RequestFeatures]:
         """The store at ``request.ts`` (events strictly before it) and its history."""
