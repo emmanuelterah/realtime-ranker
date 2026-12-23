@@ -57,3 +57,17 @@ variants:
   - {name: tt_r4_pos_res_ep16, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: position, history_space: item, residual: true, epochs: 16}}}
   - {name: tt_r4_pos_res_dim128, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: position, history_space: item, residual: true, dim: 128, id_dim: 64, hidden: 256}}}
   - {name: tt_r4_pos_res_temp005, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.05, hard_negative_start_epoch: 99, pooling: position, history_space: item, residual: true}}}
+
+  # Round 5: attention over history instead of position weights, and the items' hashed
+  # property tokens in the item tower, one at a time on the round-4 choice, then together.
+  - {name: tt_r5_attention, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: attention, history_space: item, residual: true}}}
+  - {name: tt_r5_attention_h50, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: attention, history_space: item, residual: true, history_len: 50}}}
+  - {name: tt_r5_tokens, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: position, history_space: item, residual: true, item_tokens: data/retailrocket/item_tokens.json}}}
+  - {name: tt_r5_attention_tokens, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: attention, history_space: item, residual: true, item_tokens: data/retailrocket/item_tokens.json}}}
+
+  # Round 6: settings that usually matter for attention, which lost in round 5: more
+  # epochs, a lower learning rate, more heads.
+  - {name: tt_r6_attention_ep16, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: attention, history_space: item, residual: true, epochs: 16}}}
+  - {name: tt_r6_attention_lr003_ep16, model: two_tower, set: {two_tower: {learning_rate: 0.003, temperature: 0.1, hard_negative_start_epoch: 99, pooling: attention, history_space: item, residual: true, epochs: 16}}}
+  - {name: tt_r6_attention_heads4, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: attention, history_space: item, residual: true, attention_heads: 4}}}
+  - {name: tt_r6_attention_noresidual, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: attention, history_space: item}}}
