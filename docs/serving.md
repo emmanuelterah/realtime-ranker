@@ -131,7 +131,8 @@ With a category decay below 1.0, the ranker's top k is re-ordered so that
 repeated categories are discounted ([ADR 0018](adr/0018-category-diversity.md);
 the method is in the [ranking guide](ranking.md#category-diversity)). The decay
 comes from the ranker's manifest, where `build_ranker` records the config's
-`diversity.category_decay`; `RANKER_CATEGORY_DECAY` overrides it, and
+decay for the ranker's candidate source (`diversity.by_source`, else
+`diversity.category_decay`); `RANKER_CATEGORY_DECAY` overrides it, and
 `/v1/model` reports the one in use as `ranker.category_decay`. Items keep their
 calibrated probability as the response score, so with diversity on a score is
 not always lower than the one above it.

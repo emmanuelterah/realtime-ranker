@@ -248,6 +248,20 @@ never discounted, and positions after k keep the ranker's order. A decay of
 1.0 changes nothing, and smaller values trade more NDCG for more categories
 ([ADR 0018](adr/0018-category-diversity.md)).
 
+The config's `diversity` section sets `category_decay`, and `by_source` can
+set another decay for the rankers over one candidate source:
+
+```yaml
+diversity:
+  category_decay: 0.85
+  by_source:
+    als: 0.8
+```
+
+`build_ranker` records the decay for its `--source` in the artifact's
+manifest, and in an evaluation `ranker_als_diverse` takes the ALS decay. An
+empty `by_source` leaves the config hash as it was without it.
+
 I work on calibrated probabilities rather than raw scores because they mean
 the same thing for every ranker: a decay of 0.8 makes a second item from the
 same category need a 25% higher probability to beat a new category's item.

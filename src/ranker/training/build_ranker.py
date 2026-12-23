@@ -135,7 +135,7 @@ def main(argv: list[str] | None = None) -> None:
             "snapshot_id": manifest.snapshot_id,
             "config_hash": cfg.hash,
             "candidate_source": args.source,
-            "category_decay": cfg.diversity.category_decay if cfg.diversity else 1.0,
+            "category_decay": cfg.diversity.decay_for(args.source) if cfg.diversity else 1.0,
             "retrieval_version": retriever.version,
             "trained_through": end.isoformat(),
             "trees": trained.diagnostics["trees"],

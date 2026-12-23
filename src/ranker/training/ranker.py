@@ -34,7 +34,7 @@ from ranker.ranking.features import (
 )
 from ranker.ranking.model import Calibrator
 from ranker.training.als import AlsModel
-from ranker.training.config import EvalConfig, RankerConfig
+from ranker.training.config import CANDIDATE_SOURCES, EvalConfig, RankerConfig
 from ranker.training.dataset import Dataset, EvalRequest
 from ranker.training.two_tower import TwoTowerModel
 
@@ -123,9 +123,6 @@ def build_codes(events: Sequence[dict[str, Any]], categories: dict[str, str]) ->
             "device": (e["context"]["device"] for e in events if "device" in e["context"]),
         }
     )
-
-
-CANDIDATE_SOURCES = ("two_tower", "als")
 
 
 class CandidateModel(Protocol):

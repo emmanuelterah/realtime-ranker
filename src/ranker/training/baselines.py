@@ -143,8 +143,8 @@ def build_models(
     training window; ``ranker_frozen`` uses frozen features whatever the config
     says, and ``ranker_als`` re-orders ALS candidates instead of two-tower ones.
     A ranker name with ``_diverse`` appended is that ranker's order diversified by
-    the config's ``diversity`` section, sharing the ranker fitted under its own
-    name when that is in the list too.
+    the config's ``diversity`` decay for its candidate source, sharing the ranker fitted
+    under its own name when that is in the list too.
     """
     factories: dict[str, Callable[[], Model]] = {
         "random": lambda: RandomModel(catalog, cfg.evaluation.seed),
@@ -191,7 +191,7 @@ def build_models(
             base = built.get(base_name) or factories[base_name]()
             assert isinstance(base, RankerModel) and cfg.diversity is not None
             built[name] = DiversifiedRanker(
-                base, cfg.diversity.category_decay, categories or {}, name
+                base, cfg.diversity.decay_for(base.candidate_source), categories or {}, name
             )
         else:
             built[name] = factories[name]()

@@ -60,6 +60,10 @@ def fingerprint(section: Any) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
+# Models that can produce a ranker's candidates.
+CANDIDATE_SOURCES = ("two_tower", "als")
+
+
 @dataclass(frozen=True)
 class LabelConfig:
     """Attribution window and grades."""
@@ -211,11 +215,24 @@ class DiversityConfig:
     # Each earlier pick from the same category multiplies a candidate's calibrated
     # probability by this; 1.0 leaves the ranker's order unchanged.
     category_decay: float = 1.0
+    # Decays for rankers over particular candidate sources, in place of category_decay.
+    by_source: dict[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        """Reject a decay outside (0, 1]."""
-        if not 0.0 < self.category_decay <= 1.0:
-            raise ValueError("diversity.category_decay must be in (0, 1]")
+        """Reject a decay outside (0, 1] or an unknown candidate source."""
+        decays = {"category_decay": self.category_decay} | {
+            f"by_source.{k}": v for k, v in self.by_source.items()
+        }
+        for name, decay in decays.items():
+            if not 0.0 < decay <= 1.0:
+                raise ValueError(f"diversity.{name} must be in (0, 1]")
+        unknown = set(self.by_source) - set(CANDIDATE_SOURCES)
+        if unknown:
+            raise ValueError(f"diversity.by_source has unknown sources {sorted(unknown)}")
+
+    def decay_for(self, source: str) -> float:
+        """The decay for a ranker over ``source`` candidates."""
+        return self.by_source.get(source, self.category_decay)
 
 
 @dataclass(frozen=True)
@@ -305,6 +322,8 @@ class EvalConfig:
         and later-added fields at their defaults left out, so earlier configs keep their
         hashes."""
         present = {k: v for k, v in asdict(self).items() if v is not None}
+        if "diversity" in present and not present["diversity"]["by_source"]:
+            present["diversity"] = {"category_decay": present["diversity"]["category_decay"]}
         if "two_tower" in present:
             present["two_tower"] = {
                 k: v

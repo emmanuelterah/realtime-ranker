@@ -125,3 +125,32 @@ def test_diverse_models_wrap_the_ranker_built_under_the_base_name() -> None:
     assert isinstance(ranker, RankerModel)
     assert isinstance(diverse, DiversifiedRanker)
     assert diverse.base is ranker and diverse.decay == 0.7 and diverse.name == "ranker_diverse"
+
+
+def test_a_source_decay_replaces_the_default_for_that_source_only() -> None:
+    """``by_source`` sets one source's decay; others keep ``category_decay``."""
+    cfg = DiversityConfig(category_decay=0.85, by_source={"als": 0.8})
+    assert cfg.decay_for("als") == 0.8
+    assert cfg.decay_for("two_tower") == 0.85
+    with pytest.raises(ValueError, match="by_source.als"):
+        DiversityConfig(by_source={"als": 0.0})
+    with pytest.raises(ValueError, match="unknown sources"):
+        DiversityConfig(by_source={"bm25": 0.8})
+
+
+def test_source_decays_change_the_hash_only_when_set() -> None:
+    """An empty ``by_source`` keeps the hash of the section without it; a set one changes it."""
+    plain = EvalConfig().with_overrides({"diversity": {"category_decay": 0.85}})
+    empty = plain.with_overrides({"diversity": {"by_source": {}}})
+    tuned = plain.with_overrides({"diversity": {"by_source": {"als": 0.8}}})
+    assert empty.hash == plain.hash
+    assert tuned.hash != plain.hash
+
+
+def test_each_diverse_model_takes_the_decay_of_its_candidate_source() -> None:
+    """``ranker_als_diverse`` uses the ALS decay and ``ranker_diverse`` the default."""
+    cfg = EvalConfig(models=("ranker", "ranker_diverse", "ranker_als", "ranker_als_diverse"))
+    cfg = cfg.with_overrides({"diversity": {"category_decay": 0.85, "by_source": {"als": 0.8}}})
+    _, diverse, _, als_diverse = build_models(cfg, [], {}, dataset=object())  # type: ignore[arg-type]
+    assert isinstance(diverse, DiversifiedRanker) and isinstance(als_diverse, DiversifiedRanker)
+    assert (diverse.decay, als_diverse.decay) == (0.85, 0.8)
