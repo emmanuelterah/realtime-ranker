@@ -223,7 +223,8 @@ def test_the_example_plan_is_a_valid_plan() -> None:
 
 
 def test_the_writer_fills_from_where_the_ingester_ships() -> None:
-    """The writer's bootstrap prefix is the ingester shipper's destination, its own settings
+    """The writer's bootstrap prefix is the ingester shipper's destination and the
+    compactor's source, its compacted prefix is the compactor's output, its own settings
     override the shared ones, and the full overlay adds the patch after the components it
     patches."""
     writer = _container(_pod(_one(K8S / "features-from-bucket" / "writer-patch.yaml")), "writer")
@@ -231,6 +232,11 @@ def test_the_writer_fills_from_where_the_ingester_ships() -> None:
         _pod(_one(K8S / "promotion" / "ingester-deployment.yaml")), "ship-events"
     )
     assert _flag(writer, "--bootstrap-bucket") == _flag(events_ship, "--to")
+    compactor = _container(
+        _pod(_one(K8S / "features-from-bucket" / "compact-cronjob.yaml")), "compact"
+    )
+    assert _flag(compactor, "--from") == _flag(events_ship, "--to")
+    assert _flag(compactor, "--to") == _flag(writer, "--compacted")
     assert writer["command"][-1] == "kafka"
     maps = [e["configMapRef"]["name"] for e in writer["envFrom"] if "configMapRef" in e]
     assert maps == ["ranker-config", "feature-writer-config"]

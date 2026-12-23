@@ -1,7 +1,10 @@
 # Fills an empty feature store from the event files the ingester shipped to the bucket,
-# before the writer replays the topic. Needs the online-features and promotion components
+# before the writer replays the topic, and compacts those files daily so a new store
+# downloads one file plus the few shipped since. Needs the online-features and promotion components
 # and the object-storage overlay's bucket settings; deploy/k8s/full has all of them.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
+resources:
+  - compact-cronjob.yaml
 patches:
   - path: writer-patch.yaml

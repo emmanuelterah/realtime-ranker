@@ -1,5 +1,6 @@
-# The writer downloads the files into /tmp only when the store is empty, loads them oldest
-# first, deletes them and then replays the topic; a store with data skips all of it.
+# The writer downloads the compacted copy and the files shipped after it into /tmp only
+# when the store is empty, loads them oldest first, deletes them and then replays the
+# topic; a store with data skips all of it.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -16,6 +17,8 @@ spec:
             - ranker.ingestion.features
             - --bootstrap-bucket
             - logs/events/
+            - --compacted
+            - logs/compacted/
             - kafka
           envFrom:
             - configMapRef:

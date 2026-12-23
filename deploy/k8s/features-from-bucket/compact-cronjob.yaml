@@ -1,0 +1,64 @@
+# Daily: fold the event files shipped since the last run into one compacted Parquet file
+# and replace the manifest. Runs never overlap; a failed run leaves the previous copy.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: compact-events
+  namespace: ranker
+spec:
+  schedule: "41 2 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 3600
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app: compact-events
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            fsGroup: 10001
+          containers:
+            - name: compact
+              image: ghcr.io/yourorg/realtime-ranker-jobs:0.1.0
+              command:
+                - python
+                - -m
+                - ranker.offline.compact
+                - --from
+                - logs/events/
+                - --to
+                - logs/compacted/
+              envFrom:
+                - configMapRef:
+                    name: ranker-config
+                - secretRef:
+                    name: ranker-sync
+                    optional: true
+              resources:
+                requests:
+                  cpu: 500m
+                  memory: 1Gi
+                limits:
+                  cpu: "2"
+                  memory: 4Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 20Gi
