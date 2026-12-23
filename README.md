@@ -278,9 +278,10 @@ docs/          design, component guides, decision records
 
 ## Code rules
 
-Every class and function, and every non-empty module, has a docstring, and
-imports live at module level only. `scripts/check_code_rules.py` and ruff
-(`PLC0415`) enforce both in CI, and pylint runs clean with the settings in
+Every class and function, and every non-empty module, has a docstring,
+imports live at module level only, and every instance attribute is first set
+in `__init__` or declared in the class body. `scripts/check_code_rules.py` and
+ruff (`PLC0415`) enforce these in CI, and pylint runs clean with the settings in
 `pyproject.toml`. Arguments an interface requires but an implementation does
 not use are released with `del`. The places that deliberately catch
 every exception (the fail-open Redis calls for the cache and the feature

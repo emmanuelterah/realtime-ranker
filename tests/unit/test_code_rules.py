@@ -59,3 +59,39 @@ def test_repository_follows_the_rules() -> None:
     """Every Python file in src, tests and scripts passes the checker."""
     paths = [p for d in ("src", "tests", "scripts") for p in sorted((ROOT / d).rglob("*.py"))]
     assert [v for p in paths for v in rules.violations(p)] == []
+
+
+def test_attributes_first_set_outside_init_are_found(tmp_path: Path) -> None:
+    """An attribute a method sets before ``__init__`` or the class body does is reported once."""
+    found = _check(
+        tmp_path,
+        '"""M."""\n\n\nclass A:\n    """A."""\n\n'
+        "    def __init__(self):\n"
+        '        """I."""\n'
+        "        self.a = 1\n"
+        "        self._reset()\n\n"
+        "    def _reset(self):\n"
+        '        """R."""\n'
+        "        self.a = 2\n"
+        "        self.b, self.c = 3, 4\n"
+        "        self.b += 1\n",
+    )
+    assert [f.split(": ", 1)[1] for f in found] == [
+        "attribute 'b' of 'A' is first set in '_reset'; set it in __init__",
+        "attribute 'c' of 'A' is first set in '_reset'; set it in __init__",
+    ]
+
+
+def test_attributes_declared_in_the_class_body_may_be_set_anywhere(tmp_path: Path) -> None:
+    """Dataclass fields and other class-level declarations count as declared."""
+    found = _check(
+        tmp_path,
+        '"""M."""\n\n\nclass A:\n    """A."""\n\n'
+        "    items: list[int]\n"
+        "    count = 0\n\n"
+        "    def add(self, x):\n"
+        '        """Add."""\n'
+        "        self.items = [x]\n"
+        "        self.count += 1\n",
+    )
+    assert not found

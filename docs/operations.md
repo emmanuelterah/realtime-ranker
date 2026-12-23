@@ -172,7 +172,10 @@ background thread. The per-request `recommend` line is described in the
 | `image` | Builds the serving image, starts it, and checks `/readyz` and a recommendation; builds the `jobs` and `sync` images and runs them |
 
 The code-rule checker (`scripts/check_code_rules.py`) fails on any class or
-function without a docstring and on any import that is not at module level.
+function without a docstring, on any import that is not at module level, and
+on any instance attribute a method sets before `__init__` sets it or the class
+body declares it. Pylint's own check for that accepts attributes set in a
+method that `__init__` calls, so it let one through.
 
 ## When things fail
 
