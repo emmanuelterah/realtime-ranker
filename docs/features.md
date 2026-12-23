@@ -332,6 +332,43 @@ store with a real Redis and moto, and unit tests cover the start decision and
 the once-only rewind. I have not run the writer against a Kafka cluster in
 Kubernetes.
 
+**Compacting the bucket copy.** The ingester writes a file per batch, and in
+a live deployment it closes a batch every few seconds, so `logs/events/`
+grows by thousands of small files a day and a new store would download all
+of them. A daily job, `python -m ranker.offline.compact`, folds them into one
+file ([ADR 0036](adr/0036-compacted-event-copy.md)). It downloads the previous
+compacted file and the event files modified since that file's watermark,
+writes their distinct events, oldest first, with only the eight columns the
+writer reads, as one zstd Parquet file, and replaces `logs/compacted/LATEST.json`.
+The watermark is the start of the run's listing minus a margin (300 s by
+default), so a file still being uploaded during the listing is picked up next
+time. With `--compacted logs/compacted/`, the writer downloads that one file
+plus the event files modified after the watermark minus the margin; the
+overlap is the same events and the writer drops duplicate ids. Each run keeps
+the previous compacted file and deletes older ones, so a reader that has just
+read the old manifest still finds its file.
+
+On RetailRocket I shipped 465 of the 475 event files, compacted them, then
+shipped the last 10, with moto as S3 and the same seven-day topic file:
+
+| Filled from | Files downloaded | Bytes downloaded | Fill and stream |
+|---|---:|---:|---:|
+| Local snapshot | 0 | 0 | 98.9 s |
+| Every event file | 475 | 19.1 MB | 115.7 s |
+| Compacted copy, then the files after it | 11 | 6.9 MB | 98.5 s |
+
+The compaction took 7.8 s and wrote 6.6 MB for 1,655,435 events. Both bucket
+fills gave stores identical to the snapshot store: all 17,370 users and every
+item feature. Against a local moto server the difference is probably mostly
+opening and decoding 475 small files; against S3 each file is also a
+request. These runs were
+slower than the ones above on the same data, so only the times within this
+table compare. Unit tests check that a compaction builds on the previous one,
+that a reader sees every event once and downloads only the files after the
+watermark, and that one older file is kept; an integration test fills a real
+Redis from a compaction and later files and compares it with the memory
+store.
+
 ### Sizing
 
 I loaded the whole RetailRocket snapshot (1,683,829 events, of which 185,455
@@ -515,11 +552,11 @@ its pipeline handles them for scripts is untested.
   the pod is rescheduled and its volume reattached; serving falls back to
   artifact features meanwhile. A replica with Sentinel, or a managed Redis,
   would shorten that.
-- **The bucket fill reads every file each time.** A new store downloads the
-  whole `logs/events/` prefix, which grows with history; a compacted snapshot
-  in the bucket would be faster to fetch. Without the promotion component
-  shipping event files, a new store in Kubernetes starts from the topic's
-  retention.
+- **The compacted copy is rewritten whole.** Each compaction rewrites every
+  event since the start into one file, so its cost grows with history: 7.8 s
+  for 1.7 million events here. A long-lived deployment would want it split
+  by month. Without the promotion component shipping event files, a new
+  store in Kubernetes starts from the topic's retention.
 - **No established quality gain.** On synthetic data the gain cannot appear,
   for the reasons above. On RetailRocket the point-in-time ranker scores
   0.336 NDCG@10 against 0.325 frozen, and leads in every split and segment,

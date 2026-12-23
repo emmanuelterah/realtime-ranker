@@ -45,4 +45,4 @@ counted every snapshot event twice.
 - A restart skips the fill, so a Docker Compose restart no longer risks
   counting the snapshot twice.
 - A new store downloads the whole `logs/events/` prefix, which grows with
-  history.
+  history; [ADR 0036](0036-compacted-event-copy.md) adds a compacted copy.

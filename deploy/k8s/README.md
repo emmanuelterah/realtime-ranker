@@ -200,16 +200,20 @@ Keep the request-log expiry longer than the CronJob's 30-day pull.
 
 `full/` applies the object-storage overlay with both components and one more,
 `features-from-bucket/`, which starts the writer with
-`--bootstrap-bucket logs/events/`:
+`--bootstrap-bucket logs/events/ --compacted logs/compacted/` and adds a
+daily `compact-events` CronJob:
 
 ```bash
 kubectl apply -k deploy/k8s/full
 ```
 
-When the writer finds the feature store empty, it downloads the event files
-the ingester shipped into its `/tmp` (an `emptyDir` of up to 10 GiB), loads
-them, deletes them, and then replays the topic from its start; the events in
-both are counted once. When the store has data, it skips all of that and
+When the writer finds the feature store empty, it downloads the compacted copy
+and the event files shipped after it into its `/tmp` (an `emptyDir` of up to
+10 GiB), loads them, deletes them, and then replays the topic from its start;
+the events in both are counted once. Until the first compaction has run, it
+downloads every event file. The CronJob runs at 02:41 UTC from the `jobs`
+image, folds the files shipped since its last run into one file under
+`logs/compacted/`, and never overlaps itself. When the store has data, it skips all of that and
 resumes from its offsets. The writer reads the bucket settings from
 `ranker-config` and the credentials from `ranker-sync`, like the other
 bucket readers.
