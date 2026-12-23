@@ -1,0 +1,8 @@
+# Scraping and alert rules for a cluster running the Prometheus Operator: add
+# `components: [../monitoring]` to an overlay. Without the Operator, use
+# deploy/prometheus/kubernetes.yml instead; these kinds need its CRDs.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - pod-monitor.yaml
+  - prometheus-rule.yaml

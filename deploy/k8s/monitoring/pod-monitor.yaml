@@ -1,0 +1,22 @@
+# Every metrics port of the ranker's pods, sidecars included. A pod without one of
+# these ports gets no target for it.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ranker
+  namespace: ranker
+spec:
+  selector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [ranker-api, feature-writer, ingester]
+  podMetricsEndpoints:
+    - port: http
+      path: /metrics
+    - port: metrics
+      path: /metrics
+    - port: sync-metrics
+      path: /metrics
+    - port: ship-metrics
+      path: /metrics

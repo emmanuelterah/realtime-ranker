@@ -1,0 +1,180 @@
+# Generated from deploy/prometheus/alerts.yml by scripts/build_prometheus_rule.py; do not edit.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ranker
+  namespace: ranker
+spec:
+  groups:
+  - name: ranker-freshness
+    rules:
+    - alert: FeatureWriterDown
+      expr: time() - max(ranker_feature_writer_heartbeat_timestamp_seconds > 0) > 120
+      for: 2m
+      labels:
+        severity: page
+      annotations:
+        summary: Feature writer has not written a heartbeat for over 2 minutes
+        description: Online features are no longer updated; serving keeps the last item refresh and reads users from Redis as they were.
+    - alert: ItemFeaturesNotRefreshed
+      expr: time() - min(ranker_feature_refresh_timestamp_seconds > 0) > 300
+      for: 5m
+      labels:
+        severity: page
+      annotations:
+        summary: A replica has not read item features from the online store for over 5 minutes
+        description: The replica is ranking with item aggregates older than ten refresh intervals.
+    - alert: ItemFeatureReadsFailing
+      expr: sum(increase(ranker_feature_errors_total{op="state"}[10m])) >= 3
+      labels:
+        severity: warning
+      annotations:
+        summary: Item feature reads from the online store failed {{ $value | printf "%.0f" }} times in 10 minutes
+        description: Also covers a replica whose first read failed, which has no refresh time to age.
+    - alert: FeatureEventsStale
+      expr: time() - max(ranker_feature_newest_event_timestamp_seconds > 0) > 3600
+      for: 30m
+      labels:
+        severity: warning
+      annotations:
+        summary: No new event has reached the online store for over 90 minutes
+        description: 'The writer is alive but nothing new is arriving: check the producer and the topic.'
+    - alert: FeatureStoreMemoryHigh
+      expr: max(ranker_feature_store_memory_bytes / (ranker_feature_store_maxmemory_bytes > 0)) > 0.85
+      for: 15m
+      labels:
+        severity: warning
+      annotations:
+        summary: The online feature store is above 85% of its memory limit
+        description: At the limit Redis refuses writes and the feature writer stops. Raise maxmemory with the container limit, or shorten RANKER_FEATURES_DEDUPE_TTL_S.
+    - alert: ArtifactSyncFailing
+      expr: time() - min by (kind) (ranker_sync_success_timestamp_seconds > 0) > 600
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: The {{ $labels.kind }} artifact has not been pulled from object storage for over 10 minutes
+        description: Servers keep the last version they pulled; new publishes are not reaching them. See the 'artifact pull failed' log line of the sync sidecar.
+    - alert: ShippingFailing
+      expr: time() - min by (stream) (ranker_ship_success_timestamp_seconds > 0) > 900
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: Files of {{ $labels.stream }} have not all reached object storage for over 15 minutes
+        description: Unshipped files wait on the pod's volume and are retried every pass; the promotion job judges experiments without them. See the 'ship failed' log line of the shipper.
+    - alert: ArtifactDataOld
+      expr: time() - max by (artifact) (ranker_artifact_data_timestamp_seconds) > 7 * 86400
+      for: 1h
+      labels:
+        severity: warning
+      annotations:
+        summary: The {{ $labels.artifact }} artifact was built from data over 7 days old
+        description: Retrain and redeploy; the model has not seen the last week of behaviour.
+  - name: ranker-drift
+    rules:
+    - alert: RankerFeatureDrift
+      expr: max by (feature) (ranker_feature_psi{kind="stable"}) > 0.6
+      labels:
+        severity: warning
+      annotations:
+        summary: Ranker input {{ $labels.feature }} has drifted from training (PSI {{ $value | printf "%.2f" }})
+        description: PSI over the last 24 h window is above 0.6, twice the highest value healthy RetailRocket traffic reached.
+    - alert: RankerScoreDrift
+      expr: max(ranker_score_psi) > 0.05
+      labels:
+        severity: warning
+      annotations:
+        summary: Ranker scores have drifted from training (PSI {{ $value | printf "%.2f" }})
+        description: Calibrated scores over the last 24 h window differ from the calibration rows.
+  - name: ranker-health
+    rules:
+    - alert: ModelReloadRefused
+      expr: sum(increase(ranker_model_reloads_total{result=~"rejected|failed"}[1h])) > 0
+      labels:
+        severity: warning
+      annotations:
+        summary: A published model was refused by hot reload; the previous models are still serving
+        description: See /v1/model reload.last_error and the 'model reload refused' log line.
+    - alert: ModelRolledBack
+      expr: sum(increase(ranker_model_reloads_total{result="rolled_back"}[1h])) > 0
+      labels:
+        severity: warning
+      annotations:
+        summary: Newly swapped-in models breached a guardrail on probation and were rolled back
+        description: The previous models are serving again and the publish will not be retried; see /v1/model reload.last_error and the 'models rolled back' log line.
+    - alert: RankerErrors
+      expr: sum(increase(ranker_fallback_total{reason="ranker_error"}[10m])) > 0
+      labels:
+        severity: page
+      annotations:
+        summary: The ranker raised on {{ $value | printf "%.0f" }} requests in 10 minutes
+    - alert: HighFallbackRate
+      expr: "sum(rate(ranker_fallback_total[5m]))\n  / sum(rate(ranker_requests_total{endpoint=\"/v1/recommend\"}[5m])) > 0.10\n"
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: Over 10% of recommendations come from a fallback path
+    - alert: BreakerOpen
+      expr: max by (breaker) (ranker_cache_breaker_state) == 2
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: The {{ $labels.breaker }} circuit breaker has been open for 5 minutes
+    - alert: LatencyBudget
+      expr: "histogram_quantile(0.99,\n  sum by (le) (rate(ranker_request_latency_seconds_bucket{endpoint=\"/v1/recommend\"}[5m]))) > 0.05\n"
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: p99 recommend latency is above the 50 ms budget
+  - name: ranker-outcomes
+    rules:
+    - alert: ImpressionsMissing
+      expr: "sum(rate(ranker_feature_writer_events_total[15m])) > 0\n  and on () sum(rate(ranker_requests_total{endpoint=\"/v1/recommend\"}[15m])) > 0\n  unless on () sum(rate(ranker_outcomes_total{unit=\"impression\",outcome=\"shown\"}[15m])) > 0\n"
+      for: 15m
+      labels:
+        severity: warning
+      annotations:
+        summary: The API serves lists and events arrive, but no impressions have for 30 minutes
+        description: Without impressions, click-through and conversion per model version cannot be measured. Check that clients still log impressions with request_id, position and model_version.
+  - name: ranker-canary
+    rules:
+    - alert: CanaryDegraded
+      expr: "(\n  (sum by (experiment) (increase(ranker_canary_requests_total{arm=\"candidate\",reason=~\"ranker_error|retrieval_error|pipeline_error|deadline_exceeded|ranker_skipped\"}[10m]))\n    or 0 * sum by (experiment) (increase(ranker_canary_requests_total{arm=\"candidate\"}[10m])))\n    / sum by (experiment) (increase(ranker_canary_requests_total{arm=\"candidate\"}[10m]))\n  -\n  (sum by (experiment) (increase(ranker_canary_requests_total{arm=\"control\",reason=~\"ranker_error|retrieval_error|pipeline_error|deadline_exceeded|ranker_skipped\"}[10m]))\n    or 0 * sum by (experiment) (increase(ranker_canary_requests_total{arm=\"control\"}[10m])))\n    / sum by (experiment) (increase(ranker_canary_requests_total{arm=\"control\"}[10m]))\n) > 0.05\n  and sum by (experiment) (increase(ranker_canary_requests_total{arm=\"candidate\"}[10m])) >= 100\n"
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: Experiment {{ $labels.experiment }}'s candidate arm falls back {{ $value | humanizePercentage }} more often than control
+        description: Errors, deadline misses and skipped ranking are over 5 points more frequent for its candidate users over 10 minutes. Stop it with python -m ranker.sync.canary stop <experiment>.
+  - name: ranker-ingest
+    rules:
+    - alert: IngestionDown
+      expr: time() - max(ranker_ingest_heartbeat_timestamp_seconds > 0) > 120
+      for: 2m
+      labels:
+        severity: warning
+      annotations:
+        summary: Ingestion has not polled its source for over 2 minutes
+        description: Events are not reaching the offline store, so snapshots and training fall behind. Kafka keeps the events; restart ingestion and it resumes from its committed offsets.
+    - alert: IngestionRejecting
+      expr: "sum(rate(ranker_ingest_events_total{result!~\"accepted|duplicate\"}[15m]))\n  / sum(rate(ranker_ingest_events_total[15m])) > 0.01\n"
+      for: 15m
+      labels:
+        severity: warning
+      annotations:
+        summary: Over 1% of incoming events are rejected
+        description: A producer is sending events that fail validation; they are in the dead-letter topic with their reason and source position.
+    - alert: IngestionLagging
+      expr: 'histogram_quantile(0.99, sum by (le) (rate(ranker_ingest_lag_seconds_bucket[10m]))) > 60
+
+        '
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: p99 event lag in ingestion is over 60 seconds
+        description: Events reach the offline store over a minute after they happened, against the live-traffic contract of 60 s. A deliberate replay of old events also raises this.

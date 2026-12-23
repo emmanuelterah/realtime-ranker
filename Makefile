@@ -18,7 +18,7 @@ help:
 	@echo "test        - run unit + integration tests"
 	@echo "lint        - ruff, pylint and code rules (docstrings, top-level imports)"
 	@echo "type        - mypy"
-	@echo "alerts      - promtool tests of the alert rules and a syntax check of every dashboard query (needs docker)"
+	@echo "alerts      - promtool tests of the alert rules, a check of the Kubernetes scrape config and of every dashboard query (needs docker)"
 	@echo "dashboards  - regenerate the Grafana dashboards from scripts/build_dashboards.py"
 	@echo "publish-artifacts - publish ./artifacts to object storage (SYNC_ENV=local: Compose MinIO)"
 	@echo "loadtest    - run the asyncio load generator"
@@ -107,6 +107,8 @@ publish-artifacts:
 alerts:
 	docker run --rm -v "$(CURDIR)/deploy/prometheus:/rules:ro" --entrypoint promtool \
 		prom/prometheus:v3.1.0 test rules /rules/alerts_test.yml
+	docker run --rm -v "$(CURDIR)/deploy/prometheus:/rules:ro" --entrypoint promtool \
+		prom/prometheus:v3.1.0 check config /rules/kubernetes.yml
 	uv run python scripts/build_dashboards.py --rules build/dashboard-queries.yml
 	docker run --rm -v "$(CURDIR)/build:/rules:ro" --entrypoint promtool \
 		prom/prometheus:v3.1.0 check rules /rules/dashboard-queries.yml
