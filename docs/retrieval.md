@@ -97,16 +97,17 @@ runs produce identical item vectors.
 
 ### User-tower options
 
-Three options change how the user tower reads history, and one changes the
-loss. Each is a config field whose default is the model above, so existing
-configs, artifacts and report hashes are unchanged:
+Four options change how the user tower reads history, one changes the loss
+and one adds item features. Each is a config field whose default is the model
+above, so existing configs, artifacts and report hashes are unchanged:
 
 | Field | Values | What it does |
 |---|---|---|
-| `pooling` | `mean`, `position` | `position` learns one weight per history position (most recent first) and pools with their softmax, so recent items can count more than old ones |
+| `pooling` | `mean`, `position`, `attention` | `position` learns one weight per history position (most recent first) and pools with their softmax, so recent items can count more than old ones; `attention` runs one pre-norm transformer layer (`attention_heads` heads, learned position embeddings) over the history and reads it at the most recent position |
 | `history_space` | `id`, `item` | `item` pools the item tower's output vectors, the space candidates are searched in, instead of the raw id embedding |
 | `residual` | `false`, `true` | adds the pooled history, times a learned scale, to the user tower's output before normalising (needs `item`) |
 | `softmax` | `sampled`, `full` | `full` scores every item in the catalog instead of in-batch negatives |
+| `item_tokens` | a JSON path, or empty | the item tower averages an embedding of each item's property tokens alongside its id and category |
 
 They came from a diagnosis on the RetailRocket validation split. A third of
 the positives (32.6%) are items already in the user's history. ALS found 95.5%
@@ -138,13 +139,54 @@ The same diagnosis on the new model shows where the gain came from:
 It now finds more new items than ALS and leads it in every history band. It
 still finds slightly fewer repeats.
 
+**Attention and item properties did not help.** Two further changes were
+the obvious next steps, and I built both and measured them on the same
+validation split. Attention lets the tower weigh history items by each
+other, not only by position. Property tokens give the item tower something
+beyond an id and a category: RetailRocket hashes every property value except
+the category, but a hashed value shared by several items still says they have
+something in common. `python -m ranker.data.item_tokens` takes each item's
+earliest value of each property, as the catalog does for the category, splits
+values into tokens, keeps those on 5 to 50% of the items and caps each item at
+64, rarest first: 6,022 tokens, 47 per item at the median, for 4,022 of the
+4,174 items.
+
+| Validation | Recall@100 | NDCG@10 (95% CI) | Fit |
+|---|---:|---|---:|
+| Position weights (the configured model) | **0.709** | 0.241 [0.236, 0.246] | 79 s |
+| Attention, one layer, two heads | 0.700 | 0.235 [0.230, 0.240] | 134 s |
+| Attention, 50 items of history | 0.697 | 0.237 [0.232, 0.242] | 199 s |
+| Attention, 16 epochs | 0.697 | 0.245 [0.240, 0.249] | 254 s |
+| Attention, 16 epochs, learning rate 0.003 | 0.694 | 0.245 [0.240, 0.250] | 248 s |
+| Attention, four heads | 0.699 | 0.238 [0.233, 0.243] | 139 s |
+| Attention without the residual | 0.689 | 0.206 [0.201, 0.210] | 129 s |
+| Position weights with property tokens | 0.708 | 0.240 [0.235, 0.245] | 280 s |
+| Attention with property tokens | 0.700 | 0.238 [0.233, 0.243] | 314 s |
+
+Every attention variant finds fewer of the positives in its top 100 than
+position weights, which is the measure retrieval is chosen on. Trained
+longer, it orders its top 10 slightly better (NDCG@10 0.245 against 0.241),
+with overlapping intervals; the ranker re-orders those candidates anyway. A
+history in this data is short and mostly recent views of related items, and
+the position weights already capture how much recency matters; what attention
+adds, items weighed by each other, has little to work with here, and it costs
+1.7 to 3.2 times the training time. Property tokens leave Recall@100 level
+(0.708 against 0.709) and raise top-10 catalog coverage slightly (0.979
+against 0.974). The subset keeps only items with enough events, so few test
+positives are items the id embedding has not learned; tokens would matter
+more for new items, which this split barely has. Both options stay available
+and tested, and the configured model is unchanged.
+
 The RetailRocket configs use `position`, `item` and the residual; the
 synthetic configs keep the defaults.
 
 Serving mirrors each option in NumPy: the artifact stores the position
-weights, the item-tower vector of every history token and the residual scale,
-and loads older artifacts without them. A history longer than the position
-weights is cut to their length. The parity check covers every combination.
+weights or the attention layer, the item-tower vector of every history token
+and the residual scale, and loads older artifacts without them. A history
+longer than the position weights or embeddings is cut to their length.
+Property tokens need nothing at serving time, because item vectors are
+computed when the artifact is built. The parity check covers every
+combination.
 
 ### Why PyTorch for training and NumPy for serving
 

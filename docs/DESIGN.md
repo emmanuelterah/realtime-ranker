@@ -250,6 +250,7 @@ the consequences.
 | Scheduled promotion: request-log segments and event files shipped to the bucket, judged by a CronJob | [ADR 0032](adr/0032-scheduled-promotion.md) |
 | A feature-store layout for Redis Cluster: hash-tagged users, item shards, two scripts per event | [ADR 0033](adr/0033-redis-cluster-layout.md) |
 | Fill an empty feature store from the event files in the bucket, and only an empty one | [ADR 0034](adr/0034-fill-the-feature-store-from-the-bucket.md) |
+| Attention over history and property tokens: built, measured, not adopted | [ADR 0035](adr/0035-attention-and-property-tokens.md) |
 
 ## 8. Testing
 
@@ -283,4 +284,4 @@ evaluation harness were shaped so each can be added without changing the API.
 
 | Piece | Purpose |
 |---|---|
-| A stronger two-tower model | Item features beyond id and category, and an attention-based sequence model; with position-weighted, item-space history it is level with ALS on RetailRocket Recall@100, short of the 10% lead the gate asks for |
+| A stronger two-tower model | It is level with ALS on RetailRocket Recall@100, short of the 10% lead the gate asks for. Attention over history and hashed property tokens were built and did not help ([ADR 0035](adr/0035-attention-and-property-tokens.md)); not tried: several vectors per user, ALS factors as two-tower inputs, and a catalog with new items, where property tokens could carry them |
