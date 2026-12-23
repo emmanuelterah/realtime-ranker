@@ -43,3 +43,4 @@ things change, so the reasoning stays visible.
 | [0034](0034-fill-the-feature-store-from-the-bucket.md) | Fill an empty feature store from the event files in the bucket, and only an empty one | Accepted |
 | [0035](0035-attention-and-property-tokens.md) | Attention over history and property tokens: built, measured, not adopted | Accepted |
 | [0036](0036-compacted-event-copy.md) | A compacted copy of the shipped event files, by watermark | Accepted |
+| [0037](0037-scraping-sidecars-in-kubernetes.md) | Scraping sidecar metrics in Kubernetes by port name | Accepted |

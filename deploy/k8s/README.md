@@ -183,8 +183,9 @@ kubectl get jobs -n ranker -l app=promotion
 A run that finds the experiment does not match the plan exits 2 and fails its
 Job, and changes nothing. Replace the ConfigMap for the next experiment's plan.
 The ingester runs with `--no-catalog`, so it does not dead-letter events for
-unknown items. The shippers' metrics, like the artifact sidecar's, need a
-PodMonitor or a second scrape job; `ShippingFailing` depends on them.
+unknown items. The shippers serve metrics on ports 9104 and 9105, which the
+`prometheus.io` annotations do not cover; [Monitoring](#monitoring) scrapes
+them, and `ShippingFailing` depends on them.
 
 Request-log segments are uploaded gzipped. To expire old logs, set lifecycle
 rules on the bucket once, from anywhere with its credentials:
@@ -228,6 +229,47 @@ rollout instead of serving nothing. The full list of settings is in the
 
 Pods carry `prometheus.io/scrape` annotations for `/metrics` on port 8000.
 
+## Monitoring
+
+The `prometheus.io` annotations name one port per pod, but three pods serve
+metrics on more than one: the API pod's artifact puller (9100) and request-log
+shipper (9104), and the ingester pod's event shipper (9105) are sidecars next
+to the main container. Without them, `ArtifactSyncFailing`, `ShippingFailing`
+and the artifact-pull panels have no data. Every sidecar's metrics port is
+named `<something>-metrics`. There are two ways to scrape everything, depending
+on how Prometheus runs in the cluster.
+
+**With the Prometheus Operator**, add the `monitoring` component to the
+overlay you apply:
+
+```yaml
+components:
+  - ../online-features
+  - ../promotion
+  - ../features-from-bucket
+  - ../monitoring
+```
+
+It adds a `PodMonitor` for every metrics port of the API, writer and ingester
+pods, and a `PrometheusRule` holding `deploy/prometheus/alerts.yml`. The
+Operator only picks up monitors and rules whose labels match the selectors of
+its `Prometheus` resource; with kube-prometheus-stack that is usually a
+`release: <name>` label, which you add to both with a patch in your overlay.
+`prometheus-rule.yaml` is generated: after changing `alerts.yml`, run
+`python scripts/build_prometheus_rule.py`; a test fails until you do.
+The component is not in `full/`, because applying it to a cluster without the
+Operator's CRDs fails.
+
+**Without the Operator**, copy the two jobs in
+[`deploy/prometheus/kubernetes.yml`](../prometheus/kubernetes.yml) into the
+cluster Prometheus's configuration, and its `alerts.yml` next to it.
+`ranker-pods` is the usual annotation job, so leave it out if the cluster
+already has one; `ranker-sidecars` keeps only ports whose name ends in
+`-metrics` and labels each series with its pod and container. The two never
+scrape the same port: the annotated ports are named `http` and `metrics`.
+The service account Prometheus runs as needs `list` and `watch` on pods in
+`ranker`.
+
 ## Artifacts and rollback
 
 The base manifests bake the artifacts into the image, so an image tag identifies
@@ -257,9 +299,8 @@ a Deployment rollback. A canary started in the bucket
 sidecar writes `canary.json` next to the artifacts and each replica serves the
 same hashed share of users ([Canaries and A/B tests](../../docs/experiments.md)). Set the bucket in `object-storage/configmap-patch.yaml`;
 on AWS, leave the keys out of the secret and give the pod an IAM role instead
-(the secret is optional). The sidecar serves its metrics on port 9100; the
-`prometheus.io` annotations cover only the API's port, so scraping it needs a
-PodMonitor or a second scrape job.
+(the secret is optional). The sidecar serves its metrics on port 9100, which
+[Monitoring](#monitoring) scrapes.
 
 ## Not included
 

@@ -317,6 +317,89 @@ The dashboards
 are checked as data, not as pictures: I have not reviewed their rendering in
 Grafana itself.
 
+## Scraping in Kubernetes
+
+Docker Compose gives each process its own container and scrape job. In
+Kubernetes three of them are sidecars: the artifact puller (port 9100) and the
+request-log shipper (9104) in each API pod, and the event shipper (9105) in the
+ingester pod. The pods carry the usual `prometheus.io` annotations, and those
+name a single port per pod, so a cluster Prometheus scraped the API, writer and
+ingester and none of the sidecars. `ArtifactSyncFailing`, `ShippingFailing` and
+the three artifact-pull panels then had nothing to read, and nothing loaded the
+alert rules in the cluster either
+([ADR 0037](adr/0037-scraping-sidecars-in-kubernetes.md)).
+
+I named every sidecar's metrics port `<something>-metrics` (`sync-metrics`,
+`ship-metrics`) and scrape by that name, two ways:
+
+- **Without the Prometheus Operator,** `deploy/prometheus/kubernetes.yml` has
+  two pod-discovery jobs and loads `alerts.yml`. `ranker-pods` is the usual
+  annotation job. `ranker-sidecars` keeps, on annotated pods, only the ports
+  whose name ends in `-metrics`, and labels each series with its pod and
+  container. The annotated ports are named `http` and `metrics`, so no port is
+  scraped by both.
+- **With the Operator,** the opt-in `deploy/k8s/monitoring` component has a
+  `PodMonitor` that lists the four port names (`http`, `metrics`,
+  `sync-metrics`, `ship-metrics`) for the API, writer and ingester pods, and a
+  `PrometheusRule` that `scripts/build_prometheus_rule.py` generates from
+  `alerts.yml`.
+
+I rejected a single job keeping ports named `http`, `metrics` or `*-metrics`:
+`http` is too common a name to mean "serves metrics", and many clusters already
+run the annotation job, so the sidecar job is the only addition they need. A
+ServiceMonitor would need every sidecar port on a Service, and the writer and
+ingester have none. Serving the sidecars' metrics from the main process would
+tie each sidecar's health to the API's, which is what separate processes
+avoid. The component is not in `full/`, because applying a PodMonitor to a
+cluster without the Operator's CRDs fails.
+
+**Tests.** One test merges every overlay's patches into the pods as `full/`
+runs them, finds each container that serves metrics (from `--metrics-port`,
+the writer and ingester ConfigMaps, and the puller's default), applies the
+relabel rules of `kubernetes.yml` to the targets pod discovery would give, and
+checks that each metrics port is scraped exactly once and nothing else is.
+With the sidecar job removed it fails; with its regex widened to
+`(.*-)?metrics` it fails on the writer and ingester being scraped twice.
+Another checks that the PodMonitor selects exactly the pods with metrics and
+names exactly their ports, and a third that `prometheus-rule.yaml` is what the
+script writes. `make alerts` also runs `promtool check config` on
+`kubernetes.yml`.
+
+**Checked against Prometheus.** I have no cluster here, so I served the pods
+from a fake Kubernetes API: a small HTTP server answering Prometheus's list and
+watch requests with the three Deployments and the Redis StatefulSet of the
+full overlay, patches merged, every pod at 127.0.0.1. The real puller and both
+shippers ran against moto as S3 on their ports, and a stub served one gauge on
+the API, writer and ingester ports. Prometheus 3.5 ran with the scrape
+interval at 2 s:
+
+| Config | Targets | Sync and ship series |
+|---|---:|---:|
+| Annotation job only | 3 | 0 |
+| Both jobs in `kubernetes.yml` | 6 | 38 |
+
+The series count leaves out the `_created` series of counters.
+
+Prometheus discovered the native sidecars, which Kubernetes lists as init
+containers, and the feature-store Redis, which has no annotations, got no
+target. Then I stopped moto and added a segment and an event file. Polling
+the alerts every 30 s, `ArtifactSyncFailing` was pending for every kind by 601 s
+and firing by 902 s, and `ShippingFailing` was pending for both streams by
+902 s and firing by 1,202 s: their 10 and 15 minute thresholds plus 5 minutes of
+`for`, each within one 30 s polling step.
+
+**Limits.**
+
+- The fake API gives every pod the same address and one replica each, and the
+  stub stands in for the main processes, which the annotation job already
+  scraped before. I have not run either method in a real cluster, nor the
+  PodMonitor through an Operator.
+- The two alerts take the minimum over the series that exist. A sidecar that
+  is not running exports none, so they cover only running sidecars; a
+  crash-looping one shows in its pod's restarts.
+- The promotion and compaction Jobs serve no metrics, so neither method
+  scrapes them; a failed Job shows only in Kubernetes.
+
 ## Outcomes
 
 Freshness and drift say whether the models are fed what they expect. Neither

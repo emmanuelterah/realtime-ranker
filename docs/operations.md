@@ -135,7 +135,10 @@ groups for the feature writer, which needs DuckDB and the Kafka client. A third,
 Route templates rather than raw paths keep label cardinality bounded, and the
 outcome counters label at most 20 versions, counting the rest as `other`.
 Prometheus scrapes the API, the feature writer and the ingester (each with
-`--metrics-port`) and, with object storage, the sync sidecar.
+`--metrics-port`) and, with object storage, the sync sidecar. In Kubernetes
+the shippers and the sync sidecar sit in the same pods as the API and the
+ingester, on ports of their own, and need the scrape jobs or the PodMonitor in
+the [deployment guide](../deploy/k8s/README.md#monitoring).
 
 ## Alerts
 
