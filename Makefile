@@ -4,7 +4,7 @@
 	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis redis-cluster test-redis-cluster expire-logs outcomes abtest promote \
 	als ranker-als \
 	retailrocket-fetch retailrocket-data retailrocket-ingest retailrocket-evaluate retailrocket \
-	retailrocket-tune retailrocket-seeds retailrocket-als retailrocket-diverse retailrocket-drift
+	retailrocket-tune retailrocket-tokens retailrocket-seeds retailrocket-als retailrocket-diverse retailrocket-drift
 
 RR := data/retailrocket
 RR_EVAL := uv run python -m ranker.training.evaluate --root $(RR)/offline \
@@ -57,6 +57,7 @@ help:
 	@echo "retailrocket-evaluate - baseline, retrieval and ranking reports (gates reported, not enforced)"
 	@echo "retailrocket          - all of the above"
 	@echo "retailrocket-tune     - validation-split search behind configs/retailrocket (hours)"
+	@echo "retailrocket-tokens   - hashed item-property tokens for the item_tokens option"
 	@echo "retailrocket-seeds    - retrieval and ranking evaluations repeated with seeds 1 and 2"
 	@echo "retailrocket-als      - ranker over ALS vs two-tower candidates, then seeds 1 and 2"
 	@echo "retailrocket-diverse  - both rankers with and without category diversity, then seeds 1 and 2"
@@ -223,6 +224,13 @@ retailrocket-data:
 	uv run python -m ranker.data.retailrocket --input $(RR)/raw/events.csv \
 		--item-properties $(RR)/raw/item_properties_part1.csv $(RR)/raw/item_properties_part2.csv \
 		--out $(RR)/events.jsonl --catalog-out $(RR)/catalog.json
+
+# Hashed item-property tokens for the two-tower option item_tokens (not used by the
+# configured model).
+retailrocket-tokens:
+	uv run python -m ranker.data.item_tokens --catalog $(RR)/catalog.json \
+		--item-properties $(RR)/raw/item_properties_part1.csv $(RR)/raw/item_properties_part2.csv \
+		--out $(RR)/item_tokens.json
 
 retailrocket-ingest:
 	uv run python -m ranker.ingestion file --input $(RR)/events.jsonl --root $(RR)/offline \

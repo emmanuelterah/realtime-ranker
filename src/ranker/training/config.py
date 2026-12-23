@@ -130,9 +130,14 @@ class TwoTowerConfig:  # pylint: disable=too-many-instance-attributes
     hnsw_ef_search: int = 128
     threads: int = 1
     seed: int = 11
-    # How the user tower pools history: "mean", or "position" (learned weights per
-    # position, most recent first).
+    # How the user tower pools history: "mean", "position" (learned weights per position,
+    # most recent first) or "attention" (one transformer layer over the history with
+    # position embeddings, read at the most recent position).
     pooling: str = "mean"
+    # Heads of the attention layer; must divide the pooled dimension.
+    attention_heads: int = 2
+    # JSON file of item id -> property tokens, averaged into the item tower; empty for none.
+    item_tokens: str = ""
     # What it pools: "id" (the item-id embedding) or "item" (the item tower's output
     # vectors, the space candidates are searched in).
     history_space: str = "id"
@@ -142,9 +147,15 @@ class TwoTowerConfig:  # pylint: disable=too-many-instance-attributes
     softmax: str = "sampled"
 
     def __post_init__(self) -> None:
-        """Reject unknown pooling, history space or softmax, and a residual over ids."""
-        if self.pooling not in ("mean", "position"):
-            raise ValueError("pooling must be mean or position")
+        """Reject unknown pooling, history space or softmax, a residual over ids, and
+        attention heads that do not divide the pooled dimension."""
+        if self.pooling not in ("mean", "position", "attention"):
+            raise ValueError("pooling must be mean, position or attention")
+        pooled = self.dim if self.history_space == "item" else self.id_dim
+        if self.pooling == "attention" and (
+            self.attention_heads < 1 or pooled % self.attention_heads
+        ):
+            raise ValueError("attention_heads must divide the pooled dimension")
         if self.history_space not in ("id", "item"):
             raise ValueError("history_space must be id or item")
         if self.softmax not in ("sampled", "full"):
@@ -159,6 +170,8 @@ TWO_TOWER_ADDED: dict[str, object] = {
     "history_space": "id",
     "residual": False,
     "softmax": "sampled",
+    "attention_heads": 2,
+    "item_tokens": "",
 }
 
 FEATURE_MODES = ("frozen", "point_in_time")

@@ -36,12 +36,61 @@ class Vocab:
 
 
 @dataclass(frozen=True)
+class AttentionWeights:  # pylint: disable=too-many-instance-attributes
+    """One pre-norm transformer layer over the history, read at position 0.
+
+    ``ln1`` and ``ln2`` stack the layer-norm gain and bias. ``w_in`` maps to the
+    concatenated query, key and value; matrices are stored input-by-output.
+    """
+
+    pos: np.ndarray
+    ln1: np.ndarray
+    w_in: np.ndarray
+    b_in: np.ndarray
+    w_out: np.ndarray
+    b_out: np.ndarray
+    ln2: np.ndarray
+    w_ff1: np.ndarray
+    b_ff1: np.ndarray
+    w_ff2: np.ndarray
+    b_ff2: np.ndarray
+    heads: np.ndarray
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        """The layer's output at the most recent position for history vectors ``x``
+        (most recent first, at most ``len(pos)`` rows)."""
+        x = x.astype(np.float64) + self.pos[: len(x)]
+        dim, heads = x.shape[1], int(self.heads[0])
+        h = _layer_norm(x, self.ln1)
+        q = h[0] @ self.w_in[:, :dim] + self.b_in[:dim]
+        k = h @ self.w_in[:, dim : 2 * dim] + self.b_in[dim : 2 * dim]
+        v = h @ self.w_in[:, 2 * dim :] + self.b_in[2 * dim :]
+        width = dim // heads
+        q, k, v = q.reshape(heads, width), k.reshape(-1, heads, width), v.reshape(-1, heads, width)
+        scores = np.einsum("hd,lhd->hl", q, k) / np.sqrt(width)
+        scores = np.exp(scores - scores.max(axis=1, keepdims=True))
+        scores /= scores.sum(axis=1, keepdims=True)
+        attended = np.einsum("hl,lhd->hd", scores, v).reshape(dim)
+        y = x[0] + attended @ self.w_out + self.b_out
+        ff = np.maximum(_layer_norm(y, self.ln2) @ self.w_ff1 + self.b_ff1, 0.0)
+        return np.asarray(y + ff @ self.w_ff2 + self.b_ff2, dtype=np.float32)
+
+
+def _layer_norm(x: np.ndarray, gain_bias: np.ndarray, eps: float = 1e-5) -> np.ndarray:
+    """Layer norm over the last axis with ``gain_bias`` = (gain, bias)."""
+    mean = x.mean(axis=-1, keepdims=True)
+    var = x.var(axis=-1, keepdims=True)
+    return np.asarray((x - mean) / np.sqrt(var + eps) * gain_bias[0] + gain_bias[1])
+
+
+@dataclass(frozen=True)
 class UserTowerWeights:
     """Weights of the user tower, as exported from training.
 
-    The last three are optional: ``position_logits`` pools history with learned weights
-    per position, ``history_vectors`` pools the item tower's vectors instead of the
-    id embedding, and ``residual`` adds the pooled history to the output.
+    The last four are optional: ``position_logits`` pools history with learned weights
+    per position, ``attention`` pools it with a transformer layer, ``history_vectors``
+    pools the item tower's vectors instead of the id embedding, and ``residual`` adds the
+    pooled history to the output.
     """
 
     item_emb: np.ndarray
@@ -55,16 +104,29 @@ class UserTowerWeights:
     position_logits: np.ndarray | None = None
     history_vectors: np.ndarray | None = None
     residual: np.ndarray | None = None
+    attention: AttentionWeights | None = None
 
     def arrays(self) -> dict[str, Any]:
-        """The weights to save, by name; optional ones only if set."""
-        out = {f.name: getattr(self, f.name) for f in fields(self)}
+        """The weights to save, by name; optional ones only if set, attention ones as
+        ``attention.<name>``."""
+        out = {f.name: getattr(self, f.name) for f in fields(self) if f.name != "attention"}
+        if self.attention is not None:
+            out |= {
+                f"attention.{f.name}": getattr(self.attention, f.name)
+                for f in fields(AttentionWeights)
+            }
         return {k: v for k, v in out.items() if v is not None}
 
     @classmethod
     def from_arrays(cls, arrays: dict[str, np.ndarray]) -> UserTowerWeights:
         """Weights from saved arrays; optional ones missing from older artifacts are None."""
-        return cls(**{f.name: arrays[f.name] for f in fields(cls) if f.name in arrays})
+        names = {f.name for f in fields(cls)} - {"attention"}
+        attention = None
+        if "attention.pos" in arrays:
+            attention = AttentionWeights(
+                **{f.name: arrays[f"attention.{f.name}"] for f in fields(AttentionWeights)}
+            )
+        return cls(**{n: arrays[n] for n in names if n in arrays}, attention=attention)
 
 
 def l2_normalize(x: np.ndarray) -> np.ndarray:
@@ -103,9 +165,13 @@ class UserTower:
         table = w.history_vectors if w.history_vectors is not None else w.item_emb
         if w.position_logits is not None:
             history = history[: len(w.position_logits)]
+        if w.attention is not None:
+            history = history[: len(w.attention.pos)]
         if history:
             vectors = table[np.asarray(history, dtype=np.int64)]
-            if w.position_logits is not None:
+            if w.attention is not None:
+                pooled = w.attention(vectors)
+            elif w.position_logits is not None:
                 logits = w.position_logits[: len(history)].astype(np.float64)
                 weights = np.exp(logits - logits.max())
                 pooled = (weights / weights.sum()).astype(np.float32) @ vectors

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -100,6 +101,8 @@ def test_numpy_tower_matches_torch() -> None:
         {"history_space": "item"},
         {"history_space": "item", "residual": True},
         {"pooling": "position", "history_space": "item", "residual": True, "softmax": "full"},
+        {"pooling": "attention"},
+        {"pooling": "attention", "history_space": "item", "residual": True},
     ],
 )
 def test_numpy_tower_matches_torch_for_every_tower_option(
@@ -119,12 +122,15 @@ def test_numpy_tower_matches_torch_for_every_tower_option(
 
 
 def test_tower_options_are_validated() -> None:
-    """Unknown options, and a residual over id embeddings, are refused."""
+    """Unknown options, a residual over id embeddings, and attention heads that do not
+    divide the pooled dimension are refused."""
     for options in (
         {"pooling": "max"},
         {"history_space": "x"},
         {"softmax": "x"},
         {"residual": True},
+        {"pooling": "attention", "attention_heads": 0},
+        {"pooling": "attention", "attention_heads": 7},
     ):
         with pytest.raises(ValueError):
             replace(CFG, **options)  # type: ignore[arg-type]
@@ -153,3 +159,22 @@ def test_model_learns_groups() -> None:
         req = EvalRequest("r", f"u{u}", "home_feed", "en-US", "mobile", T0, [], [], False, history)
         same_group += sum(i.startswith(f"g{group}_") for i in model.rank(req, 3))
     assert same_group / 90 >= 0.7
+
+
+def test_property_tokens_shape_the_item_tower(tmp_path: Path) -> None:
+    """With property tokens the item tower reads them, the export matches torch, and an
+    item outside the training events still gets its tokens' vector."""
+    tokens = {item: [f"group:{item[:2]}", f"size:{item[-1]}"] for item in _catalog()}
+    tokens["g0_i9"] = ["group:g0"]
+    path = tmp_path / "tokens.json"
+    path.write_text(json.dumps(tokens), encoding="utf-8")
+    cfg = replace(CFG, item_tokens=str(path), history_space="item")
+    catalog = [*_catalog(), "g0_i9"]
+    result = train(_events(), catalog, {}, cfg)
+    assert result.item_features is not None and result.item_features.shape == (13, 2)
+    assert len(result.vocabs.features) == 1 + 2 + 6
+    artifact = to_artifact(result, cfg, "v", {})
+    assert check_parity(result, artifact) < 1e-5
+    unseen = artifact.item_vectors[catalog.index("g0_i9")]
+    bare = to_artifact(train(_events(), catalog, {}, replace(cfg, item_tokens="")), cfg, "v", {})
+    assert not np.allclose(unseen, bare.item_vectors[catalog.index("g0_i9")])
