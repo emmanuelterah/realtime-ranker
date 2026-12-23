@@ -77,8 +77,8 @@ candidates; with this one it scores 2.9% higher over two-tower candidates,
 by the same rule fixed before the run. Serving can use either source
 (`RANKER_CANDIDATE_SOURCE`), and ALS costs about 0.3 ms more per request. An
 optional re-ranking pass trades a little NDCG for category variety: at the
-decay chosen on validation it raises top-10 category diversity by 20–27% for
-0.3–0.4% NDCG@10 ([ADR 0018](docs/adr/0018-category-diversity.md)). The subset covers engaged
+decays chosen on validation, one per candidate source, it raises top-10
+category diversity by 27–28% for 0.4–0.5% NDCG@10 ([ADR 0018](docs/adr/0018-category-diversity.md)). The subset covers engaged
 visitors and the most-viewed 1.8% of items only.
 
 ### Synthetic data

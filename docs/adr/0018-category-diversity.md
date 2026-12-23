@@ -71,6 +71,12 @@ on it.
   one decay is configured, 0.85. On test it raises diversity by 26.7% and
   19.8% at −0.4% and −0.3% NDCG@10, all four gates passing, and seeds 1 and
   2 give 19–30% more diversity for 0.2–0.5% of NDCG@10.
+- The config then gained `diversity.by_source`, so each ranker takes the
+  decay chosen for it: 0.85 over two-tower candidates and 0.8 over ALS
+  candidates, which the build records in each ranker's manifest. On test the
+  ALS-fed ranker's diversity lift rises from 19.8% to 27.8% [+27.1%, +28.5%],
+  and its NDCG@10 cost from 0.3% to 0.5% [0.3%, 0.8%]; seeds 1 and 2 give
+  27.2% and 27.3% for 0.4% and 0.5%, all gates passing.
 - In serving the pass costs about 0.1 ms per request for a top 10 (0.2 ms for
   a top 20), and nothing when the decay is 1.0.
 - Response scores are still each item's calibrated probability, so with

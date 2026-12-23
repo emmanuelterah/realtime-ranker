@@ -467,14 +467,16 @@ use the two-tower model and still lands on 0.8
 | 0.5 | 0.2934 (−5.4%) | 1.860 | 0.2862 (−4.4%) | 1.873 |
 | 0.3 | 0.2810 (−9.4%) | 2.167 | 0.2729 (−8.8%) | 2.263 |
 
-One decay is configured for both, and I set it to 0.85, the two-tower-fed
-ranker's choice, because that is the serving default; the ALS-fed ranker
-loses 0.2% there. The two-tower-fed ranker starts narrower than before (0.85
+Each ranker gets its own decay: `diversity.category_decay` is 0.85 and
+`diversity.by_source.als` is 0.8 ([ranking guide](ranking.md#category-diversity)).
+Until then one decay was configured for both, 0.85, where the ALS-fed ranker
+gave up more than a quarter of the diversity it gains at 0.8. The two-tower-fed ranker starts narrower than before (0.85
 bits against 0.87) and pays more per step, probably because its scores
 follow the categories just viewed more closely, so discounting a repeat
 costs more NDCG.
 
-**Test split, decay 0.85** ([`ranking_diverse.md`](../reports/retailrocket/ranking_diverse.md),
+**Test split, decay 0.85 over two-tower candidates and 0.8 over ALS
+candidates** ([`ranking_diverse.md`](../reports/retailrocket/ranking_diverse.md),
 a single run). The gates, fixed before the run, require more diversity and at
 most a 1% NDCG@10 loss against the same ranker undiversified. All four pass:
 
@@ -483,23 +485,37 @@ most a 1% NDCG@10 loss against the same ranker undiversified. All four pass:
 | Ranker over two-tower candidates | 0.3355 | | 0.924 | |
 | with diversity | 0.3340 | −0.4% [−0.6%, −0.3%] | 1.171 | +26.7% [+25.8%, +27.3%] |
 | Ranker over ALS candidates | 0.3256 | | 1.032 | |
-| with diversity | 0.3247 | −0.3% [−0.5%, −0.1%] | 1.236 | +19.8% [+19.2%, +20.3%] |
+| with diversity | 0.3240 | −0.5% [−0.8%, −0.3%] | 1.319 | +27.8% [+27.1%, +28.5%] |
+
+At the shared 0.85 the ALS-fed ranker gave 0.3247 (−0.3% [−0.5%, −0.1%])
+and 1.236 (+19.8% [+19.2%, +20.3%]), so its own decay buys 8 more points of
+diversity for 0.2 points of NDCG. The two-tower-fed rows are unchanged, as
+they should be: nothing about that ranker changed.
 
 With diversity on, both rankers' top 10s are more varied than plain
 two-tower order (0.85 bits). Catalog coverage of the top 10s barely moves
 (0.911 to 0.903, and 0.901 to 0.899). On the 791 cold-start requests the NDCG
 cost is within noise: 0.354 against 0.351, and 0.340 against 0.340. With the
 rounds 1–2 model, at decay 0.8, diversity rose 39.4% and 27.8% for 0.57% and
-0.51% of NDCG. With seeds 1 and 2
+0.51% of NDCG. With seeds 1 and 2 all four gates pass again: diversity rises
+30.3% and 28.7% over two-tower candidates
 ([`seed1`](../reports/retailrocket/seeds/ranking_diverse_seed1.md),
-[`seed2`](../reports/retailrocket/seeds/ranking_diverse_seed2.md)) all four
-gates pass again: diversity rises 30.3% and 28.7% over two-tower candidates
-and 19.5% and 19.2% over ALS candidates, for NDCG losses of 0.4% and 0.5%,
-and 0.2% and 0.2%. Every NDCG interval stays inside the 1% allowance.
+[`seed2`](../reports/retailrocket/seeds/ranking_diverse_seed2.md)), for NDCG
+losses of 0.4% and 0.5%, and 27.2% and 27.3% over ALS candidates
+([`seed1`](../reports/retailrocket/seeds/ranking_als_diverse_seed1.md),
+[`seed2`](../reports/retailrocket/seeds/ranking_als_diverse_seed2.md)), for
+0.4% and 0.5%. Every NDCG interval stays inside the 1% allowance. I reran
+only the ALS-fed models for the seeds, since the other two did not change;
+the ALS rows in `ranking_diverse_seed1.md` and `ranking_diverse_seed2.md` are
+from the shared 0.85.
+
+The ALS-fed ranker does not use the two-tower model, and its results at 0.8
+are the same, to every digit, as the rounds 1–2 runs at 0.8 under the same
+seeds, which is a check that the evaluation is deterministic.
 
 NDCG can only count what users did next, and users often return to a
 category they were browsing, so some loss is inherent in measuring variety
-against it. Whether 20–27% more category variety is worth 0.3–0.4% NDCG is a
+against it. Whether 27–28% more category variety is worth 0.4–0.5% NDCG is a
 product decision that an A/B test would settle; offline, this shows the
 price.
 
