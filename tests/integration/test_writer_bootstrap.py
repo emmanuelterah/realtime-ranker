@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import time
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -23,6 +24,7 @@ from ranker.ingestion.features import build_parser, run
 from ranker.ingestion.runner import IngestionRunner
 from ranker.ingestion.sources import FileSource
 from ranker.ingestion.validate import Validator
+from ranker.offline.compact import compact
 from ranker.offline.store import OfflineStore
 from ranker.online.redis_store import RedisFeatureStore, connect
 from ranker.online.store import MemoryFeatureStore
@@ -107,6 +109,44 @@ async def test_a_lagging_bucket_and_the_stream_fill_the_store_exactly(
     try:
         assert first.applied > 0 and first.duplicates > 0
         assert (again.applied, again.duplicates) == (0, again.received)
+        users, items = [f"u{n}" for n in range(6)], [f"i{n}" for n in range(15)]
+        await assert_store_matches(store, memory, users, items, AS_OF)
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_the_compacted_copy_and_later_files_fill_the_store_exactly(
+    bucket: Bucket, tmp_path: Path
+) -> None:
+    """A compaction of the first four days, the files shipped after it and a stream from
+    day 3 give the features of all events written once."""
+    events = _events()
+    early = [e for e in events if e["ts"] < CUT.isoformat()]
+    for name, part in (("early", early), ("late", [e for e in events if e not in early])):
+        root = tmp_path / name
+        IngestionRunner(
+            FileSource(_jsonl(tmp_path / f"{name}.jsonl", part)),
+            OfflineStore(root),
+            Validator(),
+            FileDeadLetter(root / "dlq.jsonl"),
+            batch_size=40,
+        ).run()
+        Shipper(bucket, root / "events", "logs/events/", "*.parquet", delete=False).push()
+        if name == "early":
+            assert compact(bucket, "logs/events/", "logs/compacted/", tmp_path / "c", margin_s=0)
+            time.sleep(1.1)
+    overlap = (CUT - timedelta(days=1)).isoformat()
+    stream = _jsonl(tmp_path / "stream.jsonl", [e for e in events if e["ts"] >= overlap])
+    prefix = f"test-{uuid.uuid4().hex[:8]}"
+    url = os.environ["RANKER_REDIS_IT"]
+    argv = ["--redis-url", url, "--prefix", prefix, "--bootstrap-bucket", "logs/events/"]
+    argv += ["--compacted", "logs/compacted/", "file", "--input", str(stream)]
+    await run(build_parser(Settings()).parse_args(argv))
+    memory = MemoryFeatureStore(T0)
+    memory.apply_all({**e, "ts": datetime.fromisoformat(e["ts"])} for e in events)
+    store = RedisFeatureStore(connect(url), prefix=prefix, timeout_s=1.0)
+    try:
         users, items = [f"u{n}" for n in range(6)], [f"i{n}" for n in range(15)]
         await assert_store_matches(store, memory, users, items, AS_OF)
     finally:

@@ -6,7 +6,8 @@ python -m ranker.ingestion.features --bootstrap-bucket logs/events/ kafka
 
 A store with no reference instant is empty. Only then does the writer fill it:
 ``--bootstrap`` loads every event in the latest snapshot, ``--bootstrap-bucket`` every
-event file the ingester shipped under that bucket prefix, and on Kafka it then replays
+event file the ingester shipped under that bucket prefix (with ``--compacted``, the
+compacted copy plus the files shipped since), and on Kafka it then replays
 the topic from its oldest retained event, ignoring the group's offsets. Events seen in
 both are dropped by the store's dedupe. A store that is not empty is never filled
 again, because events whose markers have expired would be counted twice.
@@ -38,6 +39,7 @@ from ranker.ingestion.validate import Rejection, Validator
 from ranker.offline.snapshot import resolve_snapshot, verify_snapshot
 from ranker.online.redis_store import RedisFeatureStore, connect
 from ranker.sync.bucket import Bucket, SyncSettings
+from ranker.sync.compacted import latest
 from ranker.sync.ship import pull
 
 BATCH = 2_000
@@ -59,16 +61,18 @@ def snapshot_events(snapshot_dir: Path, batch: int = BATCH) -> Iterator[list[dic
     return parquet_events(str(snapshot_dir / "events.parquet"), batch)
 
 
-def parquet_events(source: str, batch: int = BATCH) -> Iterator[list[dict[str, Any]]]:
-    """Every distinct event in the Parquet files matching ``source``, a path or glob of
-    snapshot or offline-store files, oldest first, in batches."""
+def parquet_events(source: str | list[str], batch: int = BATCH) -> Iterator[list[dict[str, Any]]]:
+    """Every distinct event in the Parquet files matching ``source``, paths or globs of
+    snapshot, offline-store or compacted files, oldest first, in batches."""
+    sources = [source] if isinstance(source, str) else source
+    listed = ", ".join(f"'{s}'" for s in sources)
     con = duckdb.connect()
     con.execute("SET TimeZone = 'UTC'")
     cursor = con.execute(
         f"""
         SELECT DISTINCT ON (event_id)
             event_id, event_type, user_id, item_id, ts, surface, locale, device
-        FROM read_parquet('{source}', union_by_name = true)
+        FROM read_parquet([{listed}], union_by_name = true)
         ORDER BY ts, event_id
         """
     )
@@ -214,6 +218,12 @@ def build_parser(cfg: Settings) -> argparse.ArgumentParser:
         metavar="PREFIX",
         help="fill an empty store from the event files under this bucket prefix",
     )
+    parser.add_argument(
+        "--compacted",
+        default=None,
+        metavar="PREFIX",
+        help="with --bootstrap-bucket, start from the compacted copy under this prefix",
+    )
     parser.add_argument("--root", type=Path, default=cfg.offline_root)
     parser.add_argument("--snapshot", default=None)
     parser.add_argument("--metrics-port", type=int, default=cfg.features_metrics_port)
@@ -241,16 +251,27 @@ def kafka_start(*, from_beginning: bool, store_empty: bool) -> str | None:
     return None
 
 
-def bucket_events(bucket: Bucket, prefix: str, scratch: Path) -> Iterator[list[dict[str, Any]]]:
+def bucket_events(
+    bucket: Bucket, prefix: str, scratch: Path, compacted: str | None = None
+) -> Iterator[list[dict[str, Any]]]:
     """Every event in the Parquet files under ``prefix`` in ``bucket``, downloaded to
-    ``scratch``, oldest first, in batches; none if there are no files."""
-    pulled = pull(bucket, prefix, scratch)
+    ``scratch``, oldest first, in batches; none if there are no files. With a compaction
+    under ``compacted``, its file plus the event files it may not cover."""
+    sources: list[str] = []
+    since = None
+    copy = latest(bucket, compacted) if compacted else None
+    if copy is not None:
+        bucket.download_from(copy.key, scratch / "compacted.parquet")
+        sources.append(str(scratch / "compacted.parquet"))
+        since = copy.since()
+    pulled = pull(bucket, prefix, scratch / "events", since)
     get_logger().info(
-        "event files pulled for bootstrap", extra={"fields": {"prefix": prefix, "files": pulled}}
+        "event files pulled for bootstrap",
+        extra={"fields": {"prefix": prefix, "files": pulled, "compacted": copy is not None}},
     )
-    if not any(scratch.rglob("*.parquet")):
-        return iter(())
-    return parquet_events(str(scratch / "**" / "*.parquet"))
+    if pulled:
+        sources.append(str(scratch / "events" / "**" / "*.parquet"))
+    return parquet_events(sources) if sources else iter(())
 
 
 async def fill(store: RedisFeatureStore, args: argparse.Namespace) -> WriterStats | None:
@@ -261,9 +282,8 @@ async def fill(store: RedisFeatureStore, args: argparse.Namespace) -> WriterStat
     if args.bootstrap_bucket:
         with tempfile.TemporaryDirectory(prefix="bootstrap-") as scratch:
             bucket = Bucket.from_settings(SyncSettings())
-            return await bootstrap(
-                store, bucket_events(bucket, args.bootstrap_bucket, Path(scratch))
-            )
+            batches = bucket_events(bucket, args.bootstrap_bucket, Path(scratch), args.compacted)
+            return await bootstrap(store, batches)
     return None
 
 
