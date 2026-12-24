@@ -34,7 +34,7 @@ artifact whose checksums do not match.
 | Serving | FastAPI service with a retrieve-then-rank pipeline, a per-request deadline, load shedding (429), a Redis result cache behind a circuit breaker, structured request logs and Prometheus metrics |
 | Retrieval | Two-tower model trained in PyTorch, served from NumPy and a faiss HNSW index; implicit ALS as a collaborative baseline; popularity as the fallback for users without history |
 | Ranking | LightGBM LambdaMART over the 100 retrieved candidates with 24 point-in-time features and isotonic calibration; retrieval order as the fallback |
-| Online features | A Redis feature store, on one instance or a Redis Cluster, written from the event stream by a deduplicating writer; serving reads the user per request and item aggregates every 30 s, and falls back to artifact features |
+| Online features | A Redis feature store, on one instance or a Redis Cluster, written from the event stream by a deduplicating writer that retries through a failover and replays what it lost; serving reads the user per request and item aggregates every 30 s, and falls back to artifact features |
 | Monitoring | Freshness and PSI drift with alert rules, click-through and conversion per model version online and in an offline report, and Grafana dashboards generated from code |
 | Releases | Hot reload with shadow trials and probation, artifacts from object storage, and concurrent experiments in layers, each judged by a planned A/B analysis |
 | Data | Ingestion from JSONL files or Kafka (at-least-once), validation with stable rejection codes and dead letters, a date-partitioned Parquet store, content-addressed snapshots and data contracts; ingestion serves metrics with alerts on a stop, rejections and lag |

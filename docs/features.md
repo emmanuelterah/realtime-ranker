@@ -139,7 +139,10 @@ it is the separate `features-redis` service.
 `python -m ranker.ingestion.features` follows the event stream (a JSONL file
 or the Kafka topic), validates each message with the same validator as
 ingestion, and writes batches of up to 2,000 events through one Redis pipeline.
-It commits source offsets only after a batch is written. After every poll,
+It commits source offsets only after a batch is written. A call that fails
+on a connection or cluster error is retried for up to two minutes, and a
+replaced Redis primary makes it replay the last 15 minutes of the stream
+([failover](#failover-and-moving-slots)). After every poll,
 with or without messages, it writes a heartbeat at most every 10 seconds, so
 serving can tell a dead writer from a quiet stream
 ([Monitoring](monitoring.md#freshness)).
@@ -158,7 +161,9 @@ Locally it writes about 12,000 events per second to a Redis on the same
 machine: 62,925 events in 5.1 seconds, using 9.6 MB of Redis memory.
 
 With `--metrics-port`, it serves Prometheus metrics: events by result
-(`ranker_feature_writer_events_total`) and click-through and conversion per
+(`ranker_feature_writer_events_total`), retries and replays
+(`ranker_feature_writer_retries_total`, `ranker_feature_writer_rewinds_total`),
+and click-through and conversion per
 model version, counted from the impressions and interactions it reads
 ([Monitoring](monitoring.md#outcomes)).
 
@@ -535,10 +540,90 @@ old prefix's keys.
   the sorted set and raising `last` are idempotent; incrementing `total` is
   not.
 
-**Not covered.** I ran no replicas, so failover is untested, and I did not
-move slots between nodes while writing. During a slot migration Redis
-answers with redirections that the client follows for single commands; how
-its pipeline handles them for scripts is untested.
+### Failover and moving slots
+
+A cluster in production has a replica per primary, so that a primary that
+dies is replaced, and moves slots when nodes are added or removed. I tested
+both while the writer runs, on three primaries with a replica each and a 2 s
+node timeout (`make redis-cluster-ha`), and found two problems.
+
+**The writer stopped on the first error of a failover.** Until a replica takes
+over, calls to the dead primary's slots fail. The redis-py cluster client
+retries a few times inside one call; with a 1 s node timeout that was enough,
+but with 5 s, two calls in a row raised `ConnectionError` to the writer,
+which exits on any error. In Kubernetes that means a restart, with back-off
+growing to five minutes if it repeats. Now the writer retries a store call
+that fails with a connection, timeout or cluster error, with back-off from
+0.1 s to 5 s, for up to `RANKER_FEATURES_RETRY_S` (120 s), and only then
+exits. Every update is idempotent through its marker, so repeating a batch
+that was partly applied is safe. The writer's Redis client also has a socket
+timeout, `RANKER_FEATURES_WRITE_TIMEOUT_S` (5 s); before, a primary that
+stopped answering without closing its connections left the writer waiting
+for good.
+
+**A failover loses writes the old primary acknowledged.** Replication is
+asynchronous: a primary replies before its replica has the write. If it dies
+then, the replica takes over without it, and the writer has committed the
+offsets and will not read those events again. To show it,
+`scripts/failover_loss.py` stops a replica's process (`SIGSTOP`), keeps
+writing to its primary, shuts the primary down and lets the replica take
+over. Over 60,000 events, about 15 MB of replication stream was unsent each
+time:
+
+| Run | Users wrong | Items wrong |
+|---|---:|---:|
+| Without replay, twice | 138 of 400 | 1,064 of 3,000 |
+| With replay, twice | 0 | 0 |
+
+The writer now notices a replaced primary and replays the recent stream.
+Every primary has a replication ID, and a replica that is promoted, or a
+primary that restarts, gets a new one. At each heartbeat (10 s), and straight
+after any call it had to retry, the writer reads the IDs of all primaries;
+one it has not seen before makes it rewind the source by
+`RANKER_FEATURES_REWIND_S` (900 s) and apply those events again. Events the
+new primary has are dropped by their markers; the lost ones are applied. On
+Kafka the rewind looks up each partition's offset for that time and seeks to
+it. In the runs above the replay re-read about 45,000 events and applied
+about 8,000 again, and the writer finished 11 s after the failure against
+6 s without it. The 900 s window has to cover the replication lag at the
+failure plus the time until the writer checks; with a primary that is cut
+off rather than dead, it keeps taking writes for up to the node timeout
+before the others replace it, which the window covers too. A new primary
+added to the cluster also has an unseen ID and causes one harmless replay.
+
+I chose replication IDs because they change exactly when data may be gone.
+I rejected:
+
+- **`WAIT` after each batch**, which blocks until replicas have the writes.
+  It counts the writes of the connection it is sent on, and the cluster
+  client spreads a pipeline over pooled connections per node, so it would
+  need a client of my own that sends each node's commands and the `WAIT` on
+  one connection, and handles redirects, which the cluster client does now.
+  It also adds a round trip to every batch.
+- **Watching `cluster_current_epoch`.** It changes on failovers but also on
+  slot moves, so every rebalance would cause a replay.
+- **`min-replicas-to-write`.** It refuses writes when no replica is connected,
+  but a connected replica can still be behind, which is the case above.
+
+**Moving slots needed no change.** While the writer ran, a test moved 400
+slots, with their keys, from one primary to another the way `redis-cli
+--cluster reshard` does: `IMPORTING` and `MIGRATING`, `MIGRATE` of each
+slot's keys, then `SETSLOT NODE`. The client follows the `ASK` and `MOVED`
+redirects, and retries the scripts that get `TRYAGAIN` because their slot is
+half moved, inside the pipeline. The store matched, with no retries and no
+replays, and the slowest batch took at most 0.18 s in two runs.
+
+**The tests.** `tests/integration/test_redis_cluster_ha.py` runs when
+`RANKER_REDIS_HA_IT` names a node of such a cluster, in CI too. One writes
+40,000 events and puts a primary to sleep (`DEBUG SLEEP 6`) a third of the
+way in, longer than the node timeout, so its replica takes over; the writer
+must finish, replay once, and leave a store equal to the memory store. The
+slowest batch took 3.1 to 4.3 s over six runs; the sleeping primary loses
+nothing, because its replica had everything, so this test checks that the
+writer rides through and notices, and the script above checks the loss.
+The other moves the slots as described, checks the store and moves them
+back. Unit tests check the retry, the give-up after `retry_s`, the replay on
+a new ID and none when a primary only goes away, and the Kafka rewind.
 
 ## Limitations
 
@@ -546,8 +631,11 @@ its pipeline handles them for scripts is untested.
   user aggregates are read per request.
 - **The result cache still holds results for 5 minutes.** Lower
   `RANKER_CACHE_TTL_S` if freshness matters more than cache hits.
-- **Redis Cluster without failover or resharding tests.** See
-  [Redis Cluster](#redis-cluster).
+- **Replay covers a failover, not a lost cluster.** A replay goes back
+  `RANKER_FEATURES_REWIND_S`; a primary and its replica lost together, or a
+  primary without a replica that restarts empty, lose more than that, and
+  only a rebuild under a new prefix recovers. The writer also replays the
+  window when a primary is merely added.
 - **One Redis pod in Kubernetes.** A node failure takes the store away until
   the pod is rescheduled and its volume reattached; serving falls back to
   artifact features meanwhile. A replica with Sentinel, or a managed Redis,

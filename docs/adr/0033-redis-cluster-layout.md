@@ -49,4 +49,5 @@ and a marker.
 - The same integration tests pass against one instance and a three-node
   cluster.
 - Existing stores have to be rebuilt.
-- Failover and live resharding are untested.
+- Failover and live resharding were untested here;
+  [ADR 0038](0038-feature-writer-through-failover.md) tests them.

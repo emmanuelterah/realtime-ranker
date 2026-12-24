@@ -695,6 +695,9 @@ The fix is more workers or replicas; the HPA in `deploy/k8s` scales on CPU.
 | `RANKER_FEATURES_REFRESH_S` | `30` | Seconds between reads of all item aggregates |
 | `RANKER_FEATURES_METRICS_PORT` | `0` | Feature writer: port of its Prometheus metrics; 0 serves none |
 | `RANKER_FEATURES_DEDUPE_TTL_S` | `604800` | Feature writer: seconds an event id is remembered to drop redeliveries; sets most of the store's memory ([sizing](features.md#running-it-in-kubernetes)) |
+| `RANKER_FEATURES_WRITE_TIMEOUT_S` | `5` | Feature writer: socket timeout of its Redis calls |
+| `RANKER_FEATURES_RETRY_S` | `120` | Feature writer: how long it retries a call that fails on a connection or cluster error before exiting ([failover](features.md#failover-and-moving-slots)) |
+| `RANKER_FEATURES_REWIND_S` | `900` | Feature writer: how far back it replays the stream when a store primary is replaced ([failover](features.md#failover-and-moving-slots)) |
 | `RANKER_INGEST_METRICS_PORT` | `0` | Ingestion: port of its Prometheus metrics; 0 serves none |
 | `RANKER_OUTCOME_CLICK_WINDOW_S` | `1800` | Feature writer and outcome report: an interaction this soon after an impression is a click |
 | `RANKER_OUTCOME_CONVERSION_WINDOW_S` | `86400` | Feature writer and outcome report: a purchase this soon after an impression is a conversion |

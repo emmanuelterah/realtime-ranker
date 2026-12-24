@@ -253,6 +253,7 @@ the consequences.
 | Attention over history and property tokens: built, measured, not adopted | [ADR 0035](adr/0035-attention-and-property-tokens.md) |
 | A compacted copy of the shipped event files, by watermark | [ADR 0036](adr/0036-compacted-event-copy.md) |
 | Sidecar metrics in Kubernetes scraped by port name, with a PodMonitor for the Operator | [ADR 0037](adr/0037-scraping-sidecars-in-kubernetes.md) |
+| The feature writer retries through a failover and replays the stream when a primary is replaced | [ADR 0038](adr/0038-feature-writer-through-failover.md) |
 
 ## 8. Testing
 
