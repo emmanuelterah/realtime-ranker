@@ -152,7 +152,11 @@ def build_models(
         "context_popularity": lambda: PopularityModel(cfg, use_context=True),
         "als": lambda: AlsModel(cfg.als, PopularityModel(cfg, use_context=True)),
         "two_tower": lambda: TwoTowerModel(
-            cfg.two_tower, catalog, categories or {}, PopularityModel(cfg, use_context=True)
+            cfg.two_tower,
+            catalog,
+            categories or {},
+            PopularityModel(cfg, use_context=True),
+            cfg.als,
         ),
     }
     if dataset is not None:

@@ -14,7 +14,7 @@ from ranker.data.catalog import load_categories
 from ranker.retrieval.artifact import RetrievalArtifact, load
 from ranker.training.cli import load_whole_snapshot, snapshot_parser
 from ranker.training.config import fingerprint
-from ranker.training.two_tower import TrainResult, to_artifact, train
+from ranker.training.two_tower import TrainResult, als_item_factors, to_artifact, train
 
 PARITY_TOLERANCE = 1e-5
 
@@ -54,7 +54,8 @@ def main(argv: list[str] | None = None) -> None:
 
     categories = load_categories(args.catalog)
 
-    result = train(events, dataset.catalog(), categories, cfg.two_tower)
+    factors = als_item_factors(cfg.als, events) if cfg.two_tower.als_inputs != "none" else None
+    result = train(events, dataset.catalog(), categories, cfg.two_tower, factors)
     version = f"two_tower-{manifest.snapshot_id[:8]}-{cfg.hash[:8]}"
     artifact = to_artifact(
         result,

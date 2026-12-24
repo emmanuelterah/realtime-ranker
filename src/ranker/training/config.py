@@ -135,9 +135,13 @@ class TwoTowerConfig:  # pylint: disable=too-many-instance-attributes
     threads: int = 1
     seed: int = 11
     # How the user tower pools history: "mean", "position" (learned weights per position,
-    # most recent first) or "attention" (one transformer layer over the history with
-    # position embeddings, read at the most recent position).
+    # most recent first), "attention" (one transformer layer over the history with
+    # position embeddings, read at the most recent position) or "interests" (one pooling
+    # per interest, each with a learned query and position weights, giving one user
+    # vector per interest; an item scores its best inner product over them).
     pooling: str = "mean"
+    # User vectors with pooling "interests".
+    interests: int = 2
     # Heads of the attention layer; must divide the pooled dimension.
     attention_heads: int = 2
     # JSON file of item id -> property tokens, averaged into the item tower; empty for none.
@@ -149,12 +153,18 @@ class TwoTowerConfig:  # pylint: disable=too-many-instance-attributes
     residual: bool = False
     # "sampled": in-batch negatives with logQ correction; "full": softmax over every item.
     softmax: str = "sampled"
+    # ALS item factors, fitted with the ``als`` section on the same events, as an input of
+    # the item tower: "none"; "item" for a learned projection of each item's factors next
+    # to its id embedding; "only" for the projection in place of the id embedding.
+    als_inputs: str = "none"
 
     def __post_init__(self) -> None:
-        """Reject unknown pooling, history space or softmax, a residual over ids, and
-        attention heads that do not divide the pooled dimension."""
-        if self.pooling not in ("mean", "position", "attention"):
-            raise ValueError("pooling must be mean, position or attention")
+        """Reject unknown pooling, history space, softmax or ALS inputs, a residual over
+        ids, and attention heads that do not divide the pooled dimension."""
+        if self.pooling not in ("mean", "position", "attention", "interests"):
+            raise ValueError("pooling must be mean, position, attention or interests")
+        if self.pooling == "interests" and self.interests < 1:
+            raise ValueError("interests must be at least 1")
         pooled = self.dim if self.history_space == "item" else self.id_dim
         if self.pooling == "attention" and (
             self.attention_heads < 1 or pooled % self.attention_heads
@@ -166,6 +176,8 @@ class TwoTowerConfig:  # pylint: disable=too-many-instance-attributes
             raise ValueError("softmax must be sampled or full")
         if self.residual and self.history_space != "item":
             raise ValueError("a residual needs history_space: item")
+        if self.als_inputs not in ("none", "item", "only"):
+            raise ValueError("als_inputs must be none, item or only")
 
 
 # Two-tower fields added after configs were hashed in reports, with their defaults.
@@ -176,6 +188,8 @@ TWO_TOWER_ADDED: dict[str, object] = {
     "softmax": "sampled",
     "attention_heads": 2,
     "item_tokens": "",
+    "als_inputs": "none",
+    "interests": 2,
 }
 
 FEATURE_MODES = ("frozen", "point_in_time")

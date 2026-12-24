@@ -94,10 +94,22 @@ class RetrievalArtifact:
     manifest: dict[str, Any]
 
     def search(self, vector: np.ndarray, n: int) -> tuple[list[str], list[float]]:
-        """Top ``n`` items by inner product with ``vector``."""
+        """Top ``n`` items by inner product with ``vector``; with one row per interest, by
+        each item's best inner product over the rows."""
         n = min(n, len(self.item_ids))
-        scores, idx = self.index.search(vector.reshape(1, -1).astype(np.float32), n)
-        pairs = [(int(i), float(s)) for i, s in zip(idx[0], scores[0], strict=True) if i >= 0]
+        if vector.ndim == 1:
+            scores, idx = self.index.search(vector.reshape(1, -1).astype(np.float32), n)
+            pairs = [(int(i), float(s)) for i, s in zip(idx[0], scores[0], strict=True) if i >= 0]
+            return [self.item_ids[i] for i, _ in pairs], [s for _, s in pairs]
+        best: dict[int, float] = {}
+        for row in vector.astype(np.float32):
+            # One query per call: faiss spreads a batch over threads, which costs more than
+            # it saves for a few queries.
+            scores, idx = self.index.search(row.reshape(1, -1), n)
+            for i, s in zip(idx[0], scores[0], strict=True):
+                if i >= 0 and s > best.get(int(i), -np.inf):
+                    best[int(i)] = float(s)
+        pairs = sorted(best.items(), key=lambda p: (-p[1], p[0]))[:n]
         return [self.item_ids[i] for i, _ in pairs], [s for _, s in pairs]
 
     def save(self, root: Path) -> Path:

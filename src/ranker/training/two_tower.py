@@ -5,7 +5,8 @@ plus one ANN-mined hard negative per example from ``hard_negative_start_epoch``;
 with ``softmax: full``, softmax over every item. The user tower pools history by mean,
 by learned position weights or with one transformer layer, over item-id embeddings or
 over the item tower's own vectors, optionally added back to its output (``pooling``,
-``history_space``, ``residual``).
+``history_space``, ``residual``). The item tower can also take each item's ALS factors
+(``als_inputs``).
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from __future__ import annotations
 import json
 import random
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -34,8 +35,8 @@ from ranker.retrieval.tower import (
     Vocab,
     l2_normalize,
 )
-from ranker.training.als import top_k
-from ranker.training.config import TwoTowerConfig
+from ranker.training.als import AlsModel, top_k
+from ranker.training.config import AlsConfig, TwoTowerConfig
 from ranker.training.dataset import EvalRequest
 
 
@@ -113,14 +114,17 @@ class TwoTowerNet(nn.Module):
         vocabs: Vocabs,
         token_categories: torch.Tensor,
         token_features: torch.Tensor | None = None,
+        token_als: torch.Tensor | None = None,
     ) -> None:
-        """Create embeddings and MLPs sized from the vocabularies. ``token_categories`` and
-        ``token_features`` are each item token's category and property-token indexes, for
-        item-space history; with features, the item tower averages their embeddings."""
+        """Create embeddings and MLPs sized from the vocabularies. ``token_categories``,
+        ``token_features`` and ``token_als`` are each item token's category, property-token
+        indexes and ALS factors, for item-space history; with features, the item tower
+        averages their embeddings, and with ALS factors it adds a projection of them."""
         super().__init__()
         self.cfg = cfg
         self.token_categories: torch.Tensor = token_categories
         self.token_features: torch.Tensor | None = token_features
+        self.token_als: torch.Tensor | None = token_als
         self.item_emb = nn.Embedding(len(vocabs.items), cfg.id_dim, padding_idx=UNKNOWN)
         self.category_emb = nn.Embedding(len(vocabs.categories), cfg.id_dim)
         self.feature_emb = (
@@ -131,7 +135,14 @@ class TwoTowerNet(nn.Module):
         self.surface_emb = nn.Embedding(len(vocabs.surfaces), cfg.context_dim)
         self.locale_emb = nn.Embedding(len(vocabs.locales), cfg.context_dim)
         self.device_emb = nn.Embedding(len(vocabs.devices), cfg.context_dim)
-        inputs = (3 if self.feature_emb is not None else 2) * cfg.id_dim
+        self.als_proj = nn.Linear(token_als.shape[1], cfg.id_dim) if token_als is not None else None
+        parts = (
+            2
+            + (self.feature_emb is not None)
+            + (self.als_proj is not None)
+            - (cfg.als_inputs == "only")
+        )
+        inputs = parts * cfg.id_dim
         self.item_mlp = nn.Sequential(
             nn.Linear(inputs, cfg.hidden), nn.ReLU(), nn.Linear(cfg.hidden, cfg.dim)
         )
@@ -146,6 +157,13 @@ class TwoTowerNet(nn.Module):
             HistoryAttention(pooled_dim, cfg.history_len, cfg.attention_heads)
             if cfg.pooling == "attention"
             else None
+        )
+        many = cfg.pooling == "interests"
+        self.interest_queries = (
+            nn.Parameter(torch.randn(cfg.interests, pooled_dim) * 0.5) if many else None
+        )
+        self.interest_positions = (
+            nn.Parameter(torch.zeros(cfg.interests, cfg.history_len)) if many else None
         )
 
     def forward(
@@ -163,15 +181,21 @@ class TwoTowerNet(nn.Module):
         tokens: torch.Tensor,
         categories: torch.Tensor,
         features: torch.Tensor | None = None,
+        als: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Unit item vectors; ``features`` holds each item's property-token indexes,
-        0-padded, when the tower uses them."""
-        parts = [self.item_emb(tokens), self.category_emb(categories)]
+        0-padded, and ``als`` its ALS factors, when the tower uses them."""
+        parts = [self.category_emb(categories)]
+        if self.cfg.als_inputs != "only":
+            parts.insert(0, self.item_emb(tokens))
         if self.feature_emb is not None:
             assert features is not None
             mask = (features != UNKNOWN).float().unsqueeze(-1)
             summed = (self.feature_emb(features) * mask).sum(dim=1)
             parts.append(summed / mask.sum(dim=1).clamp(min=1.0))
+        if self.als_proj is not None:
+            assert als is not None
+            parts.append(self.als_proj(als))
         return F.normalize(self.item_mlp(torch.cat(parts, dim=-1)), dim=-1)
 
     def users(
@@ -181,13 +205,16 @@ class TwoTowerNet(nn.Module):
         locale: torch.Tensor,
         device: torch.Tensor,
     ) -> torch.Tensor:
-        """Unit user vectors from padded history (most recent first) and context."""
+        """Unit user vectors from padded history (most recent first) and context: (batch,
+        dim), or (batch, interests, dim) with interests."""
         mask = (history != UNKNOWN).float()
         count = mask.sum(dim=1, keepdim=True)
         if self.cfg.history_space == "item":
             vectors = self.history_table()[history]
         else:
             vectors = self.item_emb(history)
+        if self.interest_queries is not None:
+            return self._interests(vectors, mask, count, surface, locale, device)
         if self.attention is not None:
             pooled = self.attention(vectors, mask) * (count > 0).float()
         else:
@@ -212,10 +239,44 @@ class TwoTowerNet(nn.Module):
             out = out + self.residual * pooled
         return F.normalize(out, dim=-1)
 
+    def _interests(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+        self,
+        vectors: torch.Tensor,
+        mask: torch.Tensor,
+        count: torch.Tensor,
+        surface: torch.Tensor,
+        locale: torch.Tensor,
+        device: torch.Tensor,
+    ) -> torch.Tensor:
+        """One unit vector per interest: history pooled with each interest's query and
+        position weights, then the shared MLP."""
+        assert self.interest_queries is not None and self.interest_positions is not None
+        length = vectors.shape[1]
+        logits = torch.einsum("kd,bld->bkl", self.interest_queries, vectors)
+        logits = logits + self.interest_positions[:, :length].unsqueeze(0)
+        logits = logits.masked_fill(mask.unsqueeze(1) == 0, -1e9)
+        weights = torch.softmax(logits, dim=-1) * mask.unsqueeze(1)
+        pooled = torch.einsum("bkl,bld->bkd", weights, vectors)
+        context = torch.cat(
+            [
+                self.surface_emb(surface),
+                self.locale_emb(locale),
+                self.device_emb(device),
+                (count > 0).float(),
+            ],
+            dim=-1,
+        )
+        k = pooled.shape[1]
+        x = torch.cat([pooled, context.unsqueeze(1).expand(-1, k, -1)], dim=-1)
+        out = self.user_l2(F.relu(self.user_l1(x)))
+        if self.residual is not None:
+            out = out + self.residual * pooled
+        return F.normalize(out, dim=-1)
+
     def history_table(self) -> torch.Tensor:
         """The item tower's unit vector for every item token (row 0, unknown, is zero)."""
         tokens = torch.arange(len(self.token_categories))
-        table = self.items(tokens, self.token_categories, self.token_features)
+        table = self.items(tokens, self.token_categories, self.token_features, self.token_als)
         return table * (tokens != UNKNOWN).float().unsqueeze(-1)
 
     def export_user_tower(self) -> UserTowerWeights:
@@ -234,6 +295,10 @@ class TwoTowerNet(nn.Module):
             position_logits=None if self.position_logits is None else a(self.position_logits),
             history_vectors=(a(self.history_table()) if self.cfg.history_space == "item" else None),
             residual=None if self.residual is None else a(self.residual),
+            interest_queries=(None if self.interest_queries is None else a(self.interest_queries)),
+            interest_positions=(
+                None if self.interest_positions is None else a(self.interest_positions)
+            ),
             attention=None if self.attention is None else self.attention.export(),
         )
 
@@ -244,11 +309,19 @@ class ItemInputs(NamedTuple):
     tokens: torch.Tensor
     categories: torch.Tensor
     features: torch.Tensor | None = None
+    als: torch.Tensor | None = None
 
-    def at(self, rows: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    def at(
+        self, rows: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
         """The inputs of the items at ``rows``."""
         features = None if self.features is None else self.features[rows]
-        return self.tokens[rows], self.categories[rows], features
+        als = None if self.als is None else self.als[rows]
+        return self.tokens[rows], self.categories[rows], features, als
+
+    def every(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        """The inputs of every item."""
+        return self.tokens, self.categories, self.features, self.als
 
 
 @dataclass
@@ -340,6 +413,7 @@ class TrainResult:
     histories: dict[str, list[int]]
     losses: list[float]
     item_features: np.ndarray | None = None
+    item_als: np.ndarray | None = None
 
 
 def _item_inputs(
@@ -370,10 +444,43 @@ def load_item_tokens(path: str) -> dict[str, list[str]]:
     return data
 
 
+def _als_matrix(ids: list[str], factors: Mapping[str, np.ndarray], scale: float) -> np.ndarray:
+    """ALS factors of each item in ``ids`` divided by ``scale``; zeros for items ALS lacks."""
+    width = len(next(iter(factors.values())))
+    out = np.zeros((len(ids), width), dtype=np.float32)
+    for n, i in enumerate(ids):
+        if i in factors:
+            out[n] = factors[i] / scale
+    return out
+
+
+def als_item_factors(cfg: AlsConfig, events: list[dict[str, Any]]) -> dict[str, np.ndarray]:
+    """Item id -> ALS factors, fitted on ``events`` with ``cfg``."""
+    model = AlsModel(cfg, _NoFallback())
+    model.fit(events, datetime.min)
+    return {i: model.item_factors[n] for n, i in enumerate(model.items)}
+
+
+class _NoFallback:
+    """A fallback that is fitted and never asked."""
+
+    def fit(self, events: list[dict[str, Any]], as_of: datetime) -> None:
+        """Nothing to fit."""
+        del events, as_of
+
+
 def _token_categories(vocabs: Vocabs, categories: dict[str, str]) -> torch.Tensor:
     """The category index of every item token, 0 for the reserved row."""
     cats = [UNKNOWN] + [vocabs.categories.index(categories.get(t)) for t in vocabs.items.tokens]
     return torch.tensor(cats, dtype=torch.int64)
+
+
+def best_scores(users: torch.Tensor, items: torch.Tensor) -> torch.Tensor:
+    """Inner products of each user with each item, (users, items); a user with several
+    interest vectors scores each item by the best of them."""
+    if users.dim() == 2:
+        return users @ items.T
+    return torch.einsum("bkd,md->bkm", users, items).max(dim=1).values
 
 
 def _mine_hard_negatives(
@@ -381,13 +488,15 @@ def _mine_hard_negatives(
 ) -> np.ndarray:
     """One hard negative per example: a top-ranked item that is neither target nor history."""
     with torch.no_grad():
-        item_vectors = net.items(items.tokens, items.categories, items.features).numpy()
+        item_vectors = net.items(*items.every()).numpy()
         users = net.users(
             torch.from_numpy(ex.history),
             torch.from_numpy(ex.surface),
             torch.from_numpy(ex.locale),
             torch.from_numpy(ex.device),
         ).numpy()
+    if users.ndim != 2:
+        raise ValueError("hard negatives are not mined for several user vectors")
     index = build_hnsw(item_vectors, cfg.hnsw_m, cfg.hnsw_ef_construction)
     _, found = index.search(np.ascontiguousarray(users), cfg.hard_negative_pool)
     out = np.empty(len(ex), dtype=np.int64)
@@ -441,10 +550,11 @@ class _Trainer:
         history, surface, locale, device, target = (c[idx] for c in self.columns)
         users = self.net.users(history, surface, locale, device)
         if cfg.softmax == "full":
-            every = self.net.items(items.tokens, items.categories, items.features)
-            return F.cross_entropy(users @ every.T / cfg.temperature, target)
+            every = self.net.items(*items.every())
+            return F.cross_entropy(best_scores(users, every) / cfg.temperature, target)
         positives = self.net.items(*items.at(target))
-        logits = users @ positives.T / cfg.temperature - self.log_q[target].unsqueeze(0)
+        logits = best_scores(users, positives) / cfg.temperature
+        logits = logits - self.log_q[target].unsqueeze(0)
         same = (target.unsqueeze(0) == target.unsqueeze(1)) & ~torch.eye(
             len(target), dtype=torch.bool
         )
@@ -452,7 +562,9 @@ class _Trainer:
         if hard is not None:
             negatives = hard[idx]
             vectors = self.net.items(*items.at(negatives))
-            hard_logit = (users * vectors).sum(-1, keepdim=True) / cfg.temperature
+            pair = users * (vectors if users.dim() == 2 else vectors.unsqueeze(1))
+            pair_scores = pair.sum(-1) if users.dim() == 2 else pair.sum(-1).max(dim=1).values
+            hard_logit = pair_scores.unsqueeze(1) / cfg.temperature
             logits = torch.cat([logits, hard_logit - self.log_q[negatives].unsqueeze(1)], dim=1)
         return F.cross_entropy(logits, torch.arange(len(target)))
 
@@ -477,8 +589,12 @@ def train(
     item_ids: list[str],
     categories: dict[str, str],
     cfg: TwoTowerConfig,
+    als_factors: Mapping[str, np.ndarray] | None = None,
 ) -> TrainResult:
-    """Train on time-sorted positive ``events``; ``item_ids`` is the item table to embed."""
+    """Train on time-sorted positive ``events``; ``item_ids`` is the item table to embed;
+    ``als_factors`` (item id -> factors) feeds the item tower when ``cfg.als_inputs`` asks."""
+    if cfg.als_inputs != "none" and not als_factors:
+        raise ValueError("als_inputs needs ALS item factors")
     item_tokens = load_item_tokens(cfg.item_tokens)
     vocabs = build_vocabs(events, categories, item_tokens)
     ex, finals = build_examples(
@@ -491,16 +607,24 @@ def train(
         if item_tokens
         else None
     )
+    als_np = token_als = None
+    if cfg.als_inputs != "none" and als_factors:
+        scale = float(np.mean([np.linalg.norm(v) for v in als_factors.values()])) or 1.0
+        als_np = _als_matrix(item_ids, als_factors, scale)
+        token_als = torch.from_numpy(_als_matrix(["", *vocabs.items.tokens], als_factors, scale))
     items = ItemInputs(
         torch.from_numpy(tok_np),
         torch.from_numpy(cat_np),
         None if feat_np is None else torch.from_numpy(feat_np),
+        None if als_np is None else torch.from_numpy(als_np),
     )
 
     with _deterministic(cfg.threads):
         torch.manual_seed(cfg.seed)
         rng = random.Random(cfg.seed)
-        net = TwoTowerNet(cfg, vocabs, _token_categories(vocabs, categories), token_features)
+        net = TwoTowerNet(
+            cfg, vocabs, _token_categories(vocabs, categories), token_features, token_als
+        )
         trainer = _Trainer(net, ex, items, cfg)
         gen = torch.Generator().manual_seed(cfg.seed)
         losses: list[float] = []
@@ -512,7 +636,9 @@ def train(
             )
             losses.append(trainer.epoch(torch.randperm(len(ex), generator=gen), hard))
 
-    return TrainResult(trainer.net, vocabs, item_ids, tok_np, cat_np, finals, losses, feat_np)
+    return TrainResult(
+        trainer.net, vocabs, item_ids, tok_np, cat_np, finals, losses, feat_np, als_np
+    )
 
 
 def to_artifact(
@@ -520,11 +646,12 @@ def to_artifact(
 ) -> RetrievalArtifact:
     """Export a trained model as a torch-free retrieval artifact."""
     with torch.no_grad():
-        features = result.item_features
+        features, als = result.item_features, result.item_als
         vectors = result.net.items(
             torch.from_numpy(result.item_tokens),
             torch.from_numpy(result.item_categories),
             None if features is None else torch.from_numpy(features),
+            None if als is None else torch.from_numpy(als),
         ).numpy()
     vectors = l2_normalize(vectors)
     index = build_hnsw(vectors, cfg.hnsw_m, cfg.hnsw_ef_construction)
@@ -548,10 +675,17 @@ class TwoTowerModel:
     name = "two_tower"
 
     def __init__(
-        self, cfg: TwoTowerConfig, catalog: list[str], categories: dict[str, str], fallback: Any
+        self,
+        cfg: TwoTowerConfig,
+        catalog: list[str],
+        categories: dict[str, str],
+        fallback: Any,
+        als: AlsConfig | None = None,
     ) -> None:
-        """Embed every ``catalog`` item; ``fallback`` serves requests without usable history."""
+        """Embed every ``catalog`` item; ``fallback`` serves requests without usable history;
+        ``als`` fits the factors the item tower takes when ``cfg.als_inputs`` asks."""
         self._cfg = cfg
+        self._als = als
         self._catalog = sorted(catalog)
         self._categories = categories
         self._fallback = fallback
@@ -561,7 +695,11 @@ class TwoTowerModel:
     def fit(self, events: list[dict[str, Any]], as_of: datetime) -> None:
         """Train on ``events`` and build the HNSW index."""
         self._fallback.fit(events, as_of)
-        result = train(events, self._catalog, self._categories, self._cfg)
+        factors = None
+        if self._cfg.als_inputs != "none":
+            assert self._als is not None, "als_inputs needs an ALS config"
+            factors = als_item_factors(self._als, events)
+        result = train(events, self._catalog, self._categories, self._cfg, factors)
         self.artifact = to_artifact(result, self._cfg, f"two_tower@{as_of.isoformat()}", {})
         self._row = {i: n for n, i in enumerate(self.artifact.item_ids)}
 
@@ -594,7 +732,8 @@ class TwoTowerModel:
         vec = self._vector(request)
         if vec is None or self.artifact is None:
             return None
-        return [self.artifact.item_ids[i] for i in top_k(self.artifact.item_vectors @ vec, k)]
+        scores = (self.artifact.item_vectors @ np.atleast_2d(vec).T).max(axis=1)
+        return [self.artifact.item_ids[i] for i in top_k(scores, k)]
 
     def score(self, request: EvalRequest, items: list[str]) -> list[float]:
         """Inner products for ``items``; unknown items score -inf."""
@@ -602,4 +741,8 @@ class TwoTowerModel:
         if vec is None or self.artifact is None:
             return self._fallback.score(request, items)
         vectors = self.artifact.item_vectors
-        return [float(vectors[self._row[i]] @ vec) if i in self._row else -np.inf for i in items]
+        rows = np.atleast_2d(vec)
+        return [
+            float((rows @ vectors[self._row[i]]).max()) if i in self._row else -np.inf
+            for i in items
+        ]

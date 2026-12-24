@@ -13,10 +13,11 @@ import pytest
 from ranker.retrieval.artifact import load
 from ranker.retrieval.tower import UserTowerWeights
 from ranker.training.build_retrieval import check_parity
-from ranker.training.config import TwoTowerConfig
+from ranker.training.config import AlsConfig, TwoTowerConfig
 from ranker.training.dataset import EvalRequest
 from ranker.training.two_tower import (
     TwoTowerModel,
+    als_item_factors,
     build_examples,
     build_vocabs,
     to_artifact,
@@ -103,6 +104,14 @@ def test_numpy_tower_matches_torch() -> None:
         {"pooling": "position", "history_space": "item", "residual": True, "softmax": "full"},
         {"pooling": "attention"},
         {"pooling": "attention", "history_space": "item", "residual": True},
+        {"pooling": "interests", "hard_negative_start_epoch": 99},
+        {
+            "pooling": "interests",
+            "interests": 3,
+            "history_space": "item",
+            "residual": True,
+            "hard_negative_start_epoch": 99,
+        },
     ],
 )
 def test_numpy_tower_matches_torch_for_every_tower_option(
@@ -131,6 +140,8 @@ def test_tower_options_are_validated() -> None:
         {"residual": True},
         {"pooling": "attention", "attention_heads": 0},
         {"pooling": "attention", "attention_heads": 7},
+        {"als_inputs": "user"},
+        {"pooling": "interests", "interests": 0},
     ):
         with pytest.raises(ValueError):
             replace(CFG, **options)  # type: ignore[arg-type]
@@ -178,3 +189,58 @@ def test_property_tokens_shape_the_item_tower(tmp_path: Path) -> None:
     unseen = artifact.item_vectors[catalog.index("g0_i9")]
     bare = to_artifact(train(_events(), catalog, {}, replace(cfg, item_tokens="")), cfg, "v", {})
     assert not np.allclose(unseen, bare.item_vectors[catalog.index("g0_i9")])
+
+
+def test_als_factors_feed_the_item_tower() -> None:
+    """With ALS inputs the item tower reads each item's factors, the export matches torch,
+    an item ALS never saw gets zeros, and training without factors is refused."""
+    factors = als_item_factors(AlsConfig(factors=4, iterations=3), _events())
+    assert len(factors) == 12 and all(v.shape == (4,) for v in factors.values())
+    cfg = replace(CFG, als_inputs="item", history_space="item", residual=True)
+    catalog = [*_catalog(), "g0_i9"]
+    result = train(_events(), catalog, {}, cfg, factors)
+    assert result.item_als is not None and result.item_als.shape == (13, 4)
+    assert not result.item_als[catalog.index("g0_i9")].any()
+    artifact = to_artifact(result, cfg, "v", {})
+    assert check_parity(result, artifact) < 1e-5
+    plain = to_artifact(
+        train(_events(), catalog, {}, replace(cfg, als_inputs="none")), cfg, "v", {}
+    )
+    assert not np.allclose(artifact.item_vectors, plain.item_vectors)
+    with pytest.raises(ValueError, match="ALS item factors"):
+        train(_events(), catalog, {}, cfg)
+
+
+def test_the_model_fits_als_for_its_item_tower() -> None:
+    """``TwoTowerModel`` fits ALS on the same events when its config asks for ALS inputs."""
+    cfg = replace(CFG, als_inputs="item", history_space="item")
+    model = TwoTowerModel(cfg, _catalog(), {}, NullFallback(), AlsConfig(factors=4, iterations=2))
+    model.fit(_events(), T0 + timedelta(days=30))
+    assert model.artifact is not None and model.artifact.item_vectors.shape == (12, 8)
+
+
+def test_several_interests_give_one_vector_each_and_search_takes_the_best() -> None:
+    """With interests the tower returns one unit vector per interest, the search merges
+    their results by each item's best score, and the model scores and ranks by it."""
+    cfg = replace(CFG, pooling="interests", interests=3, hard_negative_start_epoch=99)
+    model = TwoTowerModel(cfg, _catalog(), {}, NullFallback())
+    model.fit(_events(), T0 + timedelta(days=30))
+    assert model.artifact is not None
+    vectors = model.artifact.tower.forward([1, 2], "home_feed", "en-US", "mobile")
+    assert vectors.shape == (3, 8) and np.allclose(np.linalg.norm(vectors, axis=1), 1.0)
+    items, scores = model.artifact.search(vectors, 5)
+    best = (model.artifact.item_vectors @ vectors.T).max(axis=1)
+    expected = sorted(range(12), key=lambda i: -best[i])[:5]
+    assert items == [model.artifact.item_ids[i] for i in expected]
+    assert np.allclose(scores, best[expected], atol=1e-5)
+    req = EvalRequest("r", "u0", "home_feed", "en-US", "mobile", T0, [], [], False, ["g0_i1"])
+    ranked = model.rank(req, 3)
+    assert model.exact_rank(req, 3) == ranked
+    assert model.score(req, ranked) == sorted(model.score(req, ranked), reverse=True)
+
+
+def test_hard_negatives_are_refused_for_several_interests() -> None:
+    """Mining hard negatives needs one user vector, so interests with mining fail."""
+    cfg = replace(CFG, pooling="interests", hard_negative_start_epoch=0)
+    with pytest.raises(ValueError, match="hard negatives"):
+        train(_events(), _catalog(), {}, cfg)

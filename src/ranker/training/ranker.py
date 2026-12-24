@@ -327,7 +327,9 @@ class RankerModel:
         """An unfitted candidate model of this ranker's source, with its configured settings."""
         if self.candidate_source == "als":
             return AlsModel(self._cfg.als, self._fallback)
-        return TwoTowerModel(self._cfg.two_tower, self._catalog, self._categories, self._fallback)
+        return TwoTowerModel(
+            self._cfg.two_tower, self._catalog, self._categories, self._fallback, self._cfg.als
+        )
 
     def fit(self, events: list[dict[str, Any]], as_of: datetime) -> None:
         """Train on the window before ``as_of``, then prepare retrieval and state at ``as_of``."""
