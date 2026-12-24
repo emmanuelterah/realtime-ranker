@@ -691,6 +691,16 @@ def releases() -> dict[str, Any]:
                     stack=True,
                 ),
             ],
+            [
+                timeseries(
+                    "Feature writer retries and replays",
+                    "Store calls retried after connection or cluster errors, and replays of the "
+                    "recent stream after a store primary was replaced, in the last 15 minutes.",
+                    Query("sum(increase(ranker_feature_writer_retries_total[15m]))", "retries"),
+                    Query("sum(increase(ranker_feature_writer_rewinds_total[15m]))", "replays"),
+                    width=6,
+                ),
+            ],
         ],
     )
 
