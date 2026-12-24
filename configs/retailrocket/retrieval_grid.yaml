@@ -71,3 +71,19 @@ variants:
   - {name: tt_r6_attention_lr003_ep16, model: two_tower, set: {two_tower: {learning_rate: 0.003, temperature: 0.1, hard_negative_start_epoch: 99, pooling: attention, history_space: item, residual: true, epochs: 16}}}
   - {name: tt_r6_attention_heads4, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: attention, history_space: item, residual: true, attention_heads: 4}}}
   - {name: tt_r6_attention_noresidual, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: attention, history_space: item}}}
+
+  # Round 7: ALS item factors, fitted on the same events, as an input of the item tower,
+  # on the round-4 choice.
+  - {name: tt_r7_als128, model: two_tower, set: {als: {factors: 128, alpha: 40.0}, two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: position, history_space: item, residual: true, als_inputs: item}}}
+  - {name: tt_r7_als64, model: two_tower, set: {als: {factors: 64, alpha: 40.0}, two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: position, history_space: item, residual: true, als_inputs: item}}}
+  - {name: tt_r7_als128_only, model: two_tower, set: {als: {factors: 128, alpha: 40.0}, two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: position, history_space: item, residual: true, als_inputs: only}}}
+
+  # Round 8: several vectors per user, one per interest, each pooling the history with its
+  # own query and position weights; an item scores its best inner product over them. One
+  # interest is the same pooling with a single vector.
+  - {name: tt_r8_interests1, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: interests, interests: 1, history_space: item, residual: true}}}
+  - {name: tt_r8_interests2, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: interests, interests: 2, history_space: item, residual: true}}}
+  - {name: tt_r8_interests4, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: interests, interests: 4, history_space: item, residual: true}}}
+  - {name: tt_r8_interests8, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: interests, interests: 8, history_space: item, residual: true}}}
+  - {name: tt_r8_interests4_ep16, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: interests, interests: 4, history_space: item, residual: true, epochs: 16}}}
+  - {name: tt_r8_interests4_h50, model: two_tower, set: {two_tower: {learning_rate: 0.01, temperature: 0.1, hard_negative_start_epoch: 99, pooling: interests, interests: 4, history_space: item, residual: true, history_len: 50}}}
