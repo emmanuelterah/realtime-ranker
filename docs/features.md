@@ -618,7 +618,7 @@ replays, and the slowest batch took at most 0.18 s in two runs.
 40,000 events and puts a primary to sleep (`DEBUG SLEEP 6`) a third of the
 way in, longer than the node timeout, so its replica takes over; the writer
 must finish, replay once, and leave a store equal to the memory store. The
-slowest batch took 3.1 to 4.3 s over six runs; the sleeping primary loses
+slowest batch took 3.1 to 5.2 s over eight runs; the sleeping primary loses
 nothing, because its replica had everything, so this test checks that the
 writer rides through and notices, and the script above checks the loss.
 The other moves the slots as described, checks the store and moves them

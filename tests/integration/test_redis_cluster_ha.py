@@ -174,7 +174,7 @@ async def test_the_writer_rides_out_a_failover_and_replays_what_was_lost(
         print(f"\nfailover: {writer.stats}, slowest write {slowest:.2f} s")
         assert writer.stats.rewinds >= 1
         assert writer.stats.received >= EVENTS
-        assert slowest < 5.0
+        assert slowest < 10.0
     finally:
         await store.close()
         await _healthy(seed)

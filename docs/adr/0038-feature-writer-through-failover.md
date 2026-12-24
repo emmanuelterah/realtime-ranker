@@ -54,7 +54,7 @@ showed up:
 - With replay, the same failure left 0 users and 0 items wrong in two runs;
   the writer re-read about 45,000 events, applied about 8,000 again, and
   finished 11 s after the failure against 6 s without replay.
-- In CI's failover test the slowest batch took 3.1 to 4.3 s over six runs and
+- In CI's failover test the slowest batch took 3.1 to 5.2 s over eight runs and
   the store matched. Moving slots needed no change: the client follows
   `ASK`, `MOVED` and `TRYAGAIN` in the pipeline, the slowest batch took at most
   0.18 s and the store matched.
