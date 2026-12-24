@@ -98,16 +98,17 @@ runs produce identical item vectors.
 ### User-tower options
 
 Four options change how the user tower reads history, one changes the loss
-and one adds item features. Each is a config field whose default is the model
+and two add item features. Each is a config field whose default is the model
 above, so existing configs, artifacts and report hashes are unchanged:
 
 | Field | Values | What it does |
 |---|---|---|
-| `pooling` | `mean`, `position`, `attention` | `position` learns one weight per history position (most recent first) and pools with their softmax, so recent items can count more than old ones; `attention` runs one pre-norm transformer layer (`attention_heads` heads, learned position embeddings) over the history and reads it at the most recent position |
+| `pooling` | `mean`, `position`, `attention`, `interests` | `position` learns one weight per history position (most recent first) and pools with their softmax, so recent items can count more than old ones; `attention` runs one pre-norm transformer layer (`attention_heads` heads, learned position embeddings) over the history and reads it at the most recent position; `interests` pools the history once per interest (`interests` of them), each with a learned query and position weights, into one user vector per interest, and an item scores its best inner product over them |
 | `history_space` | `id`, `item` | `item` pools the item tower's output vectors, the space candidates are searched in, instead of the raw id embedding |
 | `residual` | `false`, `true` | adds the pooled history, times a learned scale, to the user tower's output before normalising (needs `item`) |
 | `softmax` | `sampled`, `full` | `full` scores every item in the catalog instead of in-batch negatives |
 | `item_tokens` | a JSON path, or empty | the item tower averages an embedding of each item's property tokens alongside its id and category |
+| `als_inputs` | `none`, `item`, `only` | the item tower takes a learned projection of each item's ALS factors, fitted with the `als` section on the same events, next to its id embedding (`item`) or in place of it (`only`) |
 
 They came from a diagnosis on the RetailRocket validation split. A third of
 the positives (32.6%) are items already in the user's history. ALS found 95.5%
@@ -176,6 +177,77 @@ against 0.974). The subset keeps only items with enough events, so few test
 positives are items the id embedding has not learned; tokens would matter
 more for new items, which this split barely has. Both options stay available
 and tested, and the configured model is unchanged.
+
+**ALS factors, several vectors per user and new items.** Three more ideas,
+each measured the same way ([ADR 0039](adr/0039-als-inputs-and-interest-vectors.md)).
+
+ALS item factors as an item-tower input start the two-tower model from what
+ALS learned and leave it to add history and context. On validation they lost:
+
+| Validation | Recall@100 | NDCG@10 | Fit |
+|---|---:|---:|---:|
+| Position weights (the configured model) | **0.709** | 0.241 | 79 to 125 s |
+| With 128-factor ALS factors | 0.703 | 0.242 | 495 s |
+| With 64-factor ALS factors | 0.700 | 0.240 | 226 s |
+| ALS factors in place of the id embedding | 0.697 | 0.237 | 572 s |
+
+The fit includes fitting ALS. The two models already find mostly the same
+positives ([candidate union](../reports/retailrocket/candidate_union.md)):
+the union of both top 100s, 142 items on average, finds 0.744 against 0.737
+for the two-tower model's own top 142, so there is little that ALS knows and
+the tower lacks.
+
+Several vectors per user let one user who browses two kinds of item keep both
+instead of averaging them. The user tower pools the history once per
+interest, each pooling weighting history items by a learned query against
+their item-tower vector plus learned position weights, and runs the shared MLP
+on each. Training scores an item by its best interest vector, and retrieval
+searches the index once per vector and keeps each item's best score.
+
+| Validation | Recall@100 | NDCG@10 | Fit |
+|---|---:|---:|---:|
+| Position weights (the configured model) | 0.709 | 0.241 | 125 s |
+| One interest | 0.705 | 0.239 | 114 s |
+| Two interests | 0.710 | 0.245 | 149 s |
+| Four interests | 0.715 | 0.253 | 218 s |
+| Eight interests | **0.716** | 0.259 | 277 s |
+| Four interests, 16 epochs | 0.714 | 0.254 | 491 s |
+| Four interests, 50 items of history | 0.715 | 0.252 | 201 s |
+
+Eight interests is within 0.002 of four, so the selection rule picks four.
+On the test split, with the seeds the configured model was run with, four
+interests are better as a retriever, but the ranker over their candidates
+is not:
+
+| Test split, configured seed, seeds 1 and 2 | Configured model | Four interests |
+|---|---|---|
+| Two-tower Recall@100 | 0.717, 0.721, 0.719 | 0.727, 0.729, 0.728 |
+| Two-tower NDCG@10 | 0.264, 0.261, 0.256 | 0.272, 0.276, 0.276 |
+| Ranker NDCG@10 | 0.3355, 0.3334, 0.3335 | 0.3349, 0.3350, 0.3350 |
+| Ranker Recall@10 | 0.500, 0.496, 0.497 | 0.502, 0.502, 0.502 |
+| Ranker Diversity@10 | 0.92, 0.90, 0.93 | 0.96, 0.98, 0.98 |
+
+The ranker re-orders the top 100, and it already found the best of them; the
+positives four interests add sit lower in the list. Its NDCG@10 moves by
+−0.2% to +0.5%, inside every interval, while each request searches the index
+four times. On an index of the 4,174 items, a search took 0.17 ms at the
+median (0.25 ms p99) for one vector and 0.89 ms (1.25 ms) for four; on 100,000
+random items, 0.53 ms against 2.53 ms. Searching the four vectors as one
+batch was slower, 8.1 ms at the median, because the index spreads a batch over
+threads, so the artifact searches them one at a time. I did not adopt it: the
+lists users see would not get better. The reports are in
+[`reports/retailrocket/interests`](../reports/retailrocket/interests/).
+
+New items are where property tokens should help, because an item without
+events has no learned id embedding. `scripts/new_items.py` measures recall on
+validation positives whose item had no event before the cutoff: 304
+positives on 30 items, against 16,743 requests. The configured model found
+40.5% of them in its top 100, from the category alone; with property tokens,
+41.1%, two more positives, while overall recall moved from 0.709 to 0.708
+([`new_items.md`](../reports/retailrocket/new_items.md)). On this subset,
+which keeps only items with enough events, new items are too rare for tokens
+to matter. All three options stay available and tested, and the configured
+model is unchanged.
 
 The RetailRocket configs use `position`, `item` and the residual; the
 synthetic configs keep the defaults.

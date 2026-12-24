@@ -251,6 +251,7 @@ the consequences.
 | A feature-store layout for Redis Cluster: hash-tagged users, item shards, two scripts per event | [ADR 0033](adr/0033-redis-cluster-layout.md) |
 | Fill an empty feature store from the event files in the bucket, and only an empty one | [ADR 0034](adr/0034-fill-the-feature-store-from-the-bucket.md) |
 | Attention over history and property tokens: built, measured, not adopted | [ADR 0035](adr/0035-attention-and-property-tokens.md) |
+| ALS factors as item-tower inputs and several vectors per user: built, measured, not adopted | [ADR 0039](adr/0039-als-inputs-and-interest-vectors.md) |
 | A compacted copy of the shipped event files, by watermark | [ADR 0036](adr/0036-compacted-event-copy.md) |
 | Sidecar metrics in Kubernetes scraped by port name, with a PodMonitor for the Operator | [ADR 0037](adr/0037-scraping-sidecars-in-kubernetes.md) |
 | The feature writer retries through a failover and replays the stream when a primary is replaced | [ADR 0038](adr/0038-feature-writer-through-failover.md) |
@@ -287,4 +288,4 @@ evaluation harness were shaped so each can be added without changing the API.
 
 | Piece | Purpose |
 |---|---|
-| A stronger two-tower model | It is level with ALS on RetailRocket Recall@100, short of the 10% lead the gate asks for. Attention over history and hashed property tokens were built and did not help ([ADR 0035](adr/0035-attention-and-property-tokens.md)); not tried: several vectors per user, ALS factors as two-tower inputs, and a catalog with new items, where property tokens could carry them |
+| A stronger two-tower model | It is level with ALS on RetailRocket Recall@100, short of the 10% lead the gate asks for. Attention over history, hashed property tokens ([ADR 0035](adr/0035-attention-and-property-tokens.md)), ALS item factors as inputs and several vectors per user ([ADR 0039](adr/0039-als-inputs-and-interest-vectors.md)) were built; four interest vectors retrieved better on test but did not improve the ranker. Not tried: the ALS fold-in of the history as a user-tower input, training the retriever on what the ranker misses, and a dataset with more new items, where property tokens could carry them |

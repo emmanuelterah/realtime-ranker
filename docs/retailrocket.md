@@ -139,12 +139,15 @@ cheaper or simpler one. The test split was read only by the final
 evaluation. ALS got the same search effort as the two-tower model, because
 the gate compares them.
 
-**Retrieval.** 48 variants in six rounds. The first two rounds changed one
+**Retrieval.** 57 variants in eight rounds. The first two rounds changed one
 parameter at a time around the synthetic settings, then combined what helped.
 Rounds 3 and 4 tested new user-tower options, after the first two rounds had
 left the two-tower model behind ALS: one at a time, then combined. Rounds 5
 and 6 tried attention over the history and the items' hashed properties;
-neither beat round 4. All of them, including the ones that lost, are in
+neither beat round 4. Round 7 fed ALS item factors to the item tower, and
+round 8 gave each user several vectors, one per interest; round 8 won on
+validation but did not improve the ranker on test. All of them, including
+the ones that lost, are in
 [`tuning_retrieval.md`](../reports/retailrocket/tuning_retrieval.md).
 
 | Validation Recall@100 | ALS | Two-tower |
@@ -155,6 +158,8 @@ neither beat round 4. All of them, including the ones that lost, are in
 | Best single change, round 3 | – | 0.681 (item-space residual) |
 | Chosen combination, round 4 | – | 0.709 |
 | Best of rounds 5–6 | – | 0.708 (property tokens) |
+| Best of round 7 | – | 0.703 (ALS item factors) |
+| Chosen in round 8 | – | 0.715 (four interest vectors), not adopted |
 
 - ALS gains most from capacity and confidence weighting. 64 factors reach
   0.663 and 128 reach 0.681. Alpha 40 alone reaches 0.643, and alpha 1 drops
@@ -188,6 +193,14 @@ neither beat round 4. All of them, including the ones that lost, are in
   epochs, a lower learning rate, four heads or 50 items of history; property
   tokens scored 0.708. Details and the reasons I see are in
   [Retrieval](retrieval.md#user-tower-options). The round 4 model stays.
+- Round 7 gave the item tower a projection of each item's ALS factors: 0.700
+  to 0.703, below round 4. Round 8 pooled the history once per interest into
+  several user vectors: four reached 0.715 and eight 0.716. On test, four
+  interests raised the two-tower model's Recall@100 by about a point over all
+  three seeds, but the ranker over its candidates scored NDCG@10 0.3349 to
+  0.3350 against 0.3334 to 0.3355, for four index searches per request, so I
+  kept round 4 ([Retrieval](retrieval.md#user-tower-options),
+  [ADR 0039](adr/0039-als-inputs-and-interest-vectors.md)).
 
 **Ranker.** `scripts/ranker_rounds.py` over the tuned two-tower candidates.
 With the rounds 1–2 model, held-out NDCG@10 was within 0.001 of its smoothed
