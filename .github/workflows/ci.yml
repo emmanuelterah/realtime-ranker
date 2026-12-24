@@ -44,12 +44,13 @@ jobs:
         run: make alerts
 
       - name: Redis Cluster
-        run: make redis-cluster
+        run: make redis-cluster redis-cluster-ha
 
       - name: Tests
         env:
           RANKER_REDIS_IT: redis://localhost:6379/15
           RANKER_REDIS_CLUSTER_IT: redis://127.0.0.1:7001/0
+          RANKER_REDIS_HA_IT: redis://127.0.0.1:7101/0
         run: uv run pytest
 
       - name: End-to-end smoke
