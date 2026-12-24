@@ -290,10 +290,3 @@ fallbacks, and the handler's last-resort fallback) carry an explicit pylint prag
 Nothing under `ranker.serving`, `ranker.retrieval`, `ranker.ranking`,
 `ranker.online` or `ranker.common` imports training or offline packages, which keeps PyTorch,
 scikit-learn, DuckDB and pyarrow out of the serving image.
-
-## History
-
-- **Built:** May–June 2026 on a local machine, before this repository existed.
-- **Published:** 27 November 2026. The history was reconstructed from the
-  working tree at import, so timestamps are approximate and normalized —
-  they are not a day-by-day record.
