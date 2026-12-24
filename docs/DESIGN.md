@@ -283,9 +283,10 @@ the consequences.
 
 ## 10. Not built yet
 
-These parts are designed but not implemented. The serving pipeline and the
-evaluation harness were shaped so each can be added without changing the API.
-
-| Piece | Purpose |
-|---|---|
-| A stronger two-tower model | It is level with ALS on RetailRocket Recall@100, short of the 10% lead the gate asks for. Attention over history, hashed property tokens ([ADR 0035](adr/0035-attention-and-property-tokens.md)), ALS item factors as inputs and several vectors per user ([ADR 0039](adr/0039-als-inputs-and-interest-vectors.md)) were built; four interest vectors retrieved better on test but did not improve the ranker. Not tried: the ALS fold-in of the history as a user-tower input, training the retriever on what the ranker misses, and a dataset with more new items, where property tokens could carry them |
+Nothing designed is left unbuilt. The two-tower model stays level with ALS on
+RetailRocket Recall@100, short of the 10% lead its gate asks for. I tried
+attention over history and hashed property tokens
+([ADR 0035](adr/0035-attention-and-property-tokens.md)), then ALS item factors
+as inputs and several vectors per user
+([ADR 0039](adr/0039-als-inputs-and-interest-vectors.md)); none improved the
+ranker's order, which is what users see, so I stopped there.

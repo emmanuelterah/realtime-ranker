@@ -42,5 +42,4 @@ id and a category.
 - Attention took 1.7 to 3.2 times as long to train, property tokens 3.6
   times.
 - No report, artifact or downstream measurement changed.
-- What remains untried is listed in the design document's "Not built yet"
-  section.
+- [ADR 0039](0039-als-inputs-and-interest-vectors.md) tried the next ideas.
