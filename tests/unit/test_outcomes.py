@@ -358,6 +358,10 @@ async def test_writer_feeds_valid_events_to_the_tracker(tmp_path: Path) -> None:
             """No memory in use and no limit."""
             return 0, 0
 
+        async def primaries(self) -> frozenset[str]:
+            """One primary that never changes."""
+            return frozenset({"r1"})
+
     rejected = REGISTRY.get_sample_value(
         "ranker_feature_writer_events_total", {"result": "rejected"}
     )

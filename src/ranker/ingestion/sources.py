@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +34,9 @@ class Source(Protocol):
     def commit(self, messages: list[Message]) -> None:
         """Acknowledge messages that have been durably written."""
 
+    def rewind(self, seconds: float) -> None:
+        """Deliver again the messages of the last ``seconds``, or more."""
+
     def close(self) -> None:
         """Release the underlying file or connection."""
 
@@ -43,10 +47,15 @@ class FileSource:
     def __init__(self, path: Path, start_line: int = 1) -> None:
         """Open ``path`` and skip to ``start_line`` (1-based)."""
         self._path = path
+        self._start_line = start_line
         self._fh = path.open("rb")
         self._line = 0
         self.exhausted = False
-        while self._line < start_line - 1 and self._fh.readline():
+        self._skip()
+
+    def _skip(self) -> None:
+        """Read past the lines before the start line."""
+        while self._line < self._start_line - 1 and self._fh.readline():
             self._line += 1
 
     def poll(self, max_messages: int, timeout_s: float = 0.0) -> list[Message]:
@@ -67,6 +76,14 @@ class FileSource:
     def commit(self, messages: list[Message]) -> None:
         """No-op."""
         del messages
+
+    def rewind(self, seconds: float) -> None:
+        """Start again from the start line; lines carry no time to go back by."""
+        del seconds
+        self._fh.seek(0)
+        self._line = 0
+        self.exhausted = False
+        self._skip()
 
     def close(self) -> None:
         """Close the file."""
@@ -157,6 +174,21 @@ class KafkaSource:
             highest[m.partition] = max(highest.get(m.partition, -1), m.offset)
         offsets = [self._tp(self._topic, p, o + 1) for p, o in sorted(highest.items())]
         self._consumer.commit(offsets=offsets, asynchronous=False)
+
+    def rewind(self, seconds: float) -> None:
+        """Move each assigned partition back to its first message of the last ``seconds``;
+        a partition with no message since then stays where it is."""
+        since_ms = int((time.time() - seconds) * 1000)
+        wanted = [self._tp(tp.topic, tp.partition, since_ms) for tp in self._consumer.assignment()]
+        moved = 0
+        for tp in self._consumer.offsets_for_times(wanted, timeout=10.0) if wanted else []:
+            if tp.offset >= 0:
+                self._consumer.seek(tp)
+                moved += 1
+        get_logger().warning(
+            "kafka partitions rewound",
+            extra={"fields": {"topic": self._topic, "seconds": seconds, "n": moved}},
+        )
 
     def close(self) -> None:
         """Leave the consumer group and close the consumer."""

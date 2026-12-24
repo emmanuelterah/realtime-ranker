@@ -9,10 +9,11 @@ from typing import Any
 
 import pytest
 from prometheus_client import REGISTRY
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from helpers import impression, outcome, snapshot_from_events
 from ranker.common.metrics import FEATURE_STORE_MAXMEMORY, FEATURE_STORE_MEMORY
-from ranker.ingestion.features import FeatureWriter, kafka_start, snapshot_events
+from ranker.ingestion.features import FeatureWriter, Recovery, kafka_start, snapshot_events
 from ranker.ingestion.sources import FileSource
 from ranker.ingestion.validate import Validator
 from ranker.online.store import MemoryFeatureStore
@@ -54,6 +55,53 @@ class FakeStore:
     async def memory_use(self) -> tuple[int, int]:
         """A fixed memory reading: 300 bytes used of 1,000."""
         return 300, 1_000
+
+    async def primaries(self) -> frozenset[str]:
+        """One primary that never changes."""
+        return frozenset({"r1"})
+
+
+class FlakyStore(FakeStore):
+    """A store whose first ``failures`` writes raise a connection error."""
+
+    def __init__(self, failures: int) -> None:
+        """Fail the next ``failures`` writes."""
+        super().__init__()
+        self.failures = failures
+
+    async def apply_many(self, events: Iterable[Mapping[str, Any]]) -> int:
+        """Raise while failures remain, then apply."""
+        if self.failures:
+            self.failures -= 1
+            raise RedisConnectionError("primary down")
+        return await super().apply_many(events)
+
+
+class FailoverStore(FakeStore):
+    """A store whose primaries' replication IDs change from ``before`` to ``after`` once."""
+
+    def __init__(self, before: set[str], after: set[str]) -> None:
+        """Report ``before`` at the first check and ``after`` from then on."""
+        super().__init__()
+        self.ids = [frozenset(before), frozenset(after)]
+
+    async def primaries(self) -> frozenset[str]:
+        """``before`` once, then ``after``."""
+        return self.ids.pop(0) if len(self.ids) > 1 else self.ids[0]
+
+
+class RewindSource(FileSource):
+    """A file source that records each rewind."""
+
+    def __init__(self, path: Path) -> None:
+        """Read ``path`` from the start."""
+        super().__init__(path)
+        self.rewinds: list[float] = []
+
+    def rewind(self, seconds: float) -> None:
+        """Record the rewind and start the file again."""
+        self.rewinds.append(seconds)
+        super().rewind(seconds)
 
 
 def _write(path: Path, rows: list[Any]) -> None:
@@ -99,6 +147,72 @@ async def test_heartbeat_reports_the_store_memory(tmp_path: Path) -> None:
     used = REGISTRY.get_sample_value("ranker_feature_store_memory_bytes")
     limit = REGISTRY.get_sample_value("ranker_feature_store_maxmemory_bytes")
     assert (used, limit) == (300, 1_000)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_write_is_retried_and_its_batch_lands_once(tmp_path: Path) -> None:
+    """Connection errors within ``retry_s`` are retried; every event is applied once."""
+    path = tmp_path / "events.jsonl"
+    _write(path, EVENTS)
+    store = FlakyStore(failures=2)
+    stats = await FeatureWriter(
+        RewindSource(path), store, Validator(), recovery=Recovery(retry_s=30)
+    ).run()  # type: ignore[arg-type]
+    assert (stats.retries, stats.applied, stats.duplicates) == (2, 4, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_write_failing_past_the_retry_time_stops_the_writer(tmp_path: Path) -> None:
+    """The error is raised once retrying would pass ``retry_s``."""
+    path = tmp_path / "events.jsonl"
+    _write(path, EVENTS)
+    writer = FeatureWriter(
+        RewindSource(path), FlakyStore(failures=99), Validator(), recovery=Recovery(retry_s=0.25)
+    )  # type: ignore[arg-type]
+    with pytest.raises(RedisConnectionError):
+        await writer.run()
+    assert writer.stats.retries == 1
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_primary_replays_the_recent_stream(tmp_path: Path) -> None:
+    """A replication ID not seen at the last check rewinds the source by ``rewind_s``."""
+    path = tmp_path / "events.jsonl"
+    _write(path, EVENTS)
+    source = RewindSource(path)
+    store = FailoverStore({"r1", "r2"}, {"r1", "r3"})
+    stats = await FeatureWriter(
+        source,
+        store,
+        Validator(),
+        batch_size=2,
+        heartbeat_s=0,
+        recovery=Recovery(rewind_s=600),  # type: ignore[arg-type]
+    ).run()
+    assert (source.rewinds, stats.rewinds) == ([600], 1)
+    assert (stats.applied, stats.duplicates) == (4, 4)
+
+
+@pytest.mark.asyncio
+async def test_a_primary_that_goes_away_does_not_replay(tmp_path: Path) -> None:
+    """Fewer primaries, all known, cause no rewind."""
+    path = tmp_path / "events.jsonl"
+    _write(path, EVENTS)
+    source = RewindSource(path)
+    store = FailoverStore({"r1", "r2"}, {"r1"})
+    stats = await FeatureWriter(source, store, Validator(), heartbeat_s=0).run()  # type: ignore[arg-type]
+    assert (source.rewinds, stats.rewinds) == ([], 0)
+
+
+def test_a_file_source_rewinds_to_its_start_line(tmp_path: Path) -> None:
+    """Rewinding a file source delivers its lines again from the line it started at."""
+    path = tmp_path / "events.jsonl"
+    _write(path, EVENTS)
+    source = FileSource(path, start_line=2)
+    first = source.poll(10)
+    source.rewind(60)
+    assert [m.offset for m in source.poll(10)] == [m.offset for m in first] == [2, 3, 4]
+    assert source.exhausted
 
 
 @pytest.mark.parametrize(

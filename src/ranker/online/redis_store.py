@@ -268,6 +268,16 @@ class RedisFeatureStore:
         usage = [(int(i["used_memory"]), int(i.get("maxmemory", 0))) for i in infos]
         return max(usage, key=lambda u: u[0] / u[1] if u[1] else 0.0)
 
+    async def primaries(self) -> frozenset[str]:
+        """The replication IDs of the server, or of every cluster primary. A primary that
+        is promoted or restarts gets a new one. Raises on Redis errors."""
+        if isinstance(self._client, RedisCluster):
+            nodes = await self._client.info("replication", target_nodes=RedisCluster.PRIMARIES)
+            infos = list(nodes.values())
+        else:
+            infos = [await self._client.info("replication")]
+        return frozenset(_text(i["master_replid"]) for i in infos)
+
     async def freshness(self) -> tuple[float | None, float | None]:
         """(newest event time over every shard, writer heartbeat), each ``None`` if never
         written. Raises on Redis errors."""

@@ -106,6 +106,15 @@ class Settings(BaseSettings):
     # How long the writer remembers an event id to drop redeliveries; nearly all of the
     # store's memory is these markers.
     features_dedupe_ttl_s: int = 7 * 86_400
+    # The writer's Redis socket timeout: a call to a node that stopped answering fails
+    # after this long, and is retried, instead of waiting for the node.
+    features_write_timeout_s: float = 5.0
+    # How long the writer retries a write that fails on a connection or cluster error,
+    # as during a failover, before it exits.
+    features_retry_s: float = 120.0
+    # How far back the writer replays the stream when a primary of the store is replaced,
+    # to restore writes the old primary acknowledged but had not replicated.
+    features_rewind_s: float = 900.0
 
     # Outcome attribution: a view, add-to-cart or purchase of an item counts for the
     # user's latest impression of it, as a click within the click window and, for a

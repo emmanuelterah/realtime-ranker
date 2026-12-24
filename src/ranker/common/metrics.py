@@ -258,6 +258,16 @@ WRITER_EVENTS = Counter(
     ["result"],
 )
 
+WRITER_RETRIES = Counter(
+    "ranker_feature_writer_retries_total",
+    "Store calls the feature writer retried after a connection or cluster error",
+)
+
+WRITER_REWINDS = Counter(
+    "ranker_feature_writer_rewinds_total",
+    "Replays of the recent stream after a primary of the feature store was replaced",
+)
+
 CANARY_CHANGES = Counter(
     "ranker_canary_changes_total",
     "Canary spec changes acted on by result (started, updated, stopped, rejected, failed)",

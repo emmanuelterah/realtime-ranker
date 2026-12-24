@@ -22,17 +22,34 @@ import asyncio
 import math
 import tempfile
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import duckdb
 from prometheus_client import start_http_server
+from redis.exceptions import (
+    ClusterDownError,
+    MasterDownError,
+    TryAgainError,
+)
+from redis.exceptions import (
+    ConnectionError as RedisConnectionError,
+)
+from redis.exceptions import (
+    TimeoutError as RedisTimeoutError,
+)
 
 from ranker.common.config import Settings
 from ranker.common.logging import configure_logging, get_logger
-from ranker.common.metrics import FEATURE_STORE_MAXMEMORY, FEATURE_STORE_MEMORY, WRITER_EVENTS
+from ranker.common.metrics import (
+    FEATURE_STORE_MAXMEMORY,
+    FEATURE_STORE_MEMORY,
+    WRITER_EVENTS,
+    WRITER_RETRIES,
+    WRITER_REWINDS,
+)
 from ranker.ingestion.outcome_tracker import OutcomeTracker
 from ranker.ingestion.sources import FileSource, KafkaSource, Source
 from ranker.ingestion.validate import Rejection, Validator
@@ -45,6 +62,27 @@ from ranker.sync.ship import pull
 BATCH = 2_000
 
 
+T = TypeVar("T")
+# Errors a failover or a slot migration can cause; a retry of the same call can succeed.
+TRANSIENT = (
+    RedisConnectionError,
+    RedisTimeoutError,
+    ClusterDownError,
+    TryAgainError,
+    MasterDownError,
+)
+
+
+@dataclass(frozen=True)
+class Recovery:
+    """How the writer gets through store failures."""
+
+    # Seconds to keep retrying a call that fails on a connection or cluster error.
+    retry_s: float = 120.0
+    # Seconds of stream to replay when a primary of the store is replaced.
+    rewind_s: float = 900.0
+
+
 @dataclass
 class WriterStats:
     """Counters for one writer run."""
@@ -53,6 +91,8 @@ class WriterStats:
     applied: int = 0
     duplicates: int = 0
     rejected: int = 0
+    retries: int = 0
+    rewinds: int = 0
 
 
 def snapshot_events(snapshot_dir: Path, batch: int = BATCH) -> Iterator[list[dict[str, Any]]]:
@@ -109,7 +149,8 @@ async def bootstrap(
 
 class FeatureWriter:
     """Moves validated events from a source into the online store, committing after each
-    batch."""
+    batch. Retries store calls through connection and cluster errors, and replays the
+    recent stream when a primary of the store is replaced."""
 
     def __init__(
         self,
@@ -121,10 +162,11 @@ class FeatureWriter:
         poll_timeout_s: float = 1.0,
         heartbeat_s: float = 10.0,
         tracker: OutcomeTracker | None = None,
+        recovery: Recovery = Recovery(),
     ) -> None:
         """Write batches of up to ``batch_size`` messages; record a heartbeat in the store at
         most every ``heartbeat_s`` seconds, whether or not messages arrive; pass valid
-        events to ``tracker`` if given."""
+        events to ``tracker`` if given; retry and replay as ``recovery`` says."""
         self._source = source
         self._store = store
         self._validator = validator
@@ -133,6 +175,9 @@ class FeatureWriter:
         self._heartbeat_s = heartbeat_s
         self._beat_at = -math.inf
         self._tracker = tracker
+        self._recovery = recovery
+        self._primaries: frozenset[str] | None = None
+        self._suspect = False
         self.stats = WriterStats()
 
     async def run(self, *, idle_timeout_s: float | None = None) -> WriterStats:
@@ -158,14 +203,52 @@ class FeatureWriter:
         return self.stats
 
     async def _beat(self) -> None:
-        """Write a heartbeat and read the store's memory use if ``heartbeat_s`` has passed
-        since the last one."""
-        if time.monotonic() - self._beat_at >= self._heartbeat_s:
-            await self._store.heartbeat(time.time())
-            used, limit = await self._store.memory_use()
+        """Write a heartbeat, read the store's memory use and check its primaries if
+        ``heartbeat_s`` has passed since the last time, or a store call failed since."""
+        if self._suspect or time.monotonic() - self._beat_at >= self._heartbeat_s:
+            self._suspect = False
+            await self._call("heartbeat", lambda: self._store.heartbeat(time.time()))
+            used, limit = await self._call("memory", self._store.memory_use)
             FEATURE_STORE_MEMORY.set(used)
             FEATURE_STORE_MAXMEMORY.set(limit)
+            await self._check_primaries()
             self._beat_at = time.monotonic()
+
+    async def _check_primaries(self) -> None:
+        """Replay the last ``rewind_s`` of the stream if a primary has a replication ID it
+        did not have at the last check: it took over, or restarted, and may lack writes the
+        old one acknowledged."""
+        current = await self._call("primaries", self._store.primaries)
+        if self._primaries is not None and current - self._primaries:
+            self.stats.rewinds += 1
+            WRITER_REWINDS.inc()
+            get_logger().warning(
+                "a feature store primary was replaced; replaying the recent stream",
+                extra={"fields": {"rewind_s": self._recovery.rewind_s}},
+            )
+            self._source.rewind(self._recovery.rewind_s)
+        self._primaries = current
+
+    async def _call(self, op: str, factory: Callable[[], Awaitable[T]]) -> T:
+        """Await ``factory()``, retrying connection and cluster errors with backoff for up
+        to ``retry_s`` before raising the last one."""
+        deadline = time.monotonic() + self._recovery.retry_s
+        delay = 0.1
+        while True:
+            try:
+                return await factory()
+            except TRANSIENT as exc:
+                if time.monotonic() + delay > deadline:
+                    raise
+                self._suspect = True
+                self.stats.retries += 1
+                WRITER_RETRIES.inc()
+                get_logger().warning(
+                    "feature store call failed; retrying",
+                    extra={"fields": {"op": op, "error": repr(exc), "delay_s": delay}},
+                )
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 5.0)
 
     async def _write(self, messages: list[Any]) -> None:
         """Validate a batch and apply the valid events."""
@@ -181,8 +264,9 @@ class FeatureWriter:
         if not events:
             return
         if self._store.ref is None:
-            await self._store.init_ref(min(e["ts"] for e in events))
-        applied = await self._store.apply_many(events)
+            first = min(e["ts"] for e in events)
+            await self._call("init", lambda: self._store.init_ref(first))
+        applied = await self._call("write", lambda: self._store.apply_many(events))
         self.stats.applied += applied
         self.stats.duplicates += len(events) - applied
         WRITER_EVENTS.labels("applied").inc(applied)
@@ -208,6 +292,9 @@ def build_parser(cfg: Settings) -> argparse.ArgumentParser:
     parser.add_argument("--dedupe-ttl", type=int, default=cfg.features_dedupe_ttl_s)
     parser.add_argument("--cluster", action="store_true", default=cfg.features_redis_cluster)
     parser.add_argument("--item-shards", type=int, default=cfg.features_item_shards)
+    parser.add_argument("--write-timeout-s", type=float, default=cfg.features_write_timeout_s)
+    parser.add_argument("--retry-s", type=float, default=cfg.features_retry_s)
+    parser.add_argument("--rewind-s", type=float, default=cfg.features_rewind_s)
     filling = parser.add_mutually_exclusive_group()
     filling.add_argument(
         "--bootstrap", action="store_true", help="fill an empty store from the latest snapshot"
@@ -289,7 +376,12 @@ async def fill(store: RedisFeatureStore, args: argparse.Namespace) -> WriterStat
 
 async def run(args: argparse.Namespace) -> WriterStats:
     """Bootstrap if asked, then write the stream."""
-    client = connect(args.redis_url, cluster=args.cluster)
+    client = connect(
+        args.redis_url,
+        cluster=args.cluster,
+        socket_timeout=args.write_timeout_s,
+        socket_connect_timeout=args.write_timeout_s,
+    )
     store = RedisFeatureStore(
         client,
         prefix=args.prefix,
@@ -316,7 +408,13 @@ async def run(args: argparse.Namespace) -> WriterStats:
         tracker = OutcomeTracker(
             args.click_window, args.conversion_window, max_tracked=args.max_tracked
         )
-        writer = FeatureWriter(source, store, Validator(), tracker=tracker)
+        writer = FeatureWriter(
+            source,
+            store,
+            Validator(),
+            tracker=tracker,
+            recovery=Recovery(retry_s=args.retry_s, rewind_s=args.rewind_s),
+        )
         return await writer.run(idle_timeout_s=idle)
     finally:
         await client.aclose()

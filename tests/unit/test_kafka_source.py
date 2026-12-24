@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -55,6 +56,10 @@ class FakeConsumer:
         self.assigned: list[TP] = []
         self.on_assign: Any = None
         self.closed = False
+        self.assignment_now: list[TP] = []
+        self.first_offset_after: dict[int, int] = {}
+        self.asked_since: list[int] = []
+        self.seeks: list[TP] = []
 
     def subscribe(self, topics: list[str], on_assign: Any = None) -> None:
         """Remember the assignment callback."""
@@ -74,6 +79,23 @@ class FakeConsumer:
         """Record a synchronous commit."""
         assert asynchronous is False
         self.commits.append(offsets)
+
+    def assignment(self) -> list[TP]:
+        """The partitions currently assigned."""
+        return self.assignment_now
+
+    def offsets_for_times(self, partitions: list[TP], timeout: float) -> list[TP]:
+        """The first offset at or after each requested time, -1 where there is none."""
+        del timeout
+        self.asked_since += [tp.offset for tp in partitions]
+        return [
+            TP(tp.topic, tp.partition, self.first_offset_after.get(tp.partition, -1))
+            for tp in partitions
+        ]
+
+    def seek(self, partition: TP) -> None:
+        """Record a seek."""
+        self.seeks.append(partition)
 
     def close(self) -> None:
         """Mark closed."""
@@ -137,3 +159,15 @@ def test_rewind_happens_once_per_partition() -> None:
     assert consumer.assigned == []
     consumer.on_assign(consumer, [TP("events", 0), TP("events", 1)])
     assert [p.offset for p in consumer.assigned] == [-1001, -2]
+
+
+def test_rewind_seeks_each_partition_to_its_first_message_of_the_window() -> None:
+    """Rewind looks up the window's start per assigned partition and seeks those with messages."""
+    consumer = FakeConsumer([])
+    consumer.assignment_now = [TP("events", 0, 50), TP("events", 1, 70)]
+    consumer.first_offset_after = {0: 40}
+    source = KafkaSource(consumer, "events", partition_factory=TP)
+    before = time.time()
+    source.rewind(600)
+    assert consumer.seeks == [TP("events", 0, 40)]
+    assert all(abs(ms / 1000 - (before - 600)) < 5 for ms in consumer.asked_since)

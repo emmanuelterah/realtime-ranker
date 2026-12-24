@@ -165,6 +165,10 @@ class FlakySource:
         """Fail, as if the process died before committing."""
         raise RuntimeError("crashed before commit")
 
+    def rewind(self, seconds: float) -> None:
+        """Never called."""
+        raise AssertionError(seconds)
+
     def close(self) -> None:
         """Nothing to release."""
         return None
