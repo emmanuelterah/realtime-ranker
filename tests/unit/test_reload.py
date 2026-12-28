@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import json
 import os
@@ -155,6 +156,58 @@ async def test_an_unreadable_popularity_file_fails_and_keeps_serving(cfg: Settin
     assert await reloader.check() == "pending"
     assert await reloader.check() == "failed"
     assert holder.pipeline is old and "JSONDecodeError" in str(reloader.info()["last_error"])
+
+
+@pytest.mark.asyncio
+async def test_a_transient_reload_failure_is_retried(cfg: Settings) -> None:
+    """A failed build is not cached as rejected; the next check tries the same publish."""
+    holder = _Holder(build_pipeline(cfg))
+    attempts = 0
+
+    def build() -> RankingPipeline:
+        """Fail once, then build the published pipeline."""
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("transient")
+        return build_pipeline(cfg)
+
+    reloader = ModelReloader(cfg, build, lambda: holder.pipeline, holder.swap)
+    _publish(cfg.ranker_dir, "ranker-test-8")
+    assert await reloader.check() == "pending"
+    assert await reloader.check() == "failed"
+    assert await reloader.check() == "swapped"
+    assert versions(holder.pipeline)["ranker"] == "ranker-test-8"
+
+
+@pytest.mark.asyncio
+async def test_the_reload_loop_survives_a_check_exception(
+    cfg: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unexpected exception in one check is recorded and the loop keeps polling."""
+    reloader, _ = _reloader(cfg)
+    reloader._cfg = cfg.model_copy(update={"reload_interval_s": 0.01})
+    calls = 0
+    original = reloader.check
+
+    async def flaky() -> str:
+        """Raise on the first check, then check normally."""
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("boom")
+        return await original()
+
+    monkeypatch.setattr(reloader, "check", flaky)
+    reloader.start()
+    try:
+        for _ in range(100):
+            if calls >= 2:
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        await reloader.close()
+    assert calls >= 2
 
 
 @pytest.mark.asyncio

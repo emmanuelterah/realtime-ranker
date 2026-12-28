@@ -76,6 +76,20 @@ def versions(pipeline: RankingPipeline) -> dict[str, str | None]:
     }
 
 
+def artifact_identity(pipeline: RankingPipeline) -> dict[str, str]:
+    """The artifact kinds, versions and candidate sources a pipeline actually serves."""
+    out: dict[str, str] = {}
+    if pipeline.ready:
+        out["popularity"] = pipeline.artifact_version
+    retriever = pipeline.retriever
+    if retriever is not None:
+        is_als = retriever.name == "als"
+        out["als" if is_als else "retrieval"] = retriever.version
+        if pipeline.ranker is not None:
+            out["ranker_als" if is_als else "ranker"] = pipeline.ranker.version
+    return out
+
+
 def missing(current: RankingPipeline, candidate: RankingPipeline) -> list[str]:
     """Components ``current`` serves that ``candidate`` lacks."""
     have = versions(candidate)
@@ -149,7 +163,12 @@ class ModelReloader:
             if self.probation is not None:
                 interval = min(interval, PROBATION_CHECK_S)
             await asyncio.sleep(interval)
-            await self.check()
+            try:
+                await self.check()
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                self.last_result, self.last_error = "failed", repr(exc)
+                RELOADS.labels("failed").inc()
+                get_logger().exception("reload check failed")
 
     def observe(self, version: str, reason: str | None, latency_ms: float) -> None:
         """Record a freshly ranked request for baselines and any running probation."""
@@ -197,7 +216,7 @@ class ModelReloader:
         duration = time.perf_counter() - started
         if problem is not None:
             return self._finish("rejected", signature, duration, problem)
-        if versions(candidate) == versions(current):
+        if artifact_identity(candidate) == artifact_identity(current):
             return self._finish("unchanged", signature, duration, None)
         if self._criteria is not None:
             self.trial = ShadowTrial(candidate, signature, self._criteria, duration)
@@ -282,10 +301,16 @@ class ModelReloader:
         RELOAD_DURATION.set(duration)
         if result == "shadowing":
             self._pending = None
-        elif result in ("rejected", "failed"):
+        elif result == "rejected":
             self._rejected = signature
             get_logger().error(
                 "model reload refused; keeping the serving models",
+                extra={"fields": {"result": result, "error": error}},
+            )
+        elif result == "failed":
+            self._pending = signature
+            get_logger().error(
+                "model reload failed; keeping the serving models",
                 extra={"fields": {"result": result, "error": error}},
             )
         else:
