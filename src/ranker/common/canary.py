@@ -97,6 +97,12 @@ class CanarySpec:
             raise CanaryError(f"cannot pin {', '.join(unknown)}; pinnable: {PINNABLE}")
         for kind, version in self.versions.items():
             _check_name(f"{kind} version", version)
+        families = {FAMILY[kind] for kind in self.versions}
+        if len(families) > 1:
+            raise CanaryError(
+                "an experiment cannot pin both candidate sources "
+                f"({', '.join(sorted(families))}); pin one retriever and its ranker"
+            )
         for name, value in self.params.items():
             if name not in PARAMS:
                 raise CanaryError(f"cannot set {name}; settable: {sorted(PARAMS)}")
@@ -155,7 +161,8 @@ class Experiments:
         if len(set(names)) != len(names):
             raise CanaryError("experiment names must be unique")
         owner: dict[str, str] = {}
-        for layer, members in self.layers().items():
+        layers = self.layers()
+        for layer, members in layers.items():
             if sum(e.share for e in members) >= 1:
                 raise CanaryError(f"layer {layer!r} leaves no control users")
             for change in set().union(*(e.changes() for e in members)):
@@ -164,7 +171,17 @@ class Experiments:
                         f"layers {owner[change]!r} and {layer!r} both change "
                         f"{change.split(':', 1)[1]}; put those experiments in one layer"
                     )
-        variants = math.prod(len(m) + 1 for m in self.layers().values())
+        for (first, first_members), (second, second_members) in itertools.combinations(
+            layers.items(), 2
+        ):
+            first_families = {FAMILY[k] for e in first_members for k in e.versions}
+            second_families = {FAMILY[k] for e in second_members for k in e.versions}
+            if any(a != b for a in first_families for b in second_families):
+                raise CanaryError(
+                    f"layers {first!r} and {second!r} pin different candidate sources; "
+                    "put those experiments in one layer"
+                )
+        variants = math.prod(len(m) + 1 for m in layers.values())
         if variants > MAX_VARIANTS:
             raise CanaryError(f"{variants} pipelines needed; at most {MAX_VARIANTS}")
 
