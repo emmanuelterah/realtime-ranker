@@ -16,7 +16,7 @@ from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request,
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from ranker import __version__
-from ranker.common.canary import CanarySpec
+from ranker.common.canary import FAMILY, CanarySpec
 from ranker.common.config import Settings
 from ranker.common.logging import SegmentHandler, configure_logging, flush_logging, get_logger
 from ranker.common.metrics import (
@@ -70,14 +70,32 @@ FALLBACK_NOT_CACHED = frozenset(
 )
 
 
-def _cache_key(req: RecommendRequest, model_version: str) -> str:
-    """Result-cache key for a request and model version."""
+def _cache_key(req: RecommendRequest, serving_identity: str) -> str:
+    """Result-cache key for a request and everything about the serving pipeline that can
+    change the returned list."""
     excluded = ",".join(sorted(req.exclude_items))
     payload = (
-        f"{req.user_id}|{req.context.surface}|{req.context.locale}|"
-        f"{req.k}|{excluded}|{model_version}"
+        f"{req.user_id}|{req.context.surface}|{req.context.locale}|{req.context.device}|"
+        f"{req.k}|{excluded}|{serving_identity}"
     )
     return "ranker:rec:" + hashlib.sha1(payload.encode("utf-8")).hexdigest()
+
+
+def _serving_identity(pipeline: RankingPipeline, variant: Variant) -> str:
+    """The loaded artifacts, parameters and variant that determine a served list."""
+    retriever = pipeline.retriever
+    ranker = pipeline.ranker
+    return "|".join(
+        (
+            pipeline.model_version,
+            pipeline.artifact_version if pipeline.ready else "",
+            f"{retriever.name}:{retriever.version}" if retriever else "",
+            ranker.version if ranker else "",
+            f"{pipeline.category_decay:.17g}",
+            str(pipeline.candidates),
+            "+".join(variant),
+        )
+    )
 
 
 def hash_user(user_id: str, salt: str) -> str:
@@ -119,12 +137,32 @@ def _load_source(
 def load_retriever(
     cfg: Settings, pins: Mapping[str, str] | None = None
 ) -> CandidateRetriever | None:
-    """The configured candidate source, else the other one, each at its pinned version if
-    ``pins`` names one; ``None`` means popularity only."""
+    """The candidate source selected by ``pins``: a pinned retriever kind loads only that
+    source at its pinned version; a pinned ranker kind selects its source at ``LATEST``;
+    with no artifact pin, the configured source then the other one. A pinned artifact that
+    fails to load returns ``None``: pins never fall back to another source. ``None`` means
+    popularity only."""
     pins = pins or {}
+    retrievers = [kind for kind in ("retrieval", "als") if kind in pins]
+    rankers = [kind for kind in ("ranker", "ranker_als") if kind in pins]
+    families = {FAMILY[kind] for kind in pins if kind in FAMILY}
+    if len(retrievers) > 1 or len(rankers) > 1 or len(families) > 1:
+        get_logger().error(
+            "invalid candidate artifact pins; serving popularity only",
+            extra={"fields": {"pins": dict(pins)}},
+        )
+        return None
+    if retrievers:
+        kind = retrievers[0]
+        source = "als" if kind == "als" else "two_tower"
+        return _load_source(cfg, source, pins[kind])
+    if rankers:
+        kind = rankers[0]
+        source = "als" if kind == "ranker_als" else "two_tower"
+        return _load_source(cfg, source)
     preferred = cfg.candidate_source
     for source in (preferred, "als" if preferred == "two_tower" else "two_tower"):
-        retriever = _load_source(cfg, source, pins.get("als" if source == "als" else "retrieval"))
+        retriever = _load_source(cfg, source)
         if retriever is not None:
             if source != preferred:
                 get_logger().warning(
@@ -207,12 +245,13 @@ def build_variant(
         cache["popularity"] = PopularityStore.load(
             cfg.popularity_path, allow_missing=cfg.allow_missing_artifact
         )
-    key = ("retriever", pins.get("retrieval"), pins.get("als"))
+    pin_key = tuple(sorted(pins.items()))
+    key = ("retriever", pin_key)
     if key not in cache:
         cache[key] = load_retriever(cfg, pins)
     retriever = cache[key]
     ranker_kind = "ranker_als" if retriever is not None and retriever.name == "als" else "ranker"
-    ranker_key = ("ranker", key, pins.get(ranker_kind))
+    ranker_key = ("ranker", key, pin_key)
     if ranker_key not in cache:
         cache[ranker_key] = load_ranker(cfg, retriever, pins.get(ranker_kind))
     decay = params.get("category_decay", cfg.category_decay)
@@ -591,7 +630,7 @@ async def recommend(
 
     started = time.perf_counter()
     deadline = request.state.started + cfg.request_timeout_ms / 1000
-    key = _cache_key(req, "+".join((pipeline.model_version, *variant)))
+    key = _cache_key(req, _serving_identity(pipeline, variant))
     cached = await cache.get(key)
     cache_ms = (time.perf_counter() - started) * 1000
     cache_state = "miss" if cached is None else "hit"

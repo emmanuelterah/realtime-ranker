@@ -123,6 +123,11 @@ class RankingPipeline:
         return self._ranker
 
     @property
+    def candidates(self) -> int:
+        """How many candidates retrieval asks for before exclusions."""
+        return self._candidates
+
+    @property
     def category_decay(self) -> float:
         """The decay diversifying the ranker's order; 1.0 means off."""
         if self._decay_override is not None:
