@@ -63,6 +63,15 @@ def test_v1_is_upgraded() -> None:
     assert result.context == {"locale": "de-DE"}
 
 
+def test_v1_malformed_context_is_rejected_not_raised() -> None:
+    """A non-object v1 context is a schema violation, never an exception."""
+    validator = v.Validator()
+    for context in ("search", ["search"], 3, True):
+        raw = _raw(schema_version=1, context=context)
+        assert _reason(validator.validate(raw)) == v.SCHEMA_VIOLATION
+        assert _reason(validator.parse(json.dumps(raw))) == v.SCHEMA_VIOLATION
+
+
 def test_impression_contract_has_its_own_reason() -> None:
     """The impression rule has a dedicated reason code."""
     raw = _raw(event_type="impression", position=1)

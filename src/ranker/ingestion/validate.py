@@ -76,6 +76,12 @@ class Validator:
         if version not in SUPPORTED_SCHEMA_VERSIONS:
             return Rejection(UNSUPPORTED_SCHEMA_VERSION, f"schema_version={version!r}")
         if version < CURRENT_SCHEMA_VERSION:
+            context = raw.get("context")
+            if context is not None and not isinstance(context, dict):
+                return Rejection(
+                    SCHEMA_VIOLATION,
+                    f"context: expected an object, got {type(context).__name__}",
+                )
             raw = upgrade_v1(raw)
 
         try:
