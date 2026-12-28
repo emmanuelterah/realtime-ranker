@@ -141,11 +141,13 @@ def test_replay_from_offset() -> None:
 
 
 def test_resume_keeps_committed_offsets() -> None:
-    """Without a start position, committed offsets are left alone."""
+    """Without a start position, committed offsets are left alone and still assigned."""
     consumer = FakeConsumer([])
     KafkaSource(consumer, "events", partition_factory=TP)
-    consumer.on_assign(consumer, [TP("events", 0)])
-    assert consumer.assigned == []
+    partitions = [TP("events", 0, 37)]
+    consumer.on_assign(consumer, partitions)
+    assert consumer.assigned == partitions
+    assert consumer.assigned[0].offset == 37
 
 
 def test_rewind_happens_once_per_partition() -> None:
@@ -154,11 +156,12 @@ def test_rewind_happens_once_per_partition() -> None:
     consumer = FakeConsumer([])
     KafkaSource(consumer, "events", start="beginning", partition_factory=TP, offset_beginning=-2)
     consumer.on_assign(consumer, [TP("events", 0)])
+    assert [p.offset for p in consumer.assigned] == [-2]
     consumer.assigned = []
-    consumer.on_assign(consumer, [TP("events", 0)])
-    assert consumer.assigned == []
-    consumer.on_assign(consumer, [TP("events", 0), TP("events", 1)])
-    assert [p.offset for p in consumer.assigned] == [-1001, -2]
+    consumer.on_assign(consumer, [TP("events", 0, 37)])
+    assert [p.offset for p in consumer.assigned] == [37]
+    consumer.on_assign(consumer, [TP("events", 0, 37), TP("events", 1)])
+    assert [p.offset for p in consumer.assigned] == [37, -2]
 
 
 def test_rewind_seeks_each_partition_to_its_first_message_of_the_window() -> None:

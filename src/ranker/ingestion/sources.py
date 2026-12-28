@@ -136,16 +136,15 @@ class KafkaSource:
         """Rewind partitions assigned for the first time to the requested start position, if
         any; a partition assigned again after a rebalance resumes from its committed offset."""
         fresh = [tp for tp in partitions if tp.partition not in self._rewound]
-        if self._start is None or not fresh:
-            return
-        offset = self._offset_beginning if self._start == "beginning" else int(self._start)
-        for tp in fresh:
-            tp.offset = offset
-            self._rewound.add(tp.partition)
-        get_logger().info(
-            "kafka partitions rewound",
-            extra={"fields": {"topic": self._topic, "offset": self._start, "n": len(fresh)}},
-        )
+        if self._start is not None and fresh:
+            offset = self._offset_beginning if self._start == "beginning" else int(self._start)
+            for tp in fresh:
+                tp.offset = offset
+                self._rewound.add(tp.partition)
+            get_logger().info(
+                "kafka partitions rewound",
+                extra={"fields": {"topic": self._topic, "offset": self._start, "n": len(fresh)}},
+            )
         consumer.assign(partitions)
 
     def poll(self, max_messages: int, timeout_s: float) -> list[Message]:
