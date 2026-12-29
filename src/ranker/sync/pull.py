@@ -58,31 +58,83 @@ def _write_atomic(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
+def _safe_name(name: object) -> bool:
+    """Whether ``name`` is a single safe path component."""
+    return (
+        isinstance(name, str)
+        and bool(name)
+        and name not in (".", "..")
+        and not any(ch in name for ch in ("/", "\\", ":", "\x00"))
+    )
+
+
 def _local_blobs(root: Path) -> dict[str, Path]:
     """sha256 -> a file holding it, from the manifests of the versions under ``root``."""
     found: dict[str, Path] = {}
     for manifest in root.glob(f"*/{MANIFEST}"):
-        if manifest.parent.name.startswith("."):
+        if manifest.parent.name.startswith(".") or not _safe_name(manifest.parent.name):
             continue
-        files = json.loads(manifest.read_text(encoding="utf-8")).get("files", {})
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        files = data.get("files")
+        if not isinstance(files, dict):
+            continue
         for name, sha in files.items():
-            if (manifest.parent / name).is_file():
-                found.setdefault(sha, manifest.parent / name)
+            if not _safe_name(name) or not isinstance(sha, str):
+                continue
+            path = manifest.parent / name
+            if path.is_file():
+                found.setdefault(sha, path)
     return found
 
 
 def _fetch(bucket: Bucket, sha: str, dest: Path, local: dict[str, Path]) -> tuple[int, int]:
     """Put the blob ``sha`` at ``dest``, from a local copy if there is one; returns
-    (downloaded bytes, reused bytes). Raises ``ChecksumError`` on a mismatch."""
+    (downloaded bytes, reused bytes). A corrupt local copy falls back to the bucket; a
+    corrupt bucket blob raises ``ChecksumError``."""
     source = local.get(sha)
     if source is not None:
-        shutil.copyfile(source, dest)
-    else:
-        bucket.download(sha, dest)
+        try:
+            shutil.copyfile(source, dest)
+            if sha256_file(dest) == sha:
+                return 0, dest.stat().st_size
+        except OSError:
+            pass
+        dest.unlink(missing_ok=True)
+    bucket.download(sha, dest)
     if sha256_file(dest) != sha:
         raise ChecksumError(f"{dest.name} does not match its manifest")
-    size = dest.stat().st_size
-    return (0, size) if source is not None else (size, 0)
+    return dest.stat().st_size, 0
+
+
+def _verified_version(root: Path, version: str, manifest: dict[str, object]) -> bool:
+    """Whether ``root/version`` holds exactly the files and manifest ``manifest`` names."""
+    if not _safe_name(version):
+        return False
+    directory = root / version
+    manifest_path = directory / MANIFEST
+    if not manifest_path.is_file():
+        return False
+    try:
+        local = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(local, dict) or local != manifest:
+        return False
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        return False
+    for name, sha in files.items():
+        if not _safe_name(name) or not isinstance(sha, str):
+            return False
+        path = directory / name
+        if not path.is_file() or sha256_file(path) != sha:
+            return False
+    return True
 
 
 def _remote_version(bucket: Bucket, kind: str) -> tuple[str, dict[str, object]] | None:
@@ -91,10 +143,15 @@ def _remote_version(bucket: Bucket, kind: str) -> tuple[str, dict[str, object]] 
     if pointer is None:
         return None
     version = pointer.decode("utf-8").strip()
+    if not _safe_name(version):
+        raise ValueError(f"{kind}/LATEST names an unsafe version: {version!r}")
     body = bucket.get(bucket.manifest_key(kind, version))
     if body is None:
         raise FileNotFoundError(f"{kind}/LATEST names {version}, which has no manifest")
-    return version, json.loads(body)
+    manifest = json.loads(body)
+    if not isinstance(manifest, dict):
+        raise ValueError(f"{kind}/{version} manifest is not an object")
+    return version, manifest
 
 
 def pull_root(
@@ -108,7 +165,7 @@ def pull_root(
     version, manifest = remote
     pointer = root / LATEST
     current = pointer.read_text(encoding="utf-8").strip() if pointer.exists() else None
-    if current == version and (root / version / MANIFEST).exists():
+    if current == version and _verified_version(root, version, manifest):
         return Pulled(kind, "unchanged", version)
     downloaded, reused = _assemble(bucket, root, version, manifest)
     _write_atomic(pointer, (version + "\n").encode("utf-8"))
@@ -120,8 +177,10 @@ def _assemble(
     bucket: Bucket, root: Path, version: str, manifest: dict[str, object]
 ) -> tuple[int, int]:
     """Put ``version`` under ``root``, checked against ``manifest``, unless it is already
-    there; returns (downloaded bytes, reused bytes)."""
-    if (root / version / MANIFEST).exists():
+    there and verified; returns (downloaded bytes, reused bytes)."""
+    if not _safe_name(version):
+        raise ValueError(f"unsafe artifact version: {version!r}")
+    if _verified_version(root, version, manifest):
         return 0, 0
     root.mkdir(parents=True, exist_ok=True)
     partial = root / f"{PARTIAL}{version}"
@@ -130,10 +189,13 @@ def _assemble(
     local = _local_blobs(root)
     downloaded = reused = 0
     try:
-        files = manifest["files"]
-        assert isinstance(files, dict)
+        files = manifest.get("files")
+        if not isinstance(files, dict):
+            raise ValueError(f"{version} manifest has no files mapping")
         for name, sha in sorted(files.items()):
-            got, kept = _fetch(bucket, str(sha), partial / name, local)
+            if not _safe_name(name) or not isinstance(sha, str):
+                raise ValueError(f"{version} manifest has an unsafe file entry: {name!r}")
+            got, kept = _fetch(bucket, sha, partial / name, local)
             downloaded, reused = downloaded + got, reused + kept
         (partial / MANIFEST).write_text(
             json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8"
@@ -203,7 +265,8 @@ def pull_canary(bucket: Bucket, paths: dict[str, Path], spec_path: Path) -> Pull
         got, kept = _assemble(bucket, paths[kind], version, json.loads(body))
         downloaded, reused = downloaded + got, reused + kept
     if spec_path.exists() and spec_path.read_bytes() == raw:
-        return Pulled("canary", "unchanged", names, downloaded, reused)
+        result = "updated" if downloaded or reused else "unchanged"
+        return Pulled("canary", result, names, downloaded, reused)
     spec_path.parent.mkdir(parents=True, exist_ok=True)
     _write_atomic(spec_path, raw)
     return Pulled("canary", "updated", names, downloaded, reused)

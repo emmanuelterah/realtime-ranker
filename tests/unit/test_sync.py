@@ -132,6 +132,63 @@ def test_a_corrupt_blob_leaves_the_server_untouched(bucket: Bucket, tmp_path: Pa
     assert (server / LATEST).read_text(encoding="utf-8") == "v1\n"
 
 
+def test_a_corrupt_local_copy_is_not_reused(bucket: Bucket, tmp_path: Path) -> None:
+    """A local file whose content no longer matches its hash is downloaded again."""
+    build, server = tmp_path / "build", tmp_path / "server"
+    _version(build, "v1", {"model.txt": "one", "state.npz": "shared"})
+    publish_version(bucket, "ranker", build)
+    pull_root(bucket, "ranker", server, keep=3)
+    (server / "v1" / "state.npz").write_text("corrupt", encoding="utf-8")
+    _version(build, "v2", {"model.txt": "two", "state.npz": "shared"})
+    publish_version(bucket, "ranker", build)
+    pulled = pull_root(bucket, "ranker", server, keep=3)
+    assert (pulled.downloaded_bytes, pulled.reused_bytes) == (9, 0)
+    assert (server / "v2" / "state.npz").read_text(encoding="utf-8") == "shared"
+
+
+def test_a_corrupt_latest_version_is_repaired(bucket: Bucket, tmp_path: Path) -> None:
+    """An existing version directory is only left alone after its files verify."""
+    build, server = tmp_path / "build", tmp_path / "server"
+    _version(build, "v1", {"model.txt": "one"})
+    publish_version(bucket, "ranker", build)
+    pull_root(bucket, "ranker", server, keep=3)
+    (server / "v1" / "model.txt").write_text("corrupt", encoding="utf-8")
+    pulled = pull_root(bucket, "ranker", server, keep=3)
+    assert pulled.result == "updated" and pulled.downloaded_bytes == 3
+    assert (server / "v1" / "model.txt").read_text(encoding="utf-8") == "one"
+
+
+def test_a_corrupt_pinned_version_is_repaired(bucket: Bucket, tmp_path: Path) -> None:
+    """A pinned version that no longer verifies is reassembled before the spec is kept."""
+    build, server = tmp_path / "build", tmp_path / "server"
+    _version(build, "v1", {"model.txt": "one"})
+    publish_version(bucket, "ranker", build)
+    _version(build, "v2", {"model.txt": "two"})
+    publish_version(bucket, "ranker", build, "v2", point_latest=False)
+    target = BucketTarget(bucket)
+    start(target, CanarySpec("exp", 0.1, {"ranker": "v2"}))
+    paths = {"ranker": server / "ranker"}
+    spec_path = server / "canary.json"
+    pull_canary(bucket, paths, spec_path)
+    (paths["ranker"] / "v2" / "model.txt").write_text("corrupt", encoding="utf-8")
+    pulled = pull_canary(bucket, paths, spec_path)
+    assert pulled.result == "updated" and pulled.downloaded_bytes == 3
+    assert (paths["ranker"] / "v2" / "model.txt").read_text(encoding="utf-8") == "two"
+
+
+def test_malformed_local_manifests_do_not_break_reuse(bucket: Bucket, tmp_path: Path) -> None:
+    """A broken local manifest is ignored when looking for reusable blobs."""
+    build, server = tmp_path / "build", tmp_path / "server"
+    bad = server / "broken"
+    bad.mkdir(parents=True)
+    (bad / "manifest.json").write_text("{not json", encoding="utf-8")
+    (bad / "model.txt").write_text("one", encoding="utf-8")
+    _version(build, "v1", {"model.txt": "one"})
+    publish_version(bucket, "ranker", build)
+    pulled = pull_root(bucket, "ranker", server, keep=3)
+    assert pulled.result == "updated" and pulled.downloaded_bytes == 3
+
+
 def test_old_versions_are_pruned_to_the_kept_count(bucket: Bucket, tmp_path: Path) -> None:
     """With ``keep=2``, pulling a third version deletes the oldest."""
     build, server = tmp_path / "build", tmp_path / "server"
