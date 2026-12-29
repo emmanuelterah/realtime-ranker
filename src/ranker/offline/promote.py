@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ranker.common.canary import CanaryError, Experiments
+from ranker.common.canary import CANDIDATE, CONTROL, CanaryError, CanarySpec, Experiments
 from ranker.common.config import Settings
 from ranker.offline.abtest import Plan, analyse, load_plan
 from ranker.offline.outcomes import Windows, read_serve_log
@@ -46,6 +46,30 @@ def mismatch(plan: Plan, spec: Experiments | None) -> str | None:
     control = spec.control_share(experiment.name)
     if not math.isclose(control, plan.control):
         return f"{experiment.name}'s control is {control:g}; the plan expects {plan.control:g}"
+    return None
+
+
+def analysis_mismatch(experiment: CanarySpec, result: dict[str, Any]) -> str | None:
+    """Why the analysis cannot be attributed to ``experiment``; ``None`` if it can."""
+    arms = result.get("arms")
+    if not isinstance(arms, dict):
+        return "analysis has no arm versions"
+    candidate = arms.get(CANDIDATE, {}).get("versions", [])
+    control = arms.get(CONTROL, {}).get("versions", [])
+    if not isinstance(candidate, list) or not isinstance(control, list):
+        return "analysis has malformed arm versions"
+    if not candidate or not control:
+        if result.get("decision") in ("promote", "stop"):
+            return "analysis lacks served versions for both arms"
+        return None
+    pinned = experiment.versions.get("ranker") or experiment.versions.get("ranker_als")
+    if pinned is not None:
+        if candidate != [pinned]:
+            return f"candidate arm served {candidate}; the experiment pins ranker {pinned}"
+        if pinned in control:
+            return f"control arm also served pinned ranker {pinned}"
+    elif candidate != control:
+        return f"candidate arm served {candidate}; control served {control}"
     return None
 
 
@@ -104,10 +128,29 @@ def run(
         "experiment": plan.experiment,
         "plan_sha256": plan_sha,
     }
-    problem = mismatch(plan, target.read())
+    spec = target.read()
+    problem = mismatch(plan, spec)
     if problem is not None:
         return {**entry, "decision": "refused", "reason": problem, "action": "none"}
+    assert spec is not None
+    experiment = spec.get(plan.experiment)
+    assert experiment is not None
     result = judge(plan)
+    problem = analysis_mismatch(experiment, result)
+    if problem is not None:
+        return {**entry, "decision": "refused", "reason": problem, "action": "none"}
+    current = target.read()
+    changed = mismatch(plan, current)
+    if changed is not None:
+        return {**entry, "decision": "refused", "reason": changed, "action": "none"}
+    assert current is not None
+    if current.get(plan.experiment) != experiment:
+        return {
+            **entry,
+            "decision": "refused",
+            "reason": "the experiment changed while it was being judged",
+            "action": "none",
+        }
     return {
         **entry,
         "decision": result["decision"],
