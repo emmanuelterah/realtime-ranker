@@ -58,9 +58,9 @@ def _record(msg: str, request_id: str) -> logging.LogRecord:
 
 
 def _write(path: Path, text: str) -> Path:
-    """Write ``text`` to ``path``, creating its directory."""
+    """Write ``text`` to ``path``, creating its directory, without newline translation."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_bytes(text.encode("utf-8"))
     return path
 
 
@@ -170,6 +170,34 @@ def test_pull_fetches_what_is_missing_or_changed_and_honours_the_age(
     assert pull(bucket, "logs/serve/", dest) == 1
     later = datetime.now(UTC) + timedelta(days=1)
     assert pull(bucket, "logs/serve/", tmp_path / "fresh", later) == 0
+
+
+def test_pull_skips_keys_that_would_escape_the_destination(
+    bucket: Bucket, tmp_path: Path
+) -> None:
+    """Object keys with traversal components are not written outside the destination."""
+    bucket.put("ranker/logs/serve/../escape.jsonl", b"x\n")
+    bucket.put("ranker/logs/serve/..\\escape.jsonl", b"x\n")
+    bucket.put("ranker/logs/serve/sub/../../escape.jsonl", b"x\n")
+    bucket.put("ranker/logs/serve/ok.jsonl", b"ok\n")
+    dest = tmp_path / "serve"
+    assert pull(bucket, "logs/serve/", dest) == 1
+    assert (dest / "ok.jsonl").read_bytes() == b"ok\n"
+    assert not (tmp_path / "escape.jsonl").exists()
+
+
+def test_push_refreshes_the_bucket_listing_before_deleting(
+    bucket: Bucket, tmp_path: Path
+) -> None:
+    """A file removed from the bucket is uploaded again before its local copy is deleted."""
+    _write(tmp_path / "a.jsonl", "a\n")
+    shipper = Shipper(bucket, tmp_path, "logs/serve/", "*.jsonl", delete=True)
+    assert shipper.push().uploaded == 1
+    _write(tmp_path / "a.jsonl", "a2\n")
+    bucket.delete("ranker/logs/serve/a.jsonl")
+    second = shipper.push()
+    assert (second.uploaded, second.deleted) == (1, 1)
+    assert bucket.get("ranker/logs/serve/a.jsonl") == b"a2\n"
 
 
 def test_a_stopped_loop_makes_a_last_pass(bucket: Bucket, tmp_path: Path) -> None:

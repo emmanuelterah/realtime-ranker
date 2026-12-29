@@ -81,7 +81,6 @@ class Shipper:
         self._pattern = pattern
         self._delete = delete
         self.stream = to.strip("/").replace("/", "_") or "root"
-        self._shipped: set[str] | None = None
 
     def key(self, path: Path) -> str:
         """The bucket key of the local file ``path``."""
@@ -107,20 +106,20 @@ class Shipper:
 
     def push(self) -> Shipped:
         """Upload every finished file not yet shipped; a failed upload is retried on the
-        next pass."""
-        if self._shipped is None:
-            self._shipped = set(self._bucket.listing(self._to))
+        next pass. The bucket listing is refreshed each pass so a file removed from the
+        bucket is uploaded again before it is deleted locally."""
+        shipped = set(self._bucket.listing(self._to))
         result = Shipped()
         for path in finished(self._dir, self._pattern):
             key = self.key(path)
-            if key not in self._shipped:
+            if key not in shipped:
                 try:
                     self._upload(path, key)
                 except Exception:  # pylint: disable=broad-exception-caught
                     result.failed += 1
                     get_logger().exception("ship failed", extra={"fields": {"key": key}})
                     continue
-                self._shipped.add(key)
+                shipped.add(key)
                 result.uploaded += 1
             if self._delete:
                 path.unlink()
@@ -136,15 +135,41 @@ class Shipper:
             SHIP_SUCCESS.labels(self.stream).set(time.time())
 
 
+def _relative_key(key: str, base: str) -> Path | None:
+    """The safe relative path of ``key`` under ``base``, or ``None`` if it would escape."""
+    if not key.startswith(base):
+        return None
+    relative = key[len(base) :]
+    if not relative or relative.startswith("/") or "\\" in relative:
+        return None
+    parts = relative.split("/")
+    if any(not part or part in (".", "..") or ":" in part or "\x00" in part for part in parts):
+        return None
+    return Path(*parts)
+
+
 def pull(bucket: Bucket, source: str, directory: Path, since: datetime | None = None) -> int:
     """Download each object under ``source`` modified at or after ``since`` that is
-    missing from ``directory`` or differs in size; the number downloaded."""
+    missing from ``directory`` or differs in size; the number downloaded. Keys that would
+    escape ``directory`` are skipped."""
     downloaded = 0
     base = f"{bucket.prefix}{source}"
+    root = directory.resolve()
     for key, (size, modified) in sorted(bucket.listing(source).items()):
         if since is not None and modified < since:
             continue
-        dest = directory / key.removeprefix(base)
+        relative = _relative_key(key, base)
+        if relative is None:
+            get_logger().warning(
+                "skipping unsafe object key", extra={"fields": {"key": key}}
+            )
+            continue
+        dest = (directory / relative).resolve()
+        if root not in dest.parents:
+            get_logger().warning(
+                "skipping object key outside destination", extra={"fields": {"key": key}}
+            )
+            continue
         if dest.is_file() and dest.stat().st_size == size:
             continue
         dest.parent.mkdir(parents=True, exist_ok=True)
