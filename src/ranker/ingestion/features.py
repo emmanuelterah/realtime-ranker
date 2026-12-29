@@ -32,6 +32,7 @@ from prometheus_client import start_http_server
 from redis.exceptions import (
     ClusterDownError,
     MasterDownError,
+    ReadOnlyError,
     TryAgainError,
 )
 from redis.exceptions import (
@@ -70,6 +71,7 @@ TRANSIENT = (
     ClusterDownError,
     TryAgainError,
     MasterDownError,
+    ReadOnlyError,
 )
 
 
@@ -131,11 +133,24 @@ def parquet_events(source: str | list[str], batch: int = BATCH) -> Iterator[list
         ]
 
 
+def bootstrap_decision(store_empty: bool, state: str | None) -> str:
+    """What to do with a requested bootstrap: ``"fresh"`` for an empty store with no
+    marker, ``"resume"`` after a crash left the marker running, and ``"skip"`` when a
+    bootstrap already finished or a non-empty legacy store has no marker."""
+    if state == "running":
+        return "resume"
+    if state == "done":
+        return "skip"
+    return "fresh" if store_empty else "skip"
+
+
 async def bootstrap(
     store: RedisFeatureStore, batches: Iterable[list[dict[str, Any]]]
 ) -> WriterStats:
     """Load event batches into the store, setting its reference instant from the first
-    event."""
+    event. The bootstrap marker stays ``"running"`` until every batch is applied, so a
+    crash mid-fill resumes with the store's dedupe instead of skipping the fill."""
+    await store.set_bootstrap_state("running")
     stats = WriterStats()
     for events in batches:
         if store.ref is None:
@@ -144,6 +159,7 @@ async def bootstrap(
         stats.received += len(events)
         stats.applied += applied
         stats.duplicates += len(events) - applied
+    await store.set_bootstrap_state("done")
     return stats
 
 
@@ -266,12 +282,32 @@ class FeatureWriter:
         if self._store.ref is None:
             first = min(e["ts"] for e in events)
             await self._call("init", lambda: self._store.init_ref(first))
-        applied = await self._call("write", lambda: self._store.apply_many(events))
+        applied_flags = await self._apply(events)
+        applied = sum(applied_flags)
         self.stats.applied += applied
         self.stats.duplicates += len(events) - applied
         WRITER_EVENTS.labels("applied").inc(applied)
         WRITER_EVENTS.labels("duplicate").inc(len(events) - applied)
-        self._track(events)
+        self._track([event for event, new in zip(events, applied_flags, strict=True) if new])
+
+    async def _apply(self, events: list[dict[str, Any]]) -> list[bool]:
+        """Apply ``events`` and return whether each was newly applied. Stores without
+        ``apply_many_applied`` are applied one event at a time so duplicates in a batch
+        still yield exact per-event flags."""
+        applied_many = getattr(self._store, "apply_many_applied", None)
+        if callable(applied_many):
+            return await self._call("write", lambda: applied_many(events))
+        flags: list[bool] = []
+        for event in events:
+            batch = [event]
+
+            async def apply_one(batch: list[dict[str, Any]] = batch) -> int:
+                """Apply this event alone."""
+                return await self._store.apply_many(batch)
+
+            count = await self._call("write", apply_one)
+            flags.append(count == 1)
+        return flags
 
     def _track(self, events: list[dict[str, Any]]) -> None:
         """Pass events to the outcome tracker; a tracker error never stops the writer."""
@@ -329,11 +365,13 @@ def build_parser(cfg: Settings) -> argparse.ArgumentParser:
     return parser
 
 
-def kafka_start(*, from_beginning: bool, store_empty: bool) -> str | None:
-    """``"beginning"`` when the topic must be replayed: asked for, or the store was empty,
-    whether or not a bootstrap filled it since; ``None`` to resume from the group's committed
+def kafka_start(
+    *, from_beginning: bool, store_empty: bool, bootstrap_resuming: bool = False
+) -> str | None:
+    """``"beginning"`` when the topic must be replayed: asked for, the store was empty, or a
+    bootstrap is resuming after a crash; ``None`` to resume from the group's committed
     offsets."""
-    if from_beginning or store_empty:
+    if from_beginning or store_empty or bootstrap_resuming:
         return "beginning"
     return None
 
@@ -391,16 +429,22 @@ async def run(args: argparse.Namespace) -> WriterStats:
     )
     try:
         store_empty = await store.load_ref() is None
-        loaded = await fill(store, args) if store_empty else None
+        decision = bootstrap_decision(store_empty, await store.bootstrap_state())
+        resuming = decision == "resume"
+        loaded = await fill(store, args) if decision != "skip" else None
         if loaded is not None:
             print(f"bootstrap: {loaded.applied} applied, {loaded.duplicates} already present")
         elif args.bootstrap or args.bootstrap_bucket:
-            print("bootstrap skipped: the store is not empty")
+            print("bootstrap skipped: the store is already bootstrapped or not empty")
         source: Source
         if args.mode == "file":
             source = FileSource(args.input)
         else:
-            start = kafka_start(from_beginning=args.from_beginning, store_empty=store_empty)
+            start = kafka_start(
+                from_beginning=args.from_beginning,
+                store_empty=store_empty,
+                bootstrap_resuming=resuming,
+            )
             if start and not args.from_beginning:
                 get_logger().info("feature store is empty; replaying the topic from the start")
             source = KafkaSource.connect(args.bootstrap_servers, args.topic, args.group, start)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,15 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 from helpers import impression, outcome, snapshot_from_events
 from ranker.common.metrics import FEATURE_STORE_MAXMEMORY, FEATURE_STORE_MEMORY
-from ranker.ingestion.features import FeatureWriter, Recovery, kafka_start, snapshot_events
+from ranker.ingestion.features import (
+    FeatureWriter,
+    Recovery,
+    bootstrap,
+    bootstrap_decision,
+    kafka_start,
+    snapshot_events,
+)
+from ranker.ingestion.outcome_tracker import OutcomeTracker
 from ranker.ingestion.sources import FileSource
 from ranker.ingestion.validate import Validator
 from ranker.online.store import MemoryFeatureStore
@@ -30,10 +39,11 @@ class FakeStore:
     """The writer-facing part of ``RedisFeatureStore`` over a ``MemoryFeatureStore``."""
 
     def __init__(self) -> None:
-        """Start with no reference instant and no heartbeats."""
+        """Start with no reference instant, no bootstrap marker and no heartbeats."""
         self.ref: float | None = None
         self.memory: MemoryFeatureStore | None = None
         self.beats: list[float] = []
+        self.bootstrap: str | None = None
 
     async def init_ref(self, default: Any) -> float:
         """Set the reference once."""
@@ -43,10 +53,23 @@ class FakeStore:
         assert self.ref is not None
         return self.ref
 
+    async def bootstrap_state(self) -> str | None:
+        """The bootstrap marker."""
+        return self.bootstrap
+
+    async def set_bootstrap_state(self, state: str) -> None:
+        """Set the bootstrap marker."""
+        self.bootstrap = state
+
     async def apply_many(self, events: Iterable[Mapping[str, Any]]) -> int:
         """Apply events; the number that were new."""
         assert self.memory is not None
         return self.memory.apply_all(events)
+
+    async def apply_many_applied(self, events: Iterable[Mapping[str, Any]]) -> list[bool]:
+        """Apply events; whether each was new."""
+        assert self.memory is not None
+        return self.memory.apply_many_applied(events)
 
     async def heartbeat(self, at: float) -> None:
         """Record a heartbeat."""
@@ -75,6 +98,19 @@ class FlakyStore(FakeStore):
             self.failures -= 1
             raise RedisConnectionError("primary down")
         return await super().apply_many(events)
+
+    async def apply_many_applied(self, events: Iterable[Mapping[str, Any]]) -> list[bool]:
+        """Raise while failures remain, then apply."""
+        if self.failures:
+            self.failures -= 1
+            raise RedisConnectionError("primary down")
+        return await super().apply_many_applied(events)
+
+
+class LegacyStore(FakeStore):
+    """A store that only implements the legacy int-returning ``apply_many``."""
+
+    apply_many_applied = None  # type: ignore[assignment]
 
 
 class FailoverStore(FakeStore):
@@ -216,14 +252,89 @@ def test_a_file_source_rewinds_to_its_start_line(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("from_beginning", "store_empty", "expected"),
-    [(False, False, None), (False, True, "beginning"), (True, False, "beginning")],
+    ("from_beginning", "store_empty", "resuming", "expected"),
+    [
+        (False, False, False, None),
+        (False, True, False, "beginning"),
+        (True, False, False, "beginning"),
+        (False, False, True, "beginning"),
+    ],
 )
 def test_kafka_start_replays_into_an_empty_store(
-    from_beginning: bool, store_empty: bool, expected: str | None
+    from_beginning: bool, store_empty: bool, resuming: bool, expected: str | None
 ) -> None:
-    """The topic is replayed when asked, or when the store was empty at start."""
-    assert kafka_start(from_beginning=from_beginning, store_empty=store_empty) == expected
+    """The topic is replayed when asked, when the store was empty, or when resuming."""
+    assert (
+        kafka_start(
+            from_beginning=from_beginning, store_empty=store_empty, bootstrap_resuming=resuming
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("store_empty", "state", "expected"),
+    [
+        (True, None, "fresh"),
+        (True, "running", "resume"),
+        (True, "done", "skip"),
+        (False, None, "skip"),
+        (False, "running", "resume"),
+        (False, "done", "skip"),
+    ],
+)
+def test_bootstrap_decision_handles_fresh_resume_and_legacy_stores(
+    store_empty: bool, state: str | None, expected: str
+) -> None:
+    """Only an empty store or an interrupted bootstrap is filled."""
+    assert bootstrap_decision(store_empty, state) == expected
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_resumes_after_a_crash_without_double_counting() -> None:
+    """The marker stays running until every batch lands; a restart dedupes the overlap."""
+    store = FakeStore()
+    stamped = [{**e, "ts": datetime.fromisoformat(e["ts"])} for e in EVENTS]
+
+    def crashing() -> Iterable[list[dict[str, Any]]]:
+        """Yield one batch, then fail midway through the snapshot."""
+        yield stamped[:2]
+        raise RuntimeError("snapshot read failed")
+
+    with pytest.raises(RuntimeError):
+        await bootstrap(store, crashing())  # type: ignore[arg-type]
+    assert store.bootstrap == "running"
+    stats = await bootstrap(store, [stamped])  # type: ignore[arg-type]
+    assert store.bootstrap == "done"
+    assert (stats.applied, stats.duplicates) == (2, 2)
+
+
+@pytest.mark.asyncio
+async def test_writer_tracks_only_newly_applied_events(tmp_path: Path) -> None:
+    """A redelivered impression is not counted twice by the outcome tracker."""
+    path = tmp_path / "events.jsonl"
+    _write(path, [EVENTS[0], EVENTS[1], EVENTS[0]])
+    tracker = OutcomeTracker(60, 60)
+    store = FakeStore()
+    stats = await FeatureWriter(FileSource(path), store, Validator(), tracker=tracker).run()  # type: ignore[arg-type]
+    assert (stats.applied, stats.duplicates) == (2, 1)
+    assert tracker.counts[("unknown", "impression", "shown")] == 1
+    assert tracker.counts[("unknown", "list", "shown")] == 1
+    assert tracker.counts[("unknown", "list", "clicked")] == 1
+
+
+@pytest.mark.asyncio
+async def test_writer_legacy_store_fallback_gets_exact_per_event_flags(tmp_path: Path) -> None:
+    """Without ``apply_many_applied``, events are applied one by one to find duplicates."""
+    path = tmp_path / "events.jsonl"
+    _write(path, [EVENTS[0], EVENTS[1], EVENTS[0]])
+    tracker = OutcomeTracker(60, 60)
+    store = LegacyStore()
+    stats = await FeatureWriter(FileSource(path), store, Validator(), tracker=tracker).run()  # type: ignore[arg-type]
+    assert (stats.applied, stats.duplicates) == (2, 1)
+    assert tracker.counts[("unknown", "impression", "shown")] == 1
+    assert tracker.counts[("unknown", "list", "shown")] == 1
+    assert tracker.counts[("unknown", "list", "clicked")] == 1
 
 
 def test_snapshot_events_are_complete_and_ordered(tmp_path: Path) -> None:
