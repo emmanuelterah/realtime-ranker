@@ -104,6 +104,13 @@ def test_redelivered_events_are_ignored() -> None:
     np.testing.assert_array_equal(before, _rows(store.view(AS_OF), ()))
 
 
+def test_apply_many_applied_reports_each_event() -> None:
+    """Each event's flag says whether that event was newly applied."""
+    store = MemoryFeatureStore(T0)
+    assert store.apply_many_applied([EVENTS[0], EVENTS[1], EVENTS[0]]) == [True, True, False]
+    assert store.apply_all(EVENTS[:2]) == 0
+
+
 def test_history_is_most_recent_first_and_capped() -> None:
     """History keeps the newest positives, newest first, ties broken by event id."""
     store = MemoryFeatureStore(T0, history_len=3)

@@ -127,9 +127,9 @@ async def _writer_run(
     )
     writer = FeatureWriter(FileSource(path), store, Validator(), batch_size=200, heartbeat_s=1.0)
     slowest = 0.0
-    apply_many = store.apply_many
+    apply_many = store.apply_many_applied
 
-    async def timed(batch: Any) -> int:
+    async def timed(batch: Any) -> list[bool]:
         """Apply ``batch``, recording the longest call."""
         nonlocal slowest
         start = time.monotonic()
@@ -138,7 +138,7 @@ async def _writer_run(
         finally:
             slowest = max(slowest, time.monotonic() - start)
 
-    store.apply_many = timed  # type: ignore[method-assign]
+    store.apply_many_applied = timed  # type: ignore[method-assign]
     task = asyncio.create_task(writer.run())
     while writer.stats.applied < EVENTS // 3 and not task.done():
         await asyncio.sleep(0.05)

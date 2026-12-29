@@ -229,9 +229,13 @@ class MemoryFeatureStore:
             record.last = max(record.last, update.ts)
         return True
 
+    def apply_many_applied(self, events: Iterable[Mapping[str, Any]]) -> list[bool]:
+        """Apply events in order; whether each event was newly applied."""
+        return [self.apply(e) for e in events]
+
     def apply_all(self, events: Iterable[Mapping[str, Any]]) -> int:
         """Apply events in order; the number that were new."""
-        return sum(self.apply(e) for e in events)
+        return sum(self.apply_many_applied(events))
 
     def user(self, user_id: str) -> UserFeatures | None:
         """The user's online features; ``None`` if they have no positive events."""

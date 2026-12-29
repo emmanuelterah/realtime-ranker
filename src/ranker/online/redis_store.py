@@ -141,6 +141,17 @@ class RedisFeatureStore:
         assert ref is not None
         return ref
 
+    async def bootstrap_state(self) -> str | None:
+        """The bootstrap marker (``"running"`` or ``"done"``), or ``None`` if absent."""
+        value = await self._client.get(self._key("bootstrap"))
+        return None if value is None else _text(value)
+
+    async def set_bootstrap_state(self, state: str) -> None:
+        """Set the bootstrap marker to ``"running"`` or ``"done"``."""
+        if state not in ("running", "done"):
+            raise ValueError("bootstrap state must be running or done")
+        await self._client.set(self._key("bootstrap"), state)
+
     async def load_ref(self) -> float | None:
         """Load the reference instant and shard count; ``None`` if no writer has initialized
         the store. Raises ``StoreLayoutError`` for a store with no shard count, which an
@@ -167,6 +178,11 @@ class RedisFeatureStore:
     async def apply_many(self, events: Iterable[Mapping[str, Any]]) -> int:
         """Apply events in one pipeline; the number that were new. Requires ``init_ref``.
         Reloads the scripts and retries once if a node has lost them."""
+        return sum(await self.apply_many_applied(events))
+
+    async def apply_many_applied(self, events: Iterable[Mapping[str, Any]]) -> list[bool]:
+        """Apply events in one pipeline; whether each event was newly applied. Requires
+        ``init_ref``. Reloads the scripts and retries once if a node has lost them."""
         events = list(events)
         try:
             return await self._apply(events)
@@ -174,13 +190,13 @@ class RedisFeatureStore:
             self._shas = None
             return await self._apply(events)
 
-    async def _apply(self, events: list[Mapping[str, Any]]) -> int:
+    async def _apply(self, events: list[Mapping[str, Any]]) -> list[bool]:
         """One pipeline of item updates, and user updates for positive events."""
         if self.ref is None or self.shards is None:
             raise RuntimeError("init_ref must run before writes")
         item_sha, user_sha = await self._scripts()
         pipe = self._client.pipeline(transaction=False)
-        items: list[int] = []
+        spans: list[tuple[int, int | None]] = []
         queued = 0
         for event in events:
             u = event_update(event, self.ref)
@@ -194,9 +210,10 @@ class RedisFeatureStore:
             args: list[Any] = [self._dedupe_ttl, u.item_id, repr(u.ts)]
             for _, field, delta in u.counters:
                 args += [field, repr(delta)]
-            items.append(queued)
+            item_index = queued
             pipe.evalsha(item_sha, len(keys), *keys, *args)
             queued += 1
+            user_index = None
             if u.positive:
                 user_keys = [
                     self._user_key(u.user_id, "seen", u.event_id),
@@ -204,14 +221,19 @@ class RedisFeatureStore:
                     self._user_key(u.user_id, "a"),
                 ]
                 member = f"{u.event_id}{SEP}{u.item_id}"
+                user_index = queued
                 pipe.evalsha(
                     user_sha, 3, *user_keys, self._dedupe_ttl, member, repr(u.ts), self.history_len
                 )
                 queued += 1
-        if not items:
-            return 0
+            spans.append((item_index, user_index))
+        if not spans:
+            return []
         replies = await pipe.execute()
-        return sum(int(replies[n]) for n in items)
+        return [
+            int(replies[item]) == 1 or (user is not None and int(replies[user]) == 1)
+            for item, user in spans
+        ]
 
     async def close(self) -> None:
         """Close the connection pool."""
@@ -224,6 +246,9 @@ class RedisFeatureStore:
             return None
         try:
             result = await asyncio.wait_for(factory(), timeout=self._timeout)
+        except asyncio.CancelledError:
+            self.breaker.release()
+            raise
         except Exception as exc:  # pylint: disable=broad-exception-caught
             self.breaker.record_failure()
             FEATURE_ERRORS.labels(op, type(exc).__name__).inc()
