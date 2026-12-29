@@ -95,7 +95,11 @@ class Plan:
             raise ValueError(f"metric must be one of {sorted(METRICS)}")
         if self.method not in ("fixed", "sequential"):
             raise ValueError("method must be fixed or sequential")
-        if not 0 < self.share < 1 or not 0 < self.share + self.control <= 1:
+        if not 0 < self.share < 1:
+            raise ValueError("share must be in (0, 1)")
+        if not 0 <= self.control_share < 1:
+            raise ValueError("control_share must be in [0, 1)")
+        if self.share + self.control > 1:
             raise ValueError("share and control share must be in (0, 1) together")
         if self.margin <= 0 or self.min_lists < 1:
             raise ValueError("margin and min_lists must be positive")
@@ -144,9 +148,12 @@ def srm_p_value(candidate: int, control: int, share: float, control_share: float
 
 def bounds(plan: Plan, value: float | None, se: float) -> tuple[float, float] | None:
     """The plan's bounds on candidate - control: the 95% interval for a fixed plan, the
-    confidence sequence for a sequential one; ``None`` without an estimate."""
-    if value is None or se <= 0:
+    confidence sequence for a sequential one; ``None`` without an estimate. A zero
+    standard error is a known difference, so its bounds are the estimate itself."""
+    if value is None:
         return None
+    if not se > 0:
+        return value, value
     half = Z95 * se if plan.method == "fixed" else radius(se, plan.rho)
     return value - half, value + half
 

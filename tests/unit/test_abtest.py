@@ -11,7 +11,15 @@ import pytest
 
 from helpers import impression, outcome
 from ranker.common.canary import CANDIDATE, CONTROL, CanarySpec, Experiments, arm_of
-from ranker.offline.abtest import Plan, analyse, decide, load_plan, required_lists, srm_p_value
+from ranker.offline.abtest import (
+    Plan,
+    analyse,
+    bounds,
+    decide,
+    load_plan,
+    required_lists,
+    srm_p_value,
+)
 from ranker.offline.outcomes import Windows, read_serve_log
 from ranker.offline.sequential import radius, sequential_size, tightest
 
@@ -84,6 +92,71 @@ def test_decide_follows_the_plan() -> None:
     assert decide(plan, 0.5, 1_000, ok)[0] == "promote"
     assert decide(plan, 0.5, 1_000, (-0.02, 0.02))[0] == "stop"
     assert "better" in decide(plan, 0.5, 1_000, (0.05, 0.15))[1]
+
+
+def test_plan_rejects_negative_or_conflicting_control_shares() -> None:
+    """A control share must be in [0, 1) and leave room for the candidate share."""
+    for share, control in [
+        (0.5, -0.1),
+        (0.5, 1.0),
+        (0.5, 0.6),
+        (0.5, float("nan")),
+        (0.0, 0.0),
+        (1.0, 0.0),
+    ]:
+        with pytest.raises(ValueError):
+            Plan("exp", share, "list_click_rate", 0.01, 100, control_share=control)
+    Plan("exp", 0.25, "list_click_rate", 0.01, 100, control_share=0.5)
+
+
+def test_zero_variance_decides_at_the_planned_size() -> None:
+    """A known difference has bounds equal to the estimate, so the plan still decides."""
+    plan = Plan("exp", 0.5, "list_click_rate", 0.01, 100)
+    assert bounds(plan, 0.0, 0.0) == (0.0, 0.0)
+    assert bounds(plan, None, 0.0) is None
+    assert decide(plan, 0.5, 100, bounds(plan, 0.0, 0.0))[0] == "promote"
+    sequential = Plan("exp", 0.5, "list_click_rate", 0.01, 100, "sequential", 1_000, 50.0)
+    assert bounds(sequential, -0.02, 0.0) == (-0.02, -0.02)
+    assert decide(sequential, 0.5, 100, bounds(sequential, -0.02, 0.0))[0] == "stop"
+
+
+def test_analysis_decides_when_both_arms_have_zero_variance(tmp_path: Path) -> None:
+    """Every list in both arms clicking gives a zero standard error, not a wait."""
+    start = datetime(2026, 5, 1, tzinfo=UTC)
+    events, log = [], []
+    for i in range(200):
+        user, request = f"u{i}", f"r{i}"
+        arm = arm_of("exp", 0.5, user)
+        version = "v2" if arm == CANDIDATE else "v1"
+        ts = start + timedelta(minutes=i)
+        iso = ts.isoformat().replace("+00:00", "Z")
+        events.append(
+            {**impression(f"i{i}", user, f"item{i}", iso, request), "model_version": version}
+        )
+        log.append(
+            {
+                "ts": ts.isoformat(),
+                "msg": "recommend",
+                "request_id": request,
+                "user_hash": user,
+                "model_version": version,
+                "experiment": "exp",
+                "arm": arm,
+                "bucket": "ranked",
+                "items": [[f"item{i}", 0.5]],
+            }
+        )
+        click_at = (ts + timedelta(seconds=10)).isoformat().replace("+00:00", "Z")
+        events.append(outcome(f"o{i}", "view", user, f"item{i}", click_at))
+    events.append(outcome("late", "view", "nobody", "none", "2026-05-05T00:00:00Z"))
+    events_path = tmp_path / "events.jsonl"
+    events_path.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+    log_path = tmp_path / "api.jsonl"
+    log_path.write_text("\n".join(json.dumps(r) for r in log) + "\n", encoding="utf-8")
+    plan = Plan("exp", 0.5, "list_click_rate", 0.05, 100)
+    result = analyse(str(events_path), read_serve_log([log_path]), plan, WINDOWS)
+    assert result["bounds"]["low"] == result["bounds"]["high"] == 0.0
+    assert result["decision"] == "promote"
 
 
 def test_a_sequential_plan_decides_early_or_at_its_maximum() -> None:
