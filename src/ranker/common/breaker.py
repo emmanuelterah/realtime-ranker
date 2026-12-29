@@ -71,6 +71,10 @@ class CircuitBreaker:
             if self.state is not BreakerState.OPEN:
                 self._transition(BreakerState.OPEN)
 
+    def release(self) -> None:
+        """Release a half-open probe slot without recording success or failure."""
+        self._probe_in_flight = False
+
     def _transition(self, state: BreakerState) -> None:
         """Change state, logging the transition and updating the gauge."""
         previous, self.state = self.state, state

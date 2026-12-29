@@ -94,6 +94,9 @@ class RedisCache:
             return None
         try:
             result = await asyncio.wait_for(coro_factory(), timeout=self._timeout)
+        except asyncio.CancelledError:
+            self.breaker.release()
+            raise
         except Exception as exc:  # pylint: disable=broad-exception-caught
             self.breaker.record_failure()
             CACHE_ERRORS.labels(op, type(exc).__name__).inc()
