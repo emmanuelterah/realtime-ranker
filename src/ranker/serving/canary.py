@@ -29,7 +29,7 @@ from ranker.common.canary import CANDIDATE, CanaryError, CanarySpec, Experiments
 from ranker.common.logging import get_logger
 from ranker.common.metrics import CANARY_CHANGES, CANARY_INFO
 from ranker.serving.pipeline import RankingPipeline
-from ranker.serving.reload import missing, smoke_test, versions
+from ranker.serving.reload import artifact_identity, missing, smoke_test, versions
 
 # Checks a promotion may wait for hot reload before the experiments stop anyway.
 PROMOTION_CHECKS = 10
@@ -48,8 +48,8 @@ def served_by(control: RankingPipeline, experiment: CanarySpec) -> bool:
     """True if ``experiment`` sets no parameters and ``control`` serves all its versions."""
     if experiment.params:
         return False
-    have = versions(control)
-    return all(have[COMPONENT[kind]] == v for kind, v in experiment.versions.items())
+    have = artifact_identity(control)
+    return all(have.get(kind) == version for kind, version in experiment.versions.items())
 
 
 @dataclass
@@ -89,13 +89,22 @@ class Canary:
 
 
 def candidate_problem(
-    control: RankingPipeline, candidate: RankingPipeline, sets_params: bool
+    control: RankingPipeline,
+    candidate: RankingPipeline,
+    pins: Mapping[str, str],
+    sets_params: bool,
 ) -> str | None:
     """Why ``candidate`` must not serve an arm beside ``control``; ``None`` if it may."""
     lacking = missing(control, candidate)
     if lacking:
         return f"candidate lacks {', '.join(lacking)}"
-    if not sets_params and versions(candidate) == versions(control):
+    served = artifact_identity(candidate)
+    unserved = [
+        f"{kind} {version}" for kind, version in pins.items() if served.get(kind) != version
+    ]
+    if unserved:
+        return f"candidate does not serve pinned {', '.join(unserved)}"
+    if not sets_params and artifact_identity(candidate) == artifact_identity(control):
         return "candidate serves the same versions as control"
     return smoke_test(candidate)
 
@@ -155,7 +164,12 @@ class CanaryController:
         """Check forever; cancelled at shutdown."""
         while True:
             await asyncio.sleep(self._interval_s)
-            await self.check()
+            try:
+                await self.check()
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                self.last_result, self.last_error = "failed", repr(exc)
+                CANARY_CHANGES.labels("failed").inc()
+                get_logger().exception("canary check failed")
 
     async def check(self) -> str:
         """Act on a spec change seen by the previous check too. Returns ``idle``,
@@ -168,7 +182,10 @@ class CanaryController:
             self._pending = (raw,)
             return "pending"
         self._pending = None
-        return await asyncio.to_thread(self._act, raw)
+        result = await asyncio.to_thread(self._act, raw)
+        if result == "failed":
+            self._pending = (raw,)
+        return result
 
     def _act(self, raw: str | None) -> str:
         """Start, update or stop the experiments for the spec text ``raw``."""
@@ -181,12 +198,16 @@ class CanaryController:
         if self._promoting(spec):
             return "promoting"
         self._promotion_checks = 0
-        self._acted = raw
         if error is not None:
+            self._acted = raw
             return self._stop("rejected", error)
         if spec is None:
+            self._acted = raw
             return self._stop("stopped", None) if self.canary else "idle"
-        return self._start(spec)
+        result = self._start(spec)
+        if result != "failed":
+            self._acted = raw
+        return result
 
     def _start(self, spec: Experiments) -> str:
         """Build, check and serve a pipeline for every variant of ``spec``."""
@@ -199,7 +220,7 @@ class CanaryController:
             pins, params = spec.overrides(variant)
             try:
                 candidate = self._build(pins, params, cache)
-                problem = candidate_problem(control, candidate, bool(params))
+                problem = candidate_problem(control, candidate, pins, bool(params))
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 return self._stop("failed", f"{'+'.join(variant)}: {exc!r}")
             if problem is not None:

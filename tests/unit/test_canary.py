@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 from pathlib import Path
@@ -24,7 +25,7 @@ from ranker.common.canary import (
 )
 from ranker.common.config import Settings
 from ranker.serving.app import build_pipeline, build_variant, create_app, promoted
-from ranker.serving.canary import Canary, CanaryController
+from ranker.serving.canary import Canary, CanaryController, served_by
 from ranker.serving.reload import versions
 from ranker.sync.canary import LocalTarget, promote, start, stop
 
@@ -103,6 +104,16 @@ def test_experiments_reject_bad_names_shares_pins_and_params() -> None:
     ):
         with pytest.raises(CanaryError):
             CanarySpec(name, share, pins, params)
+    for pins in (
+        {"retrieval": "t1", "als": "a1"},
+        {"ranker": "r1", "ranker_als": "ra1"},
+        {"retrieval": "t1", "ranker_als": "ra1"},
+        {"als": "a1", "ranker": "r1"},
+    ):
+        with pytest.raises(CanaryError, match="both candidate sources"):
+            CanarySpec("x", 0.1, pins)
+    CanarySpec("x", 0.1, {"retrieval": "t1", "ranker": "r1"})
+    CanarySpec("x", 0.1, {"als": "a1", "ranker_als": "ra1"})
     with pytest.raises(CanaryError):
         CanarySpec.from_json({"name": "x", "versions": {"ranker": "r"}})
     with pytest.raises(CanaryError):
@@ -125,6 +136,13 @@ def test_specs_refuse_layers_that_change_the_same_thing() -> None:
         )
     with pytest.raises(CanaryError, match="no control"):
         Experiments((a, CanarySpec("b", 0.9, {"ranker": "r2"}, layer="a")))
+    with pytest.raises(CanaryError, match="different candidate sources"):
+        Experiments(
+            (
+                CanarySpec("tt", 0.1, {"ranker": "r1"}, layer="tt"),
+                CanarySpec("als", 0.1, {"ranker_als": "ra1"}, layer="als"),
+            )
+        )
     with pytest.raises(CanaryError, match="unique"):
         Experiments((a, CanarySpec("a", 0.1, params={"retrieval_candidates": 50})))
     many = tuple(
@@ -236,6 +254,67 @@ async def test_controller_starts_updates_and_stops_the_experiments(cfg: Settings
     assert REGISTRY.get_sample_value("ranker_canary_info", labels) is None
 
 
+@pytest.mark.asyncio
+async def test_a_transient_canary_failure_is_retried(cfg: Settings) -> None:
+    """A failed build is not cached as acted; the next check retries the same spec."""
+    _stage(cfg.ranker_dir, "ranker-test-7")
+    holder = PipelineHolder(build_pipeline(cfg))
+    installed = _Installed()
+    attempts = 0
+
+    def build(pins: object, params: object, cache: dict[object, object]) -> object:
+        """Fail once, then build the variant."""
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("transient")
+        return build_variant(cfg, pins, params, cache)  # type: ignore[arg-type]
+
+    controller = CanaryController(
+        cfg.canary_path,
+        build,  # type: ignore[arg-type]
+        lambda: holder.pipeline,
+        installed.install,
+        interval_s=1,
+        promoted=lambda spec: promoted(cfg, spec),
+    )
+    write_spec(cfg.canary_path, _one("exp", 0.3, versions={"ranker": "ranker-test-7"}))
+    assert await controller.check() == "pending"
+    assert await controller.check() == "failed"
+    assert await controller.check() == "started"
+    assert installed.canary is not None
+
+
+@pytest.mark.asyncio
+async def test_the_canary_loop_survives_a_check_exception(
+    cfg: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unexpected exception in one check is recorded and the loop keeps polling."""
+    controller, _ = _controller(cfg)
+    controller._interval_s = 0.01
+    calls = 0
+    original = controller.check
+
+    async def flaky() -> str:
+        """Raise on the first check, then check normally."""
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("boom")
+        return await original()
+
+    monkeypatch.setattr(controller, "check", flaky)
+    controller.start()
+    try:
+        for _ in range(100):
+            if calls >= 2:
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        await controller.close()
+    assert calls >= 2
+
+
 def test_controller_refuses_missing_identical_and_malformed_candidates(cfg: Settings) -> None:
     """An absent version, the control's own versions, or a bad spec serve no experiment."""
     controller, installed = _controller(cfg)
@@ -307,6 +386,71 @@ def test_local_start_promote_and_stop(cfg: Settings) -> None:
     assert read_spec(cfg.canary_path) is None
     with pytest.raises(CanaryError):
         promote(target)
+
+
+def test_pinned_retrievers_fail_closed_and_select_the_pinned_source(
+    cfg: Settings, als_dir: Path, ranker_als_dir: Path
+) -> None:
+    """A missing pinned retriever never falls back to another source at LATEST; a ranker
+    pin selects its candidate source at LATEST; no pin keeps configured-then-fallback."""
+    both = cfg.model_copy(update={"als_dir": als_dir, "als_ranker_dir": ranker_als_dir})
+    assert build_variant(both, {"retrieval": "missing"}, {}, {}).retriever is None
+    assert build_variant(both, {"als": "missing"}, {}, {}).retriever is None
+    configured = build_variant(both, {}, {}, {})
+    assert configured.retriever is not None and configured.retriever.name == "two_tower"
+    selected = build_variant(both, {"ranker_als": "ranker-als-test"}, {}, {})
+    assert selected.retriever is not None and selected.retriever.name == "als"
+    assert selected.ranker is not None and selected.ranker.version == "ranker-als-test"
+
+
+def test_controller_fails_closed_on_unserved_pins_even_with_params(
+    cfg: Settings, als_dir: Path, ranker_als_dir: Path, tmp_path: Path
+) -> None:
+    """A pinned retriever that fails does not fall back to the other source, and parameters
+    do not let a missing pinned ranker pass."""
+    both = cfg.model_copy(update={"als_dir": als_dir, "als_ranker_dir": ranker_als_dir})
+    controller, installed = _controller(both)
+    write_spec(both.canary_path, _one("exp", 0.2, versions={"retrieval": "missing"}))
+    assert controller.load_now() == "rejected"
+    assert "lacks retrieval" in (controller.last_error or "")
+    assert installed.canary is None
+
+    no_ranker = cfg.model_copy(update={"ranker_dir": tmp_path / "absent-ranker"})
+    controller, installed = _controller(no_ranker)
+    write_spec(
+        no_ranker.canary_path,
+        _one(
+            "exp",
+            0.2,
+            versions={"ranker": "missing"},
+            params={"category_decay": 0.5},
+        ),
+    )
+    assert controller.load_now() == "rejected"
+    assert "does not serve pinned ranker missing" in (controller.last_error or "")
+    assert installed.canary is None
+
+
+def test_served_by_compares_source_specific_artifact_identity(
+    cfg: Settings, als_dir: Path, ranker_als_dir: Path
+) -> None:
+    """A control serving ALS does not count as serving a two-tower ranker pin, even with a
+    matching version string."""
+    als_cfg = cfg.model_copy(
+        update={
+            "candidate_source": "als",
+            "als_dir": als_dir,
+            "als_ranker_dir": ranker_als_dir,
+        }
+    )
+    control = build_pipeline(als_cfg)
+    assert served_by(control, CanarySpec("x", 0.1, {"als": "als-test"}))
+    assert served_by(control, CanarySpec("x", 0.1, {"ranker_als": "ranker-als-test"}))
+    assert not served_by(control, CanarySpec("x", 0.2, {"ranker": "ranker-als-test"}))
+    with_params = CanarySpec(
+        "x", 0.1, {"ranker_als": "ranker-als-test"}, {"category_decay": 0.5}
+    )
+    assert not served_by(control, with_params)
 
 
 @pytest.mark.asyncio
