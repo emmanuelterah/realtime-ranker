@@ -142,6 +142,7 @@ def test_tower_options_are_validated() -> None:
         {"pooling": "attention", "attention_heads": 7},
         {"als_inputs": "user"},
         {"pooling": "interests", "interests": 0},
+        {"pooling": "interests", "hard_negative_start_epoch": 0},
     ):
         with pytest.raises(ValueError):
             replace(CFG, **options)  # type: ignore[arg-type]
@@ -240,7 +241,6 @@ def test_several_interests_give_one_vector_each_and_search_takes_the_best() -> N
 
 
 def test_hard_negatives_are_refused_for_several_interests() -> None:
-    """Mining hard negatives needs one user vector, so interests with mining fail."""
-    cfg = replace(CFG, pooling="interests", hard_negative_start_epoch=0)
+    """Mining hard negatives needs one user vector, so the config rejects it early."""
     with pytest.raises(ValueError, match="hard negatives"):
-        train(_events(), _catalog(), {}, cfg)
+        replace(CFG, pooling="interests", hard_negative_start_epoch=0)

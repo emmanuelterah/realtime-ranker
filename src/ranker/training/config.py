@@ -165,6 +165,11 @@ class TwoTowerConfig:  # pylint: disable=too-many-instance-attributes
             raise ValueError("pooling must be mean, position, attention or interests")
         if self.pooling == "interests" and self.interests < 1:
             raise ValueError("interests must be at least 1")
+        if self.pooling == "interests" and self.hard_negative_start_epoch < self.epochs:
+            raise ValueError(
+                "hard negatives are not mined for several user vectors; "
+                "set hard_negative_start_epoch >= epochs"
+            )
         pooled = self.dim if self.history_space == "item" else self.id_dim
         if self.pooling == "attention" and (
             self.attention_heads < 1 or pooled % self.attention_heads
