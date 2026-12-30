@@ -75,14 +75,44 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, default=str, separators=(",", ":"))
 
 
+_STREAM_ATTR = "_ranker_stdout"
+
+
+class _StdoutHandler(logging.Handler):
+    """Writes formatted records to the stdout bound when they were logged, never closing it.
+
+    The listener writes on a background thread, so resolving ``sys.stdout`` at emit
+    time would send a record queued under one capture (such as pytest's) to whatever
+    stream happens to be current later, including between capture phases. Binding the
+    stream on the logging thread keeps each record on the stream that was active when
+    it was logged; a raw handler makes the stream ownership explicit.
+    """
+
+    def __init__(self) -> None:
+        """Format records as JSON lines."""
+        super().__init__()
+        self.setFormatter(JsonFormatter())
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Write ``record`` to the stdout bound when it was logged as one line."""
+        try:
+            stream = getattr(record, _STREAM_ATTR, sys.stdout)
+            stream.write(self.format(record) + "\n")
+            stream.flush()
+        except Exception:  # pylint: disable=broad-exception-caught
+            self.handleError(record)
+
+
 class _EnqueueHandler(QueueHandler):
     """Queue handler that keeps ``fields`` and ``exc_info`` for the JSON formatter."""
 
     def prepare(self, record: logging.LogRecord) -> logging.LogRecord:
-        """Copy ``record`` with its message merged; formatting happens on the listener thread."""
+        """Copy ``record`` with its message merged and current stdout bound; formatting
+        happens on the listener thread."""
         record = copy.copy(record)
         record.msg = record.getMessage()
         record.args = None
+        setattr(record, _STREAM_ATTR, sys.stdout)
         return record
 
 
@@ -178,8 +208,8 @@ def configure_logging(
 ) -> logging.Logger:
     """Route all logging, uvicorn's included, through a queue to a JSON writer on stdout,
     and to ``segments`` if given."""
-    stream = logging.StreamHandler(sys.stdout)
-    stream.setFormatter(JsonFormatter())
+    reset_logging()
+    stream = _StdoutHandler()
     records: queue.SimpleQueue[logging.LogRecord] = queue.SimpleQueue()
     _WRITER.start(records, stream, *([segments] if segments is not None else []))
 
@@ -199,6 +229,17 @@ def configure_logging(
 def flush_logging() -> None:
     """Write out every queued record."""
     _WRITER.flush()
+
+
+def reset_logging() -> None:
+    """Stop the background writer and remove the queue handler ``configure_logging``
+    installed. The shared stdout stream is left open; calling this at shutdown or
+    between tests releases the listener and its handlers."""
+    _WRITER.stop()
+    root = logging.getLogger()
+    for handler in list(root.handlers):
+        if isinstance(handler, _EnqueueHandler):
+            root.removeHandler(handler)
 
 
 def get_logger(name: str = "ranker") -> logging.Logger:
