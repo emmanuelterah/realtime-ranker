@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import numpy as np
 import pytest
 
 from ranker.common.config import Settings
+from ranker.common.logging import reset_logging
 from ranker.data.build_popularity import build, iter_events
 from ranker.data.synthetic import generate, write_jsonl
 from ranker.ranking.features import FEATURE_NAMES, FeatureState
@@ -20,6 +22,13 @@ from ranker.training.baselines import PopularityModel
 from ranker.training.config import AlsConfig, EvalConfig, RankerConfig, TwoTowerConfig
 from ranker.training.ranker import GroupedRows, build_codes, train_ranker
 from ranker.training.two_tower import to_artifact, train
+
+
+@pytest.fixture(autouse=True)
+def _clean_logging() -> Iterator[None]:
+    """Stop any queued log writer a test started before its captured stdout goes away."""
+    yield
+    reset_logging()
 
 
 @pytest.fixture(name="events_path", scope="session")
