@@ -140,6 +140,17 @@ def generate(
             yield from _request_events(rng, catalog, user, seq, start + timedelta(seconds=offset))
 
 
+def catalog_for(items: int) -> dict[str, dict[str, int]]:
+    """The item metadata matching ``generate(..., items=items)``."""
+    return {f"i_{idx:06d}": {"category_id": idx % CATEGORIES} for idx in range(items)}
+
+
+def write_catalog(items: int, path: Path) -> None:
+    """Write the synthetic item catalog to ``path``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(catalog_for(items), indent=2), encoding="utf-8")
+
+
 def write_jsonl(events: Iterator[dict[str, Any]], out: Path) -> Counter:
     """Write events as JSONL to ``out`` and return counts by type plus user and item totals."""
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -187,9 +198,7 @@ def main() -> None:
         args.out,
     )
 
-    catalog = {f"i_{idx:06d}": {"category_id": idx % CATEGORIES} for idx in range(args.items)}
-    args.catalog_out.parent.mkdir(parents=True, exist_ok=True)
-    args.catalog_out.write_text(json.dumps(catalog, indent=2), encoding="utf-8")
+    write_catalog(args.items, args.catalog_out)
 
     print(f"wrote {args.out}")
     for key in ("impression", "view", "add_to_cart", "transaction", "users", "items"):
