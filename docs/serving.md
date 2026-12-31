@@ -155,8 +155,9 @@ request; if it raises, the ranking is served unchanged. The method, the
 thresholds and their measurement are in [Monitoring](monitoring.md).
 
 Rankers trained on ALS candidates are versioned `ranker_als-…`. The result
-cache is keyed by model version, so switching sources never serves results
-cached under the other ranker.
+cache key includes the source-family artifact identities and versions, so
+switching sources or promoting a new model never serves results cached under
+the other model.
 
 ### Online features
 
@@ -209,9 +210,12 @@ rather than five minutes of cached degradation.
 
 ## Result cache
 
-The cache key is a SHA-1 of user, surface, locale, `k`, sorted exclusions and
-the model version. Including the model version means a promotion invalidates
-the cache without a flush.
+The cache key is a SHA-1 of user, surface, locale, device, `k`, sorted
+exclusions, the model version, the loaded artifact identities and versions
+(popularity, retriever source/version, ranker version), category decay,
+candidate count and canary variant identity. Including all of these means a
+promotion, source switch, parameter experiment or cache-visible context change
+never serves results computed under another configuration, without a flush.
 
 Two backends share one async interface:
 
@@ -222,9 +226,10 @@ Two backends share one async interface:
 
 The breaker opens after 5 consecutive failures. While open, Redis is skipped
 entirely, so a dead cache costs nothing. After 10 seconds it lets exactly one
-probe through; success closes it and failure re-opens it. This also handles
-reconnection: if Redis is down at startup, the service starts anyway and
-begins using Redis once a probe succeeds.
+probe through; success closes it and failure re-opens it. A cancelled probe
+releases its slot without counting as a success or failure, so the next
+request can probe. This also handles reconnection: if Redis is down at startup,
+the service starts anyway and begins using Redis once a probe succeeds.
 
 I measured this with Redis pointed at an unroutable address: the breaker
 opened after the first few requests, the service kept answering with 0 errors,
@@ -308,10 +313,12 @@ version, so nothing cached under the old version is served afterwards.
 **Refusals.** A rejected or failed candidate is logged (`model reload refused;
 keeping the serving models`), counted in
 `ranker_model_reloads_total{result="rejected"|"failed"}`, shown in `/v1/model`
-under `reload.last_error`, and raises the `ModelReloadRefused` warning. The
-same signature is not tried again; the next publish is. Rolling back is
-publishing again: pointing `LATEST` at the previous version is just another
-change.
+under `reload.last_error`, and raises the `ModelReloadRefused` warning. A
+permanent rejection is remembered for that signature; a transient failure
+(for example a load error that may clear) is retried on the next check. The
+reload loop records an unexpected check exception and keeps polling. Rolling
+back is publishing again: pointing `LATEST` at the previous version is just
+another change.
 
 ### Measurements
 
@@ -523,13 +530,18 @@ everything it names; a publish that fails halfway leaves the old pointer.
 (`RANKER_SYNC_INTERVAL_S`), popularity and retrievers before rankers. For a new
 version it builds a hidden `.partial-<version>` directory next to the
 existing ones. Files whose hash a local version already holds are copied from
-it, the rest are downloaded, and every file is hashed against the manifest. Only
-then is the directory renamed into place and `LATEST` replaced, each in one
-rename, so hot reload never sees half a version. A failed check deletes the
-partial directory and leaves the server as it was; the next interval tries
-again. The popularity file is replaced the same way. The three newest versions
-of each kind are kept (`RANKER_SYNC_KEEP_VERSIONS`), the serving one always
-among them.
+it only after the local copy verifies; a corrupt local copy falls back to the
+bucket, the rest are downloaded, and every file is hashed against the
+manifest. Only then is the directory renamed into place and `LATEST` replaced,
+each in one rename, so hot reload never sees half a version. An existing
+version directory is reused only after its manifest and every file hash are
+verified; otherwise it is rebuilt, including a corrupt pinned version before a
+canary spec is kept. A failed check deletes the partial directory and leaves
+the server as it was; the next interval tries again. The popularity file is
+replaced the same way. The three newest versions of each kind are kept
+(`RANKER_SYNC_KEEP_VERSIONS`), the serving one always among them. Shipping
+refreshes the bucket listing on every pass before deleting a local file, and
+pulling request logs skips keys that would escape the destination directory.
 
 **Where it runs.** In Kubernetes, the overlay in `deploy/k8s/object-storage/`
 adds two containers from the `sync` image to each pod, sharing an `emptyDir`
