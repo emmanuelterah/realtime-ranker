@@ -73,13 +73,19 @@ def main(argv: list[str] | None = None) -> None:
     categories = load_categories(args.catalog) or None
     events = dataset.fit_events(cutoff)
     seen = {e["item_id"] for e in events}
-    requests = [r for r in dataset.requests("val", base.two_tower.history_len) if r.gains]
-    new = {i for r in requests for i in r.gains} - seen
+
+    def validation_requests(cfg: EvalConfig) -> list[EvalRequest]:
+        """Requests with the history length the variant config uses."""
+        return [r for r in dataset.requests("val", cfg.two_tower.history_len) if r.gains]
+
+    base_requests = validation_requests(base)
+    new = {i for r in base_requests for i in r.gains} - seen
 
     rows = []
     for text in args.variants:
         name, overrides = parse_variant(text)
         cfg = base.with_overrides(overrides)
+        requests = validation_requests(cfg)
         (model,) = build_models(cfg, dataset.catalog(), categories, dataset)
         model.fit(events, cutoff)
         lists = {r.request_id: model.rank(r, DEPTH) for r in requests}
@@ -92,7 +98,7 @@ def main(argv: list[str] | None = None) -> None:
             "# Recall on new items, validation split",
             "",
             f"- Snapshot `{snapshot_dir.name}`, base config `{base.hash}`",
-            f"- Fitted before {cutoff.isoformat()}; {len(requests):,} validation requests "
+            f"- Fitted before {cutoff.isoformat()}; {len(base_requests):,} validation requests "
             f"with a positive; {len(new):,} of their positive items had no event before",
             "- Recall@100 is the share of positives found in the request's top 100.",
             "",
