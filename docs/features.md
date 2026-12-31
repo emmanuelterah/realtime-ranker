@@ -140,22 +140,29 @@ it is the separate `features-redis` service.
 or the Kafka topic), validates each message with the same validator as
 ingestion, and writes batches of up to 2,000 events through one Redis pipeline.
 It commits source offsets only after a batch is written. A call that fails
-on a connection or cluster error is retried for up to two minutes, and a
-replaced Redis primary makes it replay the last 15 minutes of the stream
-([failover](#failover-and-moving-slots)). After every poll,
+on a connection, cluster or read-only-replica error is retried for up to two
+minutes, and a replaced Redis primary makes it replay the last 15 minutes of
+the stream ([failover](#failover-and-moving-slots)). After every poll,
 with or without messages, it writes a heartbeat at most every 10 seconds, so
 serving can tell a dead writer from a quiet stream
 ([Monitoring](monitoring.md#freshness)).
 
 With `--bootstrap`, it first loads every event in the latest snapshot, oldest
 first, which also sets the reference instant. The stream then repeats events
-the snapshot already contained, and the dedupe markers drop them. It does so
-only when the store is empty. A store with data is never filled again: once
-the markers of the first load have expired, a second load would count every
-snapshot event twice, and Docker Compose starts the writer with
-`--bootstrap` on every restart. After
+the snapshot already contained, and the dedupe markers drop them. A store is
+filled only when it is empty or an earlier fill was interrupted: the writer
+sets a `running` bootstrap marker before filling and `done` after, so a crash
+mid-fill resumes with the store's dedupe instead of skipping the fill. A
+finished fill is skipped, and a non-empty store from before markers existed
+keeps the old skip rule, so Docker Compose starting the writer with
+`--bootstrap` on every restart never counts every snapshot event twice. After
 bootstrapping the synthetic snapshot, replaying the full event file applied 0
 of 62,925 events; CI checks the same thing on every run.
+
+Outcome counts (impressions, clicks and conversions per model version) only
+see events that were newly applied to the store. A replayed or redelivered
+batch is deduplicated before tracking, so it cannot double-count an
+impression or a list.
 
 Locally it writes about 12,000 events per second to a Redis on the same
 machine: 62,925 events in 5.1 seconds, using 9.6 MB of Redis memory.
