@@ -12,10 +12,16 @@ make serve               # API with auto-reload on :8000
 make loadtest            # 200 RPS for 15 s against the running API
 ```
 
+`make bootstrap` creates whichever of the synthetic events, popularity artifact
+and offline snapshot are missing without overwriting existing ones. `make
+docker-up` runs it before Compose, and the Compose `bootstrap` service does the
+same inside the stack, so a clean checkout starts without manual data setup.
+
 `docker compose up -d --build` starts the API with the services around it:
 
 | Service | Port | Used by |
 |---|---|---|
+| Bootstrap | — | One-shot: creates missing synthetic events, catalog, popularity artifact and offline snapshot before the API, writer and ingester start |
 | API | 8000 | — |
 | Redis 7.4 | 6379 | Result cache (`allkeys-lru`, 512 MB, no persistence) |
 | Redis 7.4 (`features-redis`) | 6380 | Online feature store (`noeviction`, append-only file) |
@@ -57,6 +63,7 @@ groups for the feature writer, which needs DuckDB and the Kafka client. A third,
 | `setup` | `uv sync` |
 | `data` | Synthetic events to `data/events.jsonl` |
 | `popularity` | Popularity artifact from the events file |
+| `bootstrap` | Create missing synthetic events, popularity artifact and offline snapshot |
 | `serve` | API with reload |
 | `test`, `test-fast` | Full suite; the suite without slow tests |
 | `lint` | ruff, pylint and the code-rule checker |

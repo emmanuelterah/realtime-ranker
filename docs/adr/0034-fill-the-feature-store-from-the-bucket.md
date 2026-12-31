@@ -15,11 +15,15 @@ counted every snapshot event twice.
 
 ## Decision
 
-- **A store is filled only when it is empty**, from the snapshot
-  (`--bootstrap`) or, new, from the event files under a bucket prefix
-  (`--bootstrap-bucket logs/events/`). A store with data skips the fill.
+- **A store is filled only when it is empty or its fill was interrupted**,
+  from the snapshot (`--bootstrap`) or, new, from the event files under a
+  bucket prefix (`--bootstrap-bucket logs/events/`). A `running`/`done`
+  bootstrap marker distinguishes a crash mid-fill (resumed, deduplicated)
+  from a finished fill; a non-empty store without a marker keeps the old skip
+  rule.
 - **After a fill the topic is always replayed from its start**, because the
-  filled copy can lag the topic; the markers drop the events in both.
+  filled copy can lag the topic; the markers drop the events in both. A
+  bootstrap resumed after a crash also replays from the start.
 - **The writer downloads the files itself** into its `/tmp`, reads them
   oldest first with duplicate event ids removed, and deletes them after
   loading. A component, `features-from-bucket`, turns this on, and the
@@ -42,7 +46,8 @@ counted every snapshot event twice.
   store identical to one filled from the snapshot: all 17,370 users and every
   item feature. From the topic alone, 387 users matched.
 - The fill took 67 s against 59 s from a local snapshot.
-- A restart skips the fill, so a Docker Compose restart no longer risks
-  counting the snapshot twice.
+- A restart after a finished fill skips it, so a Docker Compose restart no
+  longer risks counting the snapshot twice; a restart during the fill resumes
+  it without double-counting the events already applied.
 - A new store downloads the whole `logs/events/` prefix, which grows with
   history; [ADR 0036](0036-compacted-event-copy.md) adds a compacted copy.
