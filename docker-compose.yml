@@ -1,6 +1,17 @@
 name: realtime-ranker
 
 services:
+  # Creates the synthetic events, popularity artifact and offline snapshot a clean
+  # checkout lacks; leaves anything already present alone.
+  bootstrap:
+    build:
+      context: .
+      target: jobs
+    command: ["python", "-m", "ranker.data.bootstrap"]
+    volumes:
+      - ./artifacts:/app/artifacts
+      - ./data:/app/data
+
   api:
     build: .
     ports:
@@ -15,6 +26,8 @@ services:
     volumes:
       - ./artifacts:/app/artifacts:ro
     depends_on:
+      bootstrap:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       features-redis:
@@ -91,6 +104,8 @@ services:
     volumes:
       - ./data:/app/data:ro
     depends_on:
+      bootstrap:
+        condition: service_completed_successfully
       features-redis:
         condition: service_healthy
       redpanda:
@@ -116,6 +131,8 @@ services:
     volumes:
       - ./data:/app/data
     depends_on:
+      bootstrap:
+        condition: service_completed_successfully
       redpanda:
         condition: service_started
 

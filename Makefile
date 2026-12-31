@@ -1,4 +1,4 @@
-.PHONY: help setup data popularity serve test test-fast lint type alerts dashboards loadtest docker-up \
+.PHONY: help setup data popularity bootstrap serve test test-fast lint type alerts dashboards loadtest docker-up \
 	docker-down deploy publish-artifacts \
 	ingest snapshot contracts evaluate pipeline kafka-produce kafka-ingest test-kafka \
 	evaluate-retrieval retrieval evaluate-ranking ranker ranker-rounds features test-redis redis-cluster test-redis-cluster redis-cluster-ha test-redis-cluster-ha expire-logs outcomes abtest promote \
@@ -14,6 +14,7 @@ help:
 	@echo "setup       - create venv and install deps (uv sync)"
 	@echo "data        - generate synthetic events (no download needed)"
 	@echo "popularity  - build artifacts/popularity.json from events"
+	@echo "bootstrap   - create missing synthetic events, popularity artifact and snapshot"
 	@echo "serve       - run the API locally on :8000"
 	@echo "test        - run unit + integration tests"
 	@echo "lint        - ruff, pylint and code rules (docstrings, top-level imports)"
@@ -76,6 +77,9 @@ popularity:
 		--out artifacts/popularity.json \
 		--half-life-days 7
 
+bootstrap:
+	uv run python -m ranker.data.bootstrap
+
 serve:
 	uv run uvicorn ranker.serving.app:app --host 0.0.0.0 --port 8000 --reload
 
@@ -120,7 +124,7 @@ dashboards:
 loadtest:
 	uv run python scripts/loadtest.py --url http://localhost:8000/v1/recommend --rps 200 --duration 15
 
-docker-up:
+docker-up: bootstrap
 	docker compose up -d --build
 
 docker-down:
