@@ -23,7 +23,13 @@ A canary is a small JSON file next to the artifacts:
 ```
 
 `versions` pins candidate versions of any of `retrieval`, `als`, `ranker` and
-`ranker_als`; kinds it does not name come from `LATEST` as usual. While the
+`ranker_als`; kinds it does not name come from `LATEST` as usual. One
+experiment cannot mix the two-tower (`retrieval`/`ranker`) and ALS
+(`als`/`ranker_als`) families, and overlapping layers cannot mix them either,
+since a user could then receive a ranker on a retriever it was not trained
+for. Pinning a retriever loads only that source at the pinned version; a pin
+naming only a ranker selects the matching source's `LATEST`, and an invalid
+pin fails closed rather than falling back to another family. While the
 file exists, a user is in the **candidate** arm if
 
     SHA-256("<name>:<user_id>")[first 8 bytes] / 2^64 < share
@@ -48,12 +54,17 @@ missing, it must pass the smoke test, and it must differ from the control.
 A malformed spec, a missing version or a failed check stops the canary, so
 every user goes back to the control pipeline; the reason is in `/v1/model`
 under `canary.last_error` and in `ranker_canary_changes_total{result}`.
+Permanent rejections are remembered until the spec changes; a transient
+failure (for example building a variant while a dependency is unavailable) is
+retried on the next check, and the controller's loop survives an unexpected
+check exception.
 
 **Per request**, the handler hashes the user, serves candidate users from the
 candidate pipeline, adds an `X-Arm` header (`ranker-7=candidate`), and logs the
 user's arms as `arms` (`{"ranker-7": "candidate"}`) in the request log. The
-cache key includes the model version and the user's candidate experiments, so
-the arms never share cached lists. Shadow trials and probation only see control
+cache key includes the model version, device, artifact versions, source,
+parameters, candidate count and the user's candidate experiments, so the arms
+never share cached lists. Shadow trials and probation only see control
 requests, so a canary does not distort their baselines. The candidate pipeline
 gets the online features' item refresh too, but no drift monitor: its PSI
 gauges would overwrite the control's.
@@ -227,6 +238,11 @@ decision follows the plan:
    the margin. "and better" is added when the whole interval is above 0.
 4. **`stop`** otherwise.
 
+A zero standard error (for example every list in both arms clicked) is a known
+difference, not a missing estimate: its bounds equal the estimate and the plan
+still decides at its planned sample size. A plan rejects a negative or
+out-of-range candidate or control share before any data is read.
+
 ### Sequential plans
 
 A fixed plan wastes time when the answer is obvious: a candidate that is
@@ -270,14 +286,19 @@ live-exp: refused (experiment 'live-exp' is not running); none
 
 1. It reads the running experiments from the bucket (or `--local`) and
    refuses, with exit code 2, if the plan's experiment is not running or its
-   share or its control's share differs from the plan's. A plan written for
-   one experiment can never promote another.
+   share, control's share, parameters or pinned versions differ from what was
+   planned. A plan written for one experiment can never promote another.
 2. It runs the analysis against the plan.
-3. On `promote` it promotes the experiment, and on `stop` it stops it, both
+3. It refuses if the served candidate arm did not run the experiment's pinned
+   ranker, if the control arm also served that pinned version, or (for a
+   parameter experiment) if candidate and control served different ranker
+   versions. It also re-reads the spec before acting and refuses if the
+   experiment changed while it was being judged.
+4. On `promote` it promotes the experiment, and on `stop` it stops it, both
    only with `--apply`; without it, it says what it would do. An experiment
    that sets parameters is reported as a manual action instead. `waiting` and
    `invalid` change nothing.
-4. It appends one JSON line per run to the decision log (`logs/decisions.jsonl`
+5. It appends one JSON line per run to the decision log (`logs/decisions.jsonl`
    by default): the time, the plan's SHA-256, the decision and its reason, the
    difference and the bounds used, and the action.
 
